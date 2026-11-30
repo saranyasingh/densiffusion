@@ -103,6 +103,23 @@ PRESETS = {
         ssl_mask_rate=0.25,
         natural_missing=True,
     ),
+    # Beijing multi-site PM2.5 @ 1h: natural NA gaps, diurnal structure.
+    "beijing_air": dict(
+        missing_mode="random",  # unused when natural_missing=True
+        sparse_step=2,
+        block_length=12,
+        observe_length=12,
+        keep_probability=0.5,
+        window_length=97,
+        stride=48,
+        impute_stride=48,
+        context=168,  # 1 week
+        horizon=24,
+        forecast_stride=24,
+        season=24,
+        ssl_mask_rate=0.25,
+        natural_missing=True,
+    ),
 }
 
 
@@ -831,7 +848,7 @@ def parse_args(argv=None):
         "--missing-mode",
         choices=("block", "random"),
         default=None,
-        help="Synthetic base sparsity (ignored with --natural-missing / intel_lab)",
+        help="Synthetic base sparsity (ignored with --natural-missing presets)",
     )
     parser.add_argument(
         "--natural-missing",
@@ -901,8 +918,11 @@ def parse_args(argv=None):
         help="Tiny CSDI + Chronos-2-small smoke settings",
     )
     args = parser.parse_args(argv)
-    if args.preset == "intel_lab" and args.data == Path("data/electricity.npz"):
-        args.data = Path("data/intel_lab.npz")
+    if args.data == Path("data/electricity.npz"):
+        if args.preset == "intel_lab":
+            args.data = Path("data/intel_lab.npz")
+        elif args.preset == "beijing_air":
+            args.data = Path("data/beijing_air.npz")
     for key, value in PRESETS[args.preset].items():
         if getattr(args, key) is None:
             setattr(args, key, value)

@@ -171,3 +171,26 @@ uv run --extra research --extra chronos python \
 
 sbatch scripts/cluster/intel_lab_csdi_chronos2_selfsup.sbatch
 ```
+
+## Beijing air quality (natural missingness)
+
+[UCI Beijing Multi-Site Air Quality](https://archive.ics.uci.edu/dataset/501/beijing+multi+site+air+quality+data)
+(Chen 2017): hourly **PM2.5** at 12 monitoring sites (Mar 2013 – Feb 2017).
+Gaps are the dataset’s native `NA`s (no synthetic base mask). Observed fraction
+is high (~98% for PM2.5; sites rarely all-missing), so this is a **light**
+natural-gap regime vs Intel Lab — good for testing densification without empty
+windows, not a ~50%-sparse stress test. Hourly Chronos settings match
+electricity (context 168 / horizon 24 / season 24); SSL mask rate **0.25**.
+
+```sh
+uv run python scripts/prepare_beijing_air.py --output data/beijing_air.npz
+
+uv run --extra research --extra chronos python \
+    scripts/run_csdi_chronos2_selfsup.py \
+    --preset beijing_air \
+    --data data/beijing_air.npz \
+    --output outputs/beijing_air_selfsup \
+    --device cuda
+
+sbatch scripts/cluster/beijing_air_csdi_chronos2_selfsup.sbatch
+```
