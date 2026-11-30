@@ -156,14 +156,20 @@ def impute_series(
     stride: int,
     n_samples: int,
     seed: int,
-) -> np.ndarray:
+) -> tuple[np.ndarray, dict]:
     """Fill hidden entries of (1, T, C) with overlapping-window CSDI draws.
 
     ``hidden_time`` may be length-T (time-aligned hide) or a full
     ``(1, T, C)`` / ``(T, C)`` boolean mask for per-channel missingness.
 
-    Returns ``(n_samples, T, C)``. Observed positions are preserved exactly.
-    Overlapping hidden predictions are averaged across windows.
+    Returns ``((n_samples, T, C), stats)``. Observed positions are preserved
+    exactly. Overlapping hidden predictions are averaged across windows.
+
+    Windows that are 100% hidden (no observed cell to condition on) are
+    **skipped** — CSDI cannot impute them meaningfully. Hidden cells never
+    covered by a partial window are filled with channel-wise linear
+    interpolation instead. ``stats`` records how often that happened for
+    ``results.json`` / logs.
     """
     series = np.asarray(values, dtype=np.float64)
     if series.shape[0] != 1:
@@ -192,8 +198,13 @@ def impute_series(
     masked = np.where(full_hidden, 0.0, series)
     total = np.zeros((n_samples, length, channels), dtype=np.float64)
     weight = np.zeros((length, channels), dtype=np.float64)
+    skipped_starts: list[int] = []
     for index, start in enumerate(starts):
         local_mask = full_hidden[:, start : start + window]
+        # No conditioning signal → skip CSDI (linear fallback covers leftovers).
+        if bool(local_mask.all()):
+            skipped_starts.append(int(start))
+            continue
         draws = impute(
             masked[:, start : start + window],
             sampler,
@@ -207,14 +218,73 @@ def impute_series(
         # Average only at positions that were hidden in this window.
         total[:, start:stop] += draws * local_mask.astype(np.float64)
         weight[start:stop] += local_mask[0].astype(np.float64)
-    # Observed entries: copy through exactly. Hidden entries: average draws.
+    # Observed entries: copy through exactly. Hidden entries: CSDI average,
+    # with linear fill where no usable window covered the cell.
     result = np.repeat(series, n_samples, axis=0)
     hidden = full_hidden[0]
-    if hidden.any():
-        if (weight[hidden] == 0).any():
-            raise RuntimeError("imputation windows failed to cover every hidden point")
-        result[:, hidden] = total[:, hidden] / weight[hidden][None, :]
-    return result
+    covered = hidden & (weight > 0)
+    uncovered = hidden & (weight == 0)
+    if covered.any():
+        result[:, covered] = total[:, covered] / weight[covered][None, :]
+    if uncovered.any():
+        linear = linear_fill(masked, full_hidden)
+        result[:, uncovered] = linear[0, uncovered]
+    n_hidden = int(hidden.sum())
+    n_csdi = int(covered.sum())
+    n_linear = int(uncovered.sum())
+    n_windows = len(starts)
+    n_skipped = len(skipped_starts)
+    stats = {
+        "policy": "skip_fully_missing_windows_linear_fallback",
+        "n_windows": n_windows,
+        "n_windows_skipped_fully_missing": n_skipped,
+        "windows_skipped_fraction": float(n_skipped / n_windows) if n_windows else 0.0,
+        "skipped_window_starts": skipped_starts,
+        "n_hidden_cells": n_hidden,
+        "n_hidden_cells_csdi": n_csdi,
+        "n_hidden_cells_linear_fallback": n_linear,
+        "hidden_cells_linear_fallback_fraction": (
+            float(n_linear / n_hidden) if n_hidden else 0.0
+        ),
+    }
+    if n_skipped or n_linear:
+        LOGGER.info(
+            "CSDI imputation skipped %d/%d fully-missing windows "
+            "(%.2f%%); linear fallback on %d/%d hidden cells (%.2f%%)",
+            n_skipped,
+            n_windows,
+            100.0 * stats["windows_skipped_fraction"],
+            n_linear,
+            n_hidden,
+            100.0 * stats["hidden_cells_linear_fallback_fraction"],
+        )
+    return result, stats
+
+
+def imputation_skip_summary(stats: dict | None) -> dict:
+    """JSON-friendly skip/fallback counts for results.json (drops long start lists)."""
+    if not stats:
+        return {}
+    starts = stats.get("skipped_window_starts") or []
+    return {
+        "policy": stats.get("policy", "skip_fully_missing_windows_linear_fallback"),
+        "n_windows": int(stats.get("n_windows", 0)),
+        "n_windows_skipped_fully_missing": int(
+            stats.get("n_windows_skipped_fully_missing", 0)
+        ),
+        "windows_skipped_fraction": float(stats.get("windows_skipped_fraction", 0.0)),
+        "n_hidden_cells": int(stats.get("n_hidden_cells", 0)),
+        "n_hidden_cells_csdi": int(stats.get("n_hidden_cells_csdi", 0)),
+        "n_hidden_cells_linear_fallback": int(
+            stats.get("n_hidden_cells_linear_fallback", 0)
+        ),
+        "hidden_cells_linear_fallback_fraction": float(
+            stats.get("hidden_cells_linear_fallback_fraction", 0.0)
+        ),
+        # Keep a short sample of starts for debugging without huge JSON.
+        "skipped_window_starts_sample": list(starts[:32]),
+        "skipped_window_starts_truncated": len(starts) > 32,
+    }
 
 
 def aggregate_imputations(draws: np.ndarray, how: str) -> np.ndarray:
@@ -475,6 +545,7 @@ def run(args) -> dict:
     )
 
     imputed_path = args.output / "imputed.npz"
+    impute_stats: dict | None = None
     if imputed_path.exists():
         LOGGER.info("Loading imputations from %s", imputed_path)
         with np.load(imputed_path, allow_pickle=False) as payload:
@@ -482,9 +553,11 @@ def run(args) -> dict:
             linear_norm = payload["linear_norm"]
             imputation_crps = float(payload["imputation_crps"])
             linear_crps = float(payload["linear_crps"])
+            if "impute_stats_json" in payload.files:
+                impute_stats = json.loads(str(payload["impute_stats_json"]))
     else:
         LOGGER.info("Imputing full series with %d CSDI draws", args.n_samples)
-        draws = impute_series(
+        draws, impute_stats = impute_series(
             full_n,
             sampler,
             hidden_time=hidden_time,
@@ -510,6 +583,9 @@ def run(args) -> dict:
             linear_crps=np.asarray(linear_crps),
             mean=normalizer.mean,
             std=normalizer.std,
+            impute_stats_json=np.asarray(
+                json.dumps(impute_stats, default=int)
+            ),
         )
         LOGGER.info(
             "Imputation CRPS: CSDI=%.6f linear=%.6f", imputation_crps, linear_crps
@@ -648,12 +724,14 @@ def run(args) -> dict:
         keys = scores[0].keys()
         return {key: float(np.mean([row[key] for row in scores])) for key in keys}
 
+    imputation_block = {
+        "csdi_crps": float(imputation_crps),
+        "linear_crps": float(linear_crps),
+        "csdi_beats_linear": bool(imputation_crps < linear_crps),
+    }
+    imputation_block.update(imputation_skip_summary(impute_stats))
     results = {
-        "imputation": {
-            "csdi_crps": float(imputation_crps),
-            "linear_crps": float(linear_crps),
-            "csdi_beats_linear": bool(imputation_crps < linear_crps),
-        },
+        "imputation": imputation_block,
         "forecast": {
             name: summarize(rows) for name, rows in arm_scores.items() if rows
         },

@@ -54,6 +54,28 @@ uv run --extra research --extra chronos python scripts/run_csdi_chronos2.py \
 - `forecast.zeroshot_*`, `forecast.dense_oracle`, `forecast.seasonal_naive`
 - `deltas_csdi_minus_sparse` / `deltas_csdi_minus_linear`
 
+### Fully missing windows (skip + linear fallback)
+
+CSDI window imputation **requires at least one observed cell** in the window
+to condition on. A window that is 100% hidden is skipped (not run through
+CSDI). Hidden cells never covered by any partial window are filled with
+channel-wise linear interpolation instead.
+
+This is recorded under `imputation` in `results.json` (and logged):
+
+| Field | Meaning |
+|-------|---------|
+| `policy` | `skip_fully_missing_windows_linear_fallback` |
+| `n_windows` | Sliding windows considered |
+| `n_windows_skipped_fully_missing` | Windows skipped (fully hidden) |
+| `windows_skipped_fraction` | Skipped / total windows |
+| `n_hidden_cells_csdi` | Hidden cells filled by CSDI averages |
+| `n_hidden_cells_linear_fallback` | Hidden cells filled by linear only |
+| `hidden_cells_linear_fallback_fraction` | Fallback / all hidden cells |
+| `skipped_window_starts_sample` | First ≤32 skipped window starts |
+
+Synthetic electricity/FX masks almost never skip; natural Intel Lab gaps may.
+
 ## Plots
 
 The runner writes figures into the output directory when matplotlib is available.
@@ -131,6 +153,11 @@ temperature only, densest 20 motes, **1-minute** grid (targets ~50% observed
 from real packet loss — no synthetic base mask). SSL mask rate **0.25** (best
 random Sweep B setting). Chronos scores only on horizon cells that were
 actually observed; dense-oracle / supervised baseline are off.
+
+Training skips empty SSL windows; post-training `impute_series` skips
+fully-missing CSDI windows and linearly fills any leftover gap cells (see
+above). Check `imputation.n_windows_skipped_fully_missing` in that run’s
+`results.json`.
 
 ```sh
 uv run python scripts/prepare_intel_lab.py --output data/intel_lab.npz

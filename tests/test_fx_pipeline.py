@@ -163,3 +163,56 @@ def test_legacy_currencies_key_still_loads(tmp_path: Path):
     )
     _, _, meta = load_multivariate_dataset(path)
     assert meta["channels"] == list(FX_CURRENCIES)
+
+
+def _load_csdi_chronos2_runner():
+    import importlib.util
+
+    path = Path(__file__).resolve().parents[1] / "scripts" / "run_csdi_chronos2.py"
+    spec = importlib.util.spec_from_file_location("run_csdi_chronos2_mod", path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_impute_series_skips_fully_missing_windows(monkeypatch):
+    mod = _load_csdi_chronos2_runner()
+    length, channels, window = 20, 2, 5
+    series = np.linspace(0, 1, length * channels).reshape(1, length, channels)
+    hidden = np.zeros((1, length, channels), dtype=bool)
+    # Contiguous all-channel gap that fully covers two windows.
+    hidden[:, 5:15, :] = True
+    calls = []
+
+    def fake_impute(values, sampler, **kwargs):
+        mask = np.asarray(kwargs["mask"], dtype=bool)
+        assert not mask.all(), "fully-missing windows must be skipped"
+        n_samples = int(kwargs["n_samples"])
+        calls.append(int(mask.sum()))
+        # pipeline.impute returns (batch, n_samples, time, channels).
+        filled = np.where(mask, 0.5, values)
+        return np.repeat(filled[:, None], n_samples, axis=1)
+
+    monkeypatch.setattr(mod, "impute", fake_impute)
+    draws, stats = mod.impute_series(
+        series,
+        sampler=object(),
+        hidden_time=hidden,
+        window=window,
+        stride=window,
+        n_samples=1,
+        seed=0,
+    )
+    assert draws.shape == (1, length, channels)
+    assert stats["n_windows_skipped_fully_missing"] >= 1
+    assert stats["n_hidden_cells_linear_fallback"] > 0
+    assert np.isfinite(draws).all()
+    # Observed cells unchanged.
+    np.testing.assert_allclose(draws[0, ~hidden[0]], series[0, ~hidden[0]])
+    summary = mod.imputation_skip_summary(stats)
+    assert summary["policy"] == "skip_fully_missing_windows_linear_fallback"
+    assert summary["n_windows_skipped_fully_missing"] == stats[
+        "n_windows_skipped_fully_missing"
+    ]
+    assert calls, "at least one partial window should still run CSDI"

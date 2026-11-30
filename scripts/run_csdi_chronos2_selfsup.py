@@ -59,6 +59,7 @@ from run_csdi_chronos2 import (  # noqa: E402
     chronos_forecast,
     finetune_chronos,
     impute_series,
+    imputation_skip_summary,
     load_chronos,
     score_forecast,
     step_delta,
@@ -251,6 +252,7 @@ def run_imputation_and_forecast(
     Chronos only on horizon cells that were actually observed.
     """
     imputed_path = output / "imputed.npz"
+    impute_stats: dict | None = None
     if imputed_path.exists():
         LOGGER.info("Loading imputations from %s", imputed_path)
         with np.load(imputed_path, allow_pickle=False) as payload:
@@ -271,9 +273,11 @@ def run_imputation_and_forecast(
             ssl_crps = (
                 float(payload["ssl_crps"]) if "ssl_crps" in payload.files else None
             )
+            if "impute_stats_json" in payload.files:
+                impute_stats = json.loads(str(payload["impute_stats_json"]))
     else:
         LOGGER.info("Imputing full series with %d CSDI draws (%s)", args.n_samples, protocol)
-        draws = impute_series(
+        draws, impute_stats = impute_series(
             full_n,
             sampler,
             hidden_time=hidden_time,
@@ -311,7 +315,7 @@ def run_imputation_and_forecast(
                 )
                 ssl_hidden = base_hidden | ssl_targets
                 ssl_score_mask = ssl_targets
-            ssl_draws = impute_series(
+            ssl_draws, _ssl_impute_stats = impute_series(
                 full_n,
                 sampler,
                 hidden_time=ssl_hidden,
@@ -329,6 +333,7 @@ def run_imputation_and_forecast(
             observed=observed,
             mean=normalizer.mean,
             std=normalizer.std,
+            impute_stats_json=np.asarray(json.dumps(impute_stats, default=int)),
         )
         if imputation_crps is not None:
             save_kwargs["imputation_crps"] = np.asarray(imputation_crps)
@@ -493,6 +498,7 @@ def run_imputation_and_forecast(
         }
     if ssl_crps is not None:
         imputation["ssl_crps"] = float(ssl_crps)
+    imputation.update(imputation_skip_summary(impute_stats))
     results = {
         "protocol": protocol,
         "ssl_mask_rate": float(args.ssl_mask_rate),
