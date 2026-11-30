@@ -115,6 +115,12 @@ uv run --extra research --extra chronos python \
 a sibling `supervised/` run uses the old dense-target protocol under the same
 base mask.
 
+`--ssl-dense-region` runs a quick density sweep over sliding windows and
+**trains SSL only on the contiguous block** with the highest mean observed
+fraction (default keep `--ssl-dense-keep-fraction 0.25` of windows per split).
+Natural gaps still never become SSL targets; this only chooses *where* along
+the timeline to train. Stats land in `results.json` under `ssl_dense_region`.
+
 ### Threshold sweeps (1D)
 
 Two separate sweeps per missing mode (not a 2D grid):
@@ -218,4 +224,6 @@ uv run --extra research --extra chronos python \
     --device cuda
 
 sbatch scripts/cluster/bdg2_csdi_chronos2_selfsup.sbatch
+# optional: train SSL on densest contiguous window block
+# sbatch scripts/cluster/bdg2_csdi_chronos2_selfsup.sbatch --ssl-dense-region
 ```

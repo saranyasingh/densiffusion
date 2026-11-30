@@ -256,6 +256,57 @@ def filter_ssl_windows(values, availability, targets):
     return values[ok], availability[ok], targets[ok]
 
 
+def select_densest_ssl_region(
+    values,
+    availability,
+    *,
+    keep_fraction: float = 0.25,
+) -> tuple[np.ndarray, np.ndarray, dict]:
+    """Quick sweep: keep one contiguous block of windows with max mean density.
+
+    Scores each window by ``availability.mean()``, then finds the fixed-length
+    contiguous span (``ceil(keep_fraction * n_windows)``) with the highest
+    total density. Used when ``--ssl-dense-region`` is set so SSL trains on the
+    densest local area rather than the full timeline.
+    """
+    if not 0.0 < keep_fraction <= 1.0:
+        raise ValueError("keep_fraction must be in (0, 1]")
+    availability = np.asarray(availability)
+    n_windows = len(availability)
+    if n_windows == 0:
+        raise ValueError("no windows to select a dense SSL region from")
+    densities = np.asarray(
+        [float(np.asarray(avail, dtype=bool).mean()) for avail in availability],
+        dtype=np.float64,
+    )
+    keep = max(1, min(n_windows, int(np.ceil(keep_fraction * n_windows))))
+    if keep == n_windows:
+        stats = {
+            "n_windows_in": n_windows,
+            "n_windows_kept": n_windows,
+            "keep_fraction": float(keep_fraction),
+            "window_start": 0,
+            "window_stop": n_windows,
+            "mean_density_selected": float(densities.mean()),
+            "mean_density_all": float(densities.mean()),
+        }
+        return values, availability, stats
+    cumsum = np.cumsum(np.concatenate([[0.0], densities]))
+    window_sums = cumsum[keep:] - cumsum[:-keep]
+    start = int(np.argmax(window_sums))
+    stop = start + keep
+    stats = {
+        "n_windows_in": n_windows,
+        "n_windows_kept": keep,
+        "keep_fraction": float(keep_fraction),
+        "window_start": start,
+        "window_stop": stop,
+        "mean_density_selected": float(densities[start:stop].mean()),
+        "mean_density_all": float(densities.mean()),
+    }
+    return values[start:stop], availability[start:stop], stats
+
+
 def run_imputation_and_forecast(
     *,
     args,
@@ -670,6 +721,32 @@ def run(args) -> dict:
             stride=args.stride,
             channels=n_channels,
         )
+    dense_region_stats = None
+    if args.ssl_dense_region:
+        train_windows, train_available, train_dense_stats = select_densest_ssl_region(
+            train_windows,
+            train_available,
+            keep_fraction=args.ssl_dense_keep_fraction,
+        )
+        val_windows, val_available, val_dense_stats = select_densest_ssl_region(
+            val_windows,
+            val_available,
+            keep_fraction=args.ssl_dense_keep_fraction,
+        )
+        dense_region_stats = {"train": train_dense_stats, "val": val_dense_stats}
+        LOGGER.info(
+            "SSL dense-region: train windows %d→%d (density %.3f→%.3f); "
+            "val %d→%d (density %.3f→%.3f); keep_fraction=%.2f",
+            train_dense_stats["n_windows_in"],
+            train_dense_stats["n_windows_kept"],
+            train_dense_stats["mean_density_all"],
+            train_dense_stats["mean_density_selected"],
+            val_dense_stats["n_windows_in"],
+            val_dense_stats["n_windows_kept"],
+            val_dense_stats["mean_density_all"],
+            val_dense_stats["mean_density_selected"],
+            args.ssl_dense_keep_fraction,
+        )
     train_ssl = sample_ssl_target_mask(
         train_available, rate=args.ssl_mask_rate, seed=args.seed
     )
@@ -790,6 +867,9 @@ def run(args) -> dict:
         protocol="selfsup",
         **shared,
     )
+    if dense_region_stats is not None:
+        results["ssl_dense_region"] = dense_region_stats
+        results["ssl_dense_keep_fraction"] = float(args.ssl_dense_keep_fraction)
     results["elapsed_sec"] = time.time() - started
     write_json(args.output / "results.json", results)
     LOGGER.info("Self-sup results:\n%s", json.dumps(results["forecast"], indent=2))
@@ -884,6 +964,21 @@ def parse_args(argv=None):
         help="Fraction of observed points held out as SSL training targets",
     )
     parser.add_argument(
+        "--ssl-dense-region",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help=(
+            "Quick density sweep: train SSL only on the contiguous window block "
+            "with highest mean observed fraction (per split)"
+        ),
+    )
+    parser.add_argument(
+        "--ssl-dense-keep-fraction",
+        type=float,
+        default=0.25,
+        help="With --ssl-dense-region, fraction of windows to keep in that block",
+    )
+    parser.add_argument(
         "--supervised-baseline",
         action="store_true",
         help="Also train/evaluate supervised densification under the same base mask",
@@ -953,6 +1048,8 @@ def parse_args(argv=None):
         parser.error("--season must be positive")
     if not 0.0 < args.ssl_mask_rate < 1.0:
         parser.error("--ssl-mask-rate must be in (0, 1)")
+    if not 0.0 < args.ssl_dense_keep_fraction <= 1.0:
+        parser.error("--ssl-dense-keep-fraction must be in (0, 1]")
     if (
         not args.natural_missing
         and args.missing_mode == "random"

@@ -82,6 +82,32 @@ def test_sample_ssl_target_mask_skips_empty_batches():
     assert not (targets & ~available).any()
 
 
+def test_select_densest_ssl_region_picks_contiguous_dense_block():
+    import importlib.util
+
+    path = Path(__file__).resolve().parents[1] / "scripts" / "run_csdi_chronos2_selfsup.py"
+    spec = importlib.util.spec_from_file_location("run_csdi_chronos2_selfsup_mod", path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    n_windows, length, channels = 10, 8, 2
+    values = np.zeros((n_windows, length, channels))
+    availability = np.zeros((n_windows, length, channels), dtype=bool)
+    # Windows 5–8 are dense; earlier ones are sparse.
+    availability[:5, ::4] = True
+    availability[5:9] = True
+    availability[9, ::4] = True
+    kept_v, kept_a, stats = mod.select_densest_ssl_region(
+        values, availability, keep_fraction=0.4
+    )
+    assert stats["n_windows_kept"] == 4
+    assert stats["window_start"] == 5
+    assert stats["window_stop"] == 9
+    assert kept_v.shape[0] == 4
+    assert stats["mean_density_selected"] > stats["mean_density_all"]
+
+
 def test_seasonal_metrics_and_naive():
     times = np.arange(48)
     history = np.stack([np.sin(2 * np.pi * times / 24), times / 10], axis=1)
