@@ -227,3 +227,31 @@ sbatch scripts/cluster/bdg2_csdi_chronos2_selfsup.sbatch
 # optional: train SSL on densest contiguous window block
 # sbatch scripts/cluster/bdg2_csdi_chronos2_selfsup.sbatch --ssl-dense-region
 ```
+
+## AQI-36 (CSDI's air-quality benchmark)
+
+Hourly **PM2.5** at 36 Beijing stations (May 2014 – Apr 2015) from the
+[STMVL release](https://www.microsoft.com/en-us/research/uploads/prod/2016/06/STMVL-Release.zip)
+(Yi et al. 2016, built on Zheng et al. 2015 Urban Air) — the AQI-36 set used by
+BRITS, GRIN and CSDI. About 13% of cells are naturally missing; `pm25_missing.txt`
+hides a further ~11% (simulated failures) that still have ground truth. The
+prepare script trains on the `pm25_missing.txt` mask (~75% observed) and saves
+those held-out cells as `eval_mask`, so `results.json` reports `csdi_crps` /
+`linear_crps` (normalized) and `csdi_mae` / `linear_mae` (µg/m³) against real
+values. Pass `--no-holdout` to train on the natural gaps only. Hourly Chronos
+settings match electricity; SSL mask rate **0.25**. Our split is chronological
+70/15/15 and windows are 97 h, so MAE is not directly comparable to CSDI's
+test-month (Mar/Jun/Sep/Dec, 36 h window) numbers.
+
+```sh
+uv run python scripts/prepare_aqi36.py --output data/aqi36.npz
+
+uv run --extra research --extra chronos python \
+    scripts/run_csdi_chronos2_selfsup.py \
+    --preset aqi36 \
+    --data data/aqi36.npz \
+    --output outputs/aqi36_selfsup \
+    --device cuda
+
+sbatch scripts/cluster/aqi36_csdi_chronos2_selfsup.sbatch
+```

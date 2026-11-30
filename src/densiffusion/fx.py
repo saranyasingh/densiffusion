@@ -260,7 +260,9 @@ def load_multivariate_dataset(path: Path) -> tuple[np.ndarray, np.ndarray, dict]
 
     Channel names are read from ``channels`` or legacy ``currencies``.
     Optional ``observed`` (bool, same shape as values) is attached to the
-    returned config under ``observed`` for naturally sparse datasets.
+    returned config under ``observed`` for naturally sparse datasets, and an
+    optional ``eval_mask`` (held-out cells with ground truth in ``values``)
+    under ``eval_mask``.
     """
     with np.load(path, allow_pickle=False) as dataset:
         values = validate_array(dataset["values"], (None, None, None))
@@ -277,6 +279,11 @@ def load_multivariate_dataset(path: Path) -> tuple[np.ndarray, np.ndarray, dict]
             observed = np.asarray(dataset["observed"], dtype=bool)
             if observed.shape != values.shape:
                 raise ValueError("observed must match values shape")
+        eval_mask = None
+        if "eval_mask" in dataset.files:
+            eval_mask = np.asarray(dataset["eval_mask"], dtype=bool)
+            if eval_mask.shape != values.shape:
+                raise ValueError("eval_mask must match values shape")
     if times.shape != (values.shape[1],):
         raise ValueError("times must have shape (n_steps,)")
     if len(channels) != values.shape[2]:
@@ -291,6 +298,8 @@ def load_multivariate_dataset(path: Path) -> tuple[np.ndarray, np.ndarray, dict]
     }
     if observed is not None:
         config["observed"] = observed
+    if eval_mask is not None:
+        config["eval_mask"] = eval_mask
     return values, times, config
 
 
