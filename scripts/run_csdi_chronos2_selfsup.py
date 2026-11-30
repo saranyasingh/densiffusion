@@ -155,6 +155,25 @@ PRESETS = {
         ssl_mask_rate=0.25,
         natural_missing=True,
     ),
+    # METR-LA traffic speed averaged to 15 min (prepare_metr_la.py default):
+    # zeros = natural gaps (incl. network outages). At 15 min, most gaps fit a
+    # 97-step (~1 day) window; 3h horizon so seasonal naive beats last value.
+    "metr_la": dict(
+        missing_mode="random",  # unused when natural_missing=True
+        sparse_step=2,
+        block_length=12,
+        observe_length=12,
+        keep_probability=0.5,
+        window_length=97,  # ~1 day
+        stride=48,
+        impute_stride=48,
+        context=192,  # 2 days
+        horizon=12,  # 3h
+        forecast_stride=12,
+        season=96,  # 1 day of 15-min steps
+        ssl_mask_rate=0.25,
+        natural_missing=True,
+    ),
 }
 
 
@@ -1079,6 +1098,8 @@ def parse_args(argv=None):
             args.data = Path("data/beijing_air.npz")
         elif args.preset == "bdg2":
             args.data = Path("data/bdg2.npz")
+        elif args.preset == "metr_la":
+            args.data = Path("data/metr_la.npz")
         elif args.preset == "aqi36":
             args.data = Path("data/aqi36.npz")
     for key, value in PRESETS[args.preset].items():
