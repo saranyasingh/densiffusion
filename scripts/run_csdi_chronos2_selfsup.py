@@ -120,6 +120,23 @@ PRESETS = {
         ssl_mask_rate=0.25,
         natural_missing=True,
     ),
+    # BDG2 cleaned electricity @ 1h: natural NaNs, building-load diurnal structure.
+    "bdg2": dict(
+        missing_mode="random",  # unused when natural_missing=True
+        sparse_step=2,
+        block_length=12,
+        observe_length=12,
+        keep_probability=0.5,
+        window_length=97,
+        stride=48,
+        impute_stride=48,
+        context=168,
+        horizon=24,
+        forecast_stride=24,
+        season=24,
+        ssl_mask_rate=0.25,
+        natural_missing=True,
+    ),
 }
 
 
@@ -923,6 +940,8 @@ def parse_args(argv=None):
             args.data = Path("data/intel_lab.npz")
         elif args.preset == "beijing_air":
             args.data = Path("data/beijing_air.npz")
+        elif args.preset == "bdg2":
+            args.data = Path("data/bdg2.npz")
     for key, value in PRESETS[args.preset].items():
         if getattr(args, key) is None:
             setattr(args, key, value)

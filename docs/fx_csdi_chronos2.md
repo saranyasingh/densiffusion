@@ -194,3 +194,28 @@ uv run --extra research --extra chronos python \
 
 sbatch scripts/cluster/beijing_air_csdi_chronos2_selfsup.sbatch
 ```
+
+## BDG2 building electricity (natural missingness)
+
+[Building Data Genome 2](https://openenergyhub.ornl.gov/explore/assets/the-building-data-genome-2-bdg2-data-set/)
+([Miller et al.](https://arxiv.org/abs/2006.02273)): hourly whole-building
+**electricity** meters (2016–2017). Uses the cleaned release where zeros /
+screened outliers are already `NaN` (no synthetic base mask). The prepare
+script auto-picks the sparsest site that can fill ~20 mid-sparsity meters
+(default observed fraction band 0.50–0.95) so gaps matter but windows stay
+conditionable.
+Hourly Chronos settings match electricity; SSL mask rate **0.25**.
+
+```sh
+uv run python scripts/prepare_bdg2.py --output data/bdg2.npz
+# optional: --site Fox --n-channels 20 --min-observed 0.5 --max-observed 0.9
+
+uv run --extra research --extra chronos python \
+    scripts/run_csdi_chronos2_selfsup.py \
+    --preset bdg2 \
+    --data data/bdg2.npz \
+    --output outputs/bdg2_selfsup \
+    --device cuda
+
+sbatch scripts/cluster/bdg2_csdi_chronos2_selfsup.sbatch
+```
