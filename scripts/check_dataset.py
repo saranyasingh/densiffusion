@@ -8,14 +8,16 @@ failure seen before (electricity worked; Beijing, BDG2, Intel did not):
 
 1. Gap size: most hidden cells are in gaps between 0.5 x season and the
    window; few windows are fully missing; few cells need linear fallback
-   (gap longer than the window, or open-ended at the series edge).
+   (gap longer than the window, or open-ended at the series edge); and there
+   are enough medium gaps to matter (at least 100, covering 1% of cells).
 2. Spread: similar observed fraction per split; every channel at least 20%
    observed in every split, with no outage longer than the window; almost no
    time steps where every channel is missing.
 3. Stability and validity: test mean within 1 training SD of the training
    mean; few stuck runs (identical consecutive values) or zero runs.
 4. Structure: seasonal-naive beats last-value on observed data; channels are
-   correlated with each other.
+   correlated; other channels still report during medium gaps (not
+   network-wide outages, as in METR-LA).
 5. Scoring: thousands of observed test cells.
 
 Prints a PASS/FAIL line per check and writes a JSON summary next to the file.
@@ -76,6 +78,12 @@ def main() -> None:
     parser.add_argument("--splits", default="0.7,0.1,0.2")
     parser.add_argument("--stuck-run", type=int, default=0, help="default: season / 4")
     parser.add_argument("--max-channels", type=int, default=0, help="0 = all")
+    parser.add_argument(
+        "--drop-bad-channels",
+        action="store_true",
+        help="drop channels with an outage longer than the window, under 50%% "
+        "observed in some split, or over 5%% stuck values; saves <name>.clean.npz",
+    )
     args = parser.parse_args()
 
     values = np.load(args.path, allow_pickle=False)["values"].astype(float)
@@ -87,6 +95,19 @@ def main() -> None:
     fractions = np.cumsum([float(f) for f in args.splits.split(",")])
     bounds = [0, *(int(f * steps) for f in fractions)]
     splits = [slice(bounds[i], bounds[i + 1]) for i in range(3)]
+    if args.drop_bad_channels:
+        gone = ~np.isfinite(values)
+        keep = [
+            max(gap_runs(gone[:, c])[1], default=0) <= window
+            and min((1 - gone[s, c]).mean() for s in splits) >= 0.5
+            and stuck_share(values[:, c], stuck_run) <= 0.05
+            for c in range(channels)
+        ]
+        print(f"kept {sum(keep)}/{channels} channels")
+        values = values[:, np.array(keep)]
+        steps, channels = values.shape
+        args.path = args.path.with_suffix(".clean.npz")
+        np.savez_compressed(args.path, values=values)
     missing = ~np.isfinite(values)
     report = {"steps": steps, "channels": channels, "missing": float(missing.mean())}
 
@@ -94,10 +115,14 @@ def main() -> None:
     in_range = fallback = total_hidden = 0
     longest = np.zeros(channels, dtype=int)
     lengths_hist = []
+    medium = np.zeros_like(missing)  # cells in gaps of the target size
     for c in range(channels):
-        _, lengths, open_ended = gap_runs(missing[:, c])
+        starts, lengths, open_ended = gap_runs(missing[:, c])
         total_hidden += lengths.sum()
-        in_range += lengths[(lengths >= 0.5 * season) & (lengths <= window)].sum()
+        target = (lengths >= 0.5 * season) & (lengths <= window)
+        in_range += lengths[target].sum()
+        for start, length in zip(starts[target], lengths[target], strict=True):
+            medium[start : start + length, c] = True
         fallback += lengths[(lengths > window) | open_ended].sum()
         longest[c] = lengths.max() if len(lengths) else 0
         lengths_hist.extend(lengths.tolist())
@@ -105,7 +130,10 @@ def main() -> None:
         [missing[s : s + window].all() for s in range(0, steps - window + 1, window)]
     )
     h = max(total_hidden, 1)
+    events = int(sum(1 for x in lengths_hist if 0.5 * season <= x <= window))
     report["gap"] = {
+        "medium_gap_events": events,
+        "medium_gap_cell_share": float(medium.mean()),
         "share_in_target_range": in_range / h,
         "share_needing_fallback": fallback / h,
         "windows_fully_missing": float(windows_all_missing),
@@ -150,9 +178,14 @@ def main() -> None:
             ok = np.isfinite(sample[:, i]) & np.isfinite(sample[:, j])
             if ok.sum() > 100:
                 corr.append(abs(np.corrcoef(sample[ok, i], sample[ok, j])[0, 1]))
+    # Share of the other channels observed while a channel is in a medium gap:
+    # low means the medium gaps are network-wide outages (METR-LA's problem).
+    others = (~missing).sum(axis=1, keepdims=True) / max(channels - 1, 1)
+    during = np.broadcast_to(others, missing.shape)[medium]
     report["structure"] = {
         "seasonal_over_last_mae_median": float(np.median(ratio)) if ratio else None,
         "channel_abs_corr_median": float(np.median(corr)) if corr else None,
+        "others_observed_in_medium_gaps": float(np.mean(during)) if during.size else 0,
     }
 
     # 5. scoring
@@ -171,6 +204,11 @@ def main() -> None:
             f"{g['share_in_target_range']:.0%} "
             f"(median gap {g['median_gap']:.0f} steps; "
             f"{g['share_hidden_in_gaps_below_half_season']:.0%} in shorter gaps)",
+        ),
+        (
+            "1d enough medium gaps (>=100, >=1% of cells)",
+            g["medium_gap_events"] >= 100 and g["medium_gap_cell_share"] >= 0.01,
+            f"{g['medium_gap_events']} gaps, {g['medium_gap_cell_share']:.1%} of cells",
         ),
         (
             "1b fully-missing windows < 5%",
@@ -223,6 +261,11 @@ def main() -> None:
             "4b channels related",
             (sr["channel_abs_corr_median"] or 0) > 0.3,
             f"median |corr| {sr['channel_abs_corr_median']}",
+        ),
+        (
+            "4c others report during medium gaps",
+            sr["others_observed_in_medium_gaps"] >= 0.5,
+            f"{sr['others_observed_in_medium_gaps']:.0%} of other channels observed",
         ),
         (
             "5 >= several thousand test cells",
