@@ -253,9 +253,15 @@ def run(args) -> dict:
     fixed_theta = None
     train_mask_sampler = masks.uniform
     if args.mask_strategy == "bandit":
+        prefer_uniform = bool(args.prefer_uniform_prior)
         if args.arm_set == "family":
             policy = DiscreteMaskBandit(
-                DEFAULT_FAMILY_ARMS, discount=args.discount, floor=args.floor
+                DEFAULT_FAMILY_ARMS,
+                discount=args.discount,
+                floor=args.floor,
+                prefer_uniform=prefer_uniform,
+                uniform_prior_strength=float(args.uniform_prior_strength),
+                uniform_prior_advantage=float(args.uniform_prior_advantage),
             )
         else:
             policy = DiscreteRateBandit(
@@ -263,6 +269,9 @@ def run(args) -> dict:
                 include_uniform=args.include_uniform_arm,
                 discount=args.discount,
                 floor=args.floor,
+                prefer_uniform=prefer_uniform and args.include_uniform_arm,
+                uniform_prior_strength=float(args.uniform_prior_strength),
+                uniform_prior_advantage=float(args.uniform_prior_advantage),
             )
         controller = BanditMaskController(
             masks,
@@ -277,6 +286,9 @@ def run(args) -> dict:
             arms=policy.arms,
             rates=tuple(args.discrete_rates),
             include_uniform_arm=args.include_uniform_arm,
+            prefer_uniform_prior=prefer_uniform,
+            uniform_prior_strength=float(args.uniform_prior_strength),
+            uniform_prior_advantage=float(args.uniform_prior_advantage),
             lengths=lengths,
             policy=policy,
             seed=args.seed,
@@ -413,6 +425,9 @@ def run(args) -> dict:
         "forecast_weight": float(args.forecast_weight)
         if args.reward_mode == "forecast_probe"
         else None,
+        "prefer_uniform_prior": bool(args.prefer_uniform_prior),
+        "uniform_prior_strength": float(args.uniform_prior_strength),
+        "uniform_prior_advantage": float(args.uniform_prior_advantage),
     }
     if forecast_probe is not None:
         results["ssl_masks"]["forecast_probe"] = {
@@ -827,6 +842,24 @@ def parse_args(argv=None):
         default=True,
         help="With --arm-set rates, include CSDI uniform as an arm",
     )
+    parser.add_argument(
+        "--prefer-uniform-prior",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Start Thompson with a prior favoring the CSDI-uniform arm",
+    )
+    parser.add_argument(
+        "--uniform-prior-strength",
+        type=float,
+        default=5.0,
+        help="Pseudo-count strength on the uniform arm when prefer-uniform-prior",
+    )
+    parser.add_argument(
+        "--uniform-prior-advantage",
+        type=float,
+        default=0.1,
+        help="Prior mean advantage of uniform vs other arms (reward units)",
+    )
     parser.add_argument("--discount", type=float, default=0.95)
     parser.add_argument("--floor", type=float, default=0.1)
     parser.add_argument("--warmup-fraction", type=float, default=0.1)
@@ -867,6 +900,8 @@ def parse_args(argv=None):
         parser.error("--forecast-probe-origins/channels must be positive")
     if ours.forecast_horizon is not None and ours.forecast_horizon < 1:
         parser.error("--forecast-horizon must be positive")
+    if ours.uniform_prior_strength <= 0:
+        parser.error("--uniform-prior-strength must be positive")
     if not 0.0 < ours.fixed_rate < 1.0:
         parser.error("--fixed-rate must be in (0, 1)")
     for key, value in vars(ours).items():

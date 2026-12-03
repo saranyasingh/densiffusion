@@ -166,7 +166,11 @@ def test_discrete_bandit_includes_uniform_arm():
 
 def test_family_bandit_prefers_historical_arm():
     policy = DiscreteMaskBandit(
-        DEFAULT_FAMILY_ARMS, discount=1.0, floor=0.0, noise=0.01
+        DEFAULT_FAMILY_ARMS,
+        discount=1.0,
+        floor=0.0,
+        noise=0.01,
+        prefer_uniform=False,
     )
     rng = np.random.default_rng(0)
     for _ in range(60):
@@ -175,6 +179,26 @@ def test_family_bandit_prefers_historical_arm():
         policy.update(arm, reward)
     assert policy.arms[policy.best()].family == "historical"
     assert policy.theta(policy.best())["historical_prob"] == pytest.approx(1.0)
+
+
+def test_informed_uniform_prior_starts_on_csdi_arm():
+    policy = DiscreteMaskBandit(
+        DEFAULT_FAMILY_ARMS,
+        discount=1.0,
+        floor=0.0,
+        noise=0.01,
+        prefer_uniform=True,
+        uniform_prior_strength=8.0,
+        uniform_prior_advantage=0.2,
+    )
+    assert policy.arms[policy.best()].family == "uniform"
+    rng = np.random.default_rng(0)
+    picks = [policy.propose(rng)[0] for _ in range(200)]
+    assert np.mean([policy.arms[i].family == "uniform" for i in picks]) > 0.5
+    for _ in range(40):
+        policy.update(3, 1.0)  # historical
+        policy.update(1, -0.5)  # uniform
+    assert policy.arms[policy.best()].family == "historical"
 
 
 def test_mask_arm_rejects_bad_family():

@@ -82,6 +82,42 @@ def rate_arms(
     return arms
 
 
+def uniform_arm_index(arms: Sequence[MaskArm]) -> int | None:
+    """Index of the CSDI-uniform arm, if present."""
+    for index, arm in enumerate(arms):
+        if arm.family == "uniform":
+            return int(index)
+    return None
+
+
+def informed_uniform_priors(
+    arms: Sequence[MaskArm],
+    *,
+    strength: float = 5.0,
+    advantage: float = 0.1,
+    other_strength: float = 1.0,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Prior mean/strength favoring the CSDI-uniform arm when present.
+
+    Other arms get prior mean ``0`` and ``other_strength``. The uniform arm
+    gets prior mean ``advantage`` (>0 looks better under ``-probe_loss``-scale
+    rewards once data arrives) and larger ``strength``, so Thompson sampling
+    starts on CSDI's curriculum and only leaves if other arms earn it.
+    """
+    n = len(arms)
+    if n == 0:
+        raise ValueError("arms must be nonempty")
+    if strength <= 0 or other_strength <= 0:
+        raise ValueError("prior strengths must be positive")
+    prior_mean = np.zeros(n, dtype=np.float64)
+    prior_strength = np.full(n, float(other_strength), dtype=np.float64)
+    index = uniform_arm_index(arms)
+    if index is not None:
+        prior_mean[index] = float(advantage)
+        prior_strength[index] = float(strength)
+    return prior_mean, prior_strength
+
+
 class MaskSampler:
     """Draw SSL targets inside ``availability`` windows.
 
@@ -310,8 +346,10 @@ class DiscreteMaskBandit:
     """Discounted Thompson sampling over a finite menu of ``MaskArm``s.
 
     Rewards use exponentially discounted sums; proposals sample
-    ``N(mean, noise / weight)`` per arm and pick the max (with an exploration
-    ``floor``).
+    ``N(mean, noise / (weight + prior_strength))`` per arm and pick the max
+    (with an exploration ``floor``). Per-arm Gaussian priors
+    ``(prior_mean, prior_strength)`` bias the start toward CSDI-uniform when
+    configured via ``informed_uniform_priors``.
     """
 
     def __init__(
@@ -321,7 +359,11 @@ class DiscreteMaskBandit:
         discount: float = 0.95,
         floor: float = 0.1,
         noise: float = 0.05,
-        prior_strength: float = 1.0,
+        prior_mean: float | Sequence[float] = 0.0,
+        prior_strength: float | Sequence[float] = 1.0,
+        prefer_uniform: bool = True,
+        uniform_prior_strength: float = 5.0,
+        uniform_prior_advantage: float = 0.1,
     ) -> None:
         arms = tuple(arms)
         if not arms:
@@ -330,14 +372,41 @@ class DiscreteMaskBandit:
             raise ValueError("discount must be in (0, 1]")
         if not 0.0 <= floor <= 1.0:
             raise ValueError("floor must be in [0, 1]")
-        if noise <= 0 or prior_strength <= 0:
-            raise ValueError("noise and prior_strength must be positive")
+        if noise <= 0:
+            raise ValueError("noise must be positive")
         self.arms = arms
         self.discount = float(discount)
         self.floor = float(floor)
         self.noise = float(noise)
-        self.prior_strength = float(prior_strength)
         n = len(self.arms)
+        mean_arr = np.asarray(prior_mean, dtype=np.float64)
+        strength_arr = np.asarray(prior_strength, dtype=np.float64)
+        explicit = mean_arr.ndim > 0 or strength_arr.ndim > 0
+        if prefer_uniform and uniform_arm_index(arms) is not None and not explicit:
+            mean, strength = informed_uniform_priors(
+                arms,
+                strength=uniform_prior_strength,
+                advantage=uniform_prior_advantage,
+            )
+        else:
+            mean = (
+                np.full(n, float(mean_arr), dtype=np.float64)
+                if mean_arr.ndim == 0
+                else mean_arr
+            )
+            strength = (
+                np.full(n, float(strength_arr), dtype=np.float64)
+                if strength_arr.ndim == 0
+                else strength_arr
+            )
+        if mean.shape != (n,) or strength.shape != (n,):
+            raise ValueError(
+                "prior_mean/prior_strength must be scalar or length=n_arms"
+            )
+        if (strength <= 0).any():
+            raise ValueError("prior_strength must be positive")
+        self.prior_mean = mean
+        self.prior_strength = strength
         self.sum_reward = np.zeros(n, dtype=np.float64)
         self.weight = np.zeros(n, dtype=np.float64)
         self.rewards = np.empty(0)
@@ -359,7 +428,7 @@ class DiscreteMaskBandit:
 
     def propose(self, rng: np.random.Generator) -> tuple[int, bool]:
         """Return arm index and whether it came from the exploration floor."""
-        if self.weight.sum() <= 0 or rng.random() < self.floor:
+        if rng.random() < self.floor:
             return int(rng.integers(0, len(self.arms))), True
         means = self.means()
         std = np.sqrt(self.noise / (self.weight + self.prior_strength))
@@ -367,12 +436,13 @@ class DiscreteMaskBandit:
         return int(np.argmax(draw)), False
 
     def best(self) -> int:
-        if self.weight.sum() <= 0:
-            return 0
         return int(np.argmax(self.means()))
 
     def means(self) -> np.ndarray:
-        return self.sum_reward / np.maximum(self.weight, self.prior_strength)
+        """Posterior means with Gaussian priors (fixes unused-arm → 0 bias)."""
+        return (self.sum_reward + self.prior_mean * self.prior_strength) / (
+            self.weight + self.prior_strength
+        )
 
     def theta(self, arm: int) -> dict[str, float | bool | str | None]:
         chosen = self.arms[int(arm)]
@@ -396,7 +466,11 @@ class DiscreteRateBandit(DiscreteMaskBandit):
         discount: float = 0.95,
         floor: float = 0.1,
         noise: float = 0.05,
-        prior_strength: float = 1.0,
+        prior_mean: float | Sequence[float] = 0.0,
+        prior_strength: float | Sequence[float] = 1.0,
+        prefer_uniform: bool = True,
+        uniform_prior_strength: float = 5.0,
+        uniform_prior_advantage: float = 0.1,
     ) -> None:
         rates = tuple(float(r) for r in rates)
         if not rates or any(not 0.0 < r < 1.0 for r in rates):
@@ -410,7 +484,11 @@ class DiscreteRateBandit(DiscreteMaskBandit):
             discount=discount,
             floor=floor,
             noise=noise,
+            prior_mean=prior_mean,
             prior_strength=prior_strength,
+            prefer_uniform=prefer_uniform and include_uniform,
+            uniform_prior_strength=uniform_prior_strength,
+            uniform_prior_advantage=uniform_prior_advantage,
         )
 
 
@@ -553,6 +631,9 @@ class BanditMaskController:
     arms: tuple[MaskArm, ...] = DEFAULT_FAMILY_ARMS
     rates: tuple[float, ...] = DEFAULT_DISCRETE_RATES
     include_uniform_arm: bool = True
+    prefer_uniform_prior: bool = True
+    uniform_prior_strength: float = 5.0
+    uniform_prior_advantage: float = 0.1
     lengths: np.ndarray | None = None
     policy: DiscreteMaskBandit | None = None
     seed: int = 0
@@ -571,6 +652,8 @@ class BanditMaskController:
             raise ValueError("forecast_weight must be in [0, 1]")
         if self.reward_mode == "forecast_probe" and self.forecast_probe is None:
             raise ValueError("forecast_probe reward requires a ForecastProbe")
+        if self.uniform_prior_strength <= 0:
+            raise ValueError("uniform_prior_strength must be positive")
         if self.lengths is None:
             self.lengths = np.array([1], dtype=np.int64)
         else:
@@ -578,12 +661,20 @@ class BanditMaskController:
             if self.lengths.size == 0:
                 raise ValueError("lengths must be nonempty")
         if self.policy is None:
-            self.policy = DiscreteMaskBandit(self.arms)
+            self.policy = DiscreteMaskBandit(
+                self.arms,
+                prefer_uniform=self.prefer_uniform_prior,
+                uniform_prior_strength=self.uniform_prior_strength,
+                uniform_prior_advantage=self.uniform_prior_advantage,
+            )
         self._rng = np.random.default_rng([self.seed, 2])
         self._burst_start = 0
         self._last_loss: float | None = None
         self.arm = 0
-        self._set(int(self._rng.integers(0, len(self.policy))), explored=True)
+        start = uniform_arm_index(self.policy.arms)
+        if start is None:
+            start = int(self._rng.integers(0, len(self.policy)))
+        self._set(start, explored=True)
 
     def sampler(self, indices: np.ndarray, rng: np.random.Generator) -> np.ndarray:
         family = str(self.theta["family"])
