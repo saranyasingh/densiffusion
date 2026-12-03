@@ -24,10 +24,13 @@
 #   sbatch scripts/cluster/csdi_impute_masking.sbatch --csdi-masking --bandit-masking
 #   PRESET=electricity DATA=data/electricity.npz sbatch \
 #       scripts/cluster/csdi_impute_masking.sbatch --bandit-masking
-#   # Artificial block+gap mix on electricity (densify GT; family bandit):
+#   # Artificial patterned missingness on electricity (densify GT; family bandit):
 #   PRESET=electricity_mixed DATA=data/electricity.npz sbatch \
 #       scripts/cluster/csdi_impute_masking.sbatch \
 #       --csdi-masking --bandit-masking
+#   PRESET=electricity_channel DATA=data/electricity.npz sbatch \
+#       scripts/cluster/csdi_impute_masking.sbatch --bandit-masking
+#   PRESET=electricity_longgap|electricity_seasonal|electricity_burst ...
 #   PRESET=intel_lab sbatch scripts/cluster/csdi_impute_masking.sbatch \
 #       --replay-masking \
 #       --replay-schedule densiffusion_results/intel_lab_impute_bandit_65880820/results.json
@@ -66,7 +69,7 @@ fi
 
 PRESET="${PRESET:-beijing_air}"
 case "$PRESET" in
-    electricity_mixed) DATA_DEFAULT="data/electricity.npz" ;;
+    electricity|electricity_*) DATA_DEFAULT="data/electricity.npz" ;;
     *) DATA_DEFAULT="data/${PRESET}.npz" ;;
 esac
 DATA="${DATA:-$DATA_DEFAULT}"

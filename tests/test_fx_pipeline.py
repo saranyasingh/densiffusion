@@ -7,19 +7,25 @@ import numpy as np
 import pytest
 
 from densiffusion.fx import (
+    ARTIFICIAL_PATTERN_MODES,
     FX_CURRENCIES,
+    artificial_observation_mask,
     block_observation_mask,
     build_observation_mask,
+    burst_observation_mask,
+    channel_observation_mask,
     expand_mask,
     fit_normalizer,
     forecast_metrics,
     linear_fill,
     load_multivariate_dataset,
+    longgap_observation_mask,
     mixed_observation_mask,
     point_metrics,
     quantile_loss,
     sample_ssl_target_mask,
     seasonal_naive_forecast,
+    seasonal_observation_mask,
     seasonal_scale,
     sparse_observation_mask,
     weighted_quantile_loss,
@@ -79,6 +85,88 @@ def test_mixed_observation_mask_has_blocks_and_channel_variation():
         seed=0,
     )
     np.testing.assert_array_equal(observed, again)
+
+
+def _assert_pattern_mask(observed: np.ndarray, length: int, channels: int) -> None:
+    assert observed.shape == (1, length, channels)
+    assert observed.dtype == bool
+    assert observed[:, 0].all() and observed[:, -1].all()
+    hidden = ~observed
+    assert hidden.any() and observed.any()
+    assert int(observed.sum()) >= 2
+
+
+@pytest.mark.parametrize("mode", sorted(ARTIFICIAL_PATTERN_MODES))
+def test_artificial_pattern_masks_shape_endpoints_and_seed(mode):
+    length, channels = 336, 6
+    kwargs = dict(
+        block_length=12,
+        observe_length=12,
+        gap_rate=0.2,
+        channel_specific=0.8,
+        n_gaps=6,
+        min_gap=24,
+        max_gap=72,
+        period=24,
+        hide_weekends=True,
+        burst_rate=0.2,
+        seed=7,
+    )
+    observed = artificial_observation_mask(length, channels, mode=mode, **kwargs)
+    _assert_pattern_mask(observed, length, channels)
+    again = artificial_observation_mask(length, channels, mode=mode, **kwargs)
+    np.testing.assert_array_equal(observed, again)
+
+
+def test_channel_mask_varies_across_channels():
+    observed = channel_observation_mask(480, 8, gap_rate=0.3, seed=1)
+    _assert_pattern_mask(observed, 480, 8)
+    hidden = ~observed
+    assert not np.array_equal(hidden[0, :, 0], hidden[0, :, 1])
+
+
+def test_longgap_mask_has_long_shared_runs():
+    observed = longgap_observation_mask(
+        1000, 4, n_gaps=5, min_gap=48, max_gap=96, seed=2
+    )
+    _assert_pattern_mask(observed, 1000, 4)
+    hidden = ~observed
+    # Shared across channels.
+    assert np.array_equal(hidden[0, :, 0], hidden[0, :, 1])
+    # At least one contiguous shared run near the requested scale.
+    runs = np.diff(np.r_[False, hidden[0, :, 0], False].astype(int))
+    starts = np.flatnonzero(runs == 1)
+    ends = np.flatnonzero(runs == -1)
+    assert max(ends - starts) >= 48
+
+
+def test_seasonal_mask_hides_configured_hours_and_weekends():
+    observed = seasonal_observation_mask(
+        24 * 14,
+        3,
+        period=24,
+        hide_hours=[0, 1, 2],
+        hide_weekends=True,
+        seed=0,
+    )
+    _assert_pattern_mask(observed, 24 * 14, 3)
+    hidden = ~observed
+    hour = np.arange(24 * 14) % 24
+    day = (np.arange(24 * 14) // 24) % 7
+    # Interior night hours on weekdays should be hidden.
+    weekday_night = (hour == 1) & (day < 5)
+    assert hidden[0, weekday_night, 0].all()
+    # Saturday noon should be hidden when weekends are off.
+    sat_noon = (day == 5) & (hour == 12)
+    assert hidden[0, sat_noon, 0].all()
+
+
+def test_burst_mask_is_deterministic_and_sparse():
+    observed = burst_observation_mask(
+        500, 5, burst_rate=0.15, channel_specific=1.0, seed=3
+    )
+    _assert_pattern_mask(observed, 500, 5)
+    assert 0.02 < (~observed).mean() < 0.5
 
 
 def test_sample_ssl_target_mask_stays_inside_available():

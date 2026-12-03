@@ -14,14 +14,18 @@ training targets are chosen online:
 - ``--mask-strategy fixed``: one Bernoulli ``rate`` for the whole run.
 - ``--mask-strategy uniform``: CSDI baseline — per-window rate ~ U(0, 1).
 
-Probes: densify base holes with dense GT for synthetic / ``electricity_mixed``;
-historical natural-hole overlays for true natural-missing data (Beijing).
+Probes: densify base holes with dense GT for synthetic / patterned electricity
+presets (``electricity_mixed``, ``electricity_channel``, ``longgap``,
+``seasonal``, ``burst``, …); historical natural-hole overlays for true
+natural-missing data (Beijing).
 
-Controlled experiment (artificial mix of blocks + irregular gaps on electricity):
+Controlled experiment (artificial patterned missingness on electricity):
 
     PRESET=electricity_mixed DATA=data/electricity.npz sbatch \\
         scripts/cluster/csdi_impute_masking.sbatch \\
         --csdi-masking --bandit-masking
+    PRESET=electricity_channel DATA=data/electricity.npz sbatch \\
+        scripts/cluster/csdi_impute_masking.sbatch --bandit-masking
 
 Replay a learned intel_lab bandit schedule:
 
@@ -59,12 +63,13 @@ from densiffusion.bandit_masking import (
 )
 from densiffusion.data import make_windows, split_data
 from densiffusion.fx import (
+    ARTIFICIAL_PATTERN_MODES,
+    artificial_observation_mask,
     build_observation_mask,
     expand_mask,
     fit_normalizer,
     linear_fill,
     load_multivariate_dataset,
-    mixed_observation_mask,
 )
 from densiffusion.metrics import crps
 from densiffusion.samplers import DDPMSampler
@@ -101,21 +106,29 @@ def run(args) -> dict:
     if args.device == "mps" and not torch.backends.mps.is_available():
         raise ValueError("MPS unavailable")
     natural_missing = bool(args.natural_missing)
-    if not natural_missing and args.missing_mode not in {"block", "random", "mixed"}:
-        raise ValueError("bandit runner supports missing-mode block, random, or mixed")
+    synthetic_modes = {"block", "random"} | set(ARTIFICIAL_PATTERN_MODES)
+    if not natural_missing and args.missing_mode not in synthetic_modes:
+        raise ValueError(
+            "bandit runner supports missing-mode "
+            f"{sorted(synthetic_modes)}, got {args.missing_mode!r}"
+        )
 
     values, _times, meta = load_multivariate_dataset(args.data)
     channels = meta["channels"]
     n_channels = values.shape[2]
     usable = values.shape[1]
-    artificial_mixed = (not natural_missing) and args.missing_mode == "mixed"
+    artificial_pattern = (not natural_missing) and (
+        args.missing_mode in ARTIFICIAL_PATTERN_MODES
+    )
+    artificial_mixed = artificial_pattern and args.missing_mode == "mixed"
     if (
         natural_missing
         or meta.get("natural_missing")
-        or ("observed" in meta and not artificial_mixed)
+        or ("observed" in meta and not artificial_pattern)
     ):
         natural_missing = True
         args.natural_missing = True
+        artificial_pattern = False
         artificial_mixed = False
         if "observed" not in meta:
             raise ValueError(
@@ -125,14 +138,25 @@ def run(args) -> dict:
         if observed.shape != values.shape:
             raise ValueError("observed mask shape mismatch")
         hidden_time = ~observed
-    elif artificial_mixed:
-        observed = mixed_observation_mask(
+    elif artificial_pattern:
+        hide_hours = getattr(args, "seasonal_hide_hours", None)
+        observed = artificial_observation_mask(
             usable,
             n_channels,
+            mode=args.missing_mode,
             block_length=args.block_length,
             observe_length=args.observe_length,
             gap_rate=float(getattr(args, "mixed_gap_rate", 0.2) or 0.2),
-            channel_specific=float(getattr(args, "mixed_channel_specific", 0.5) or 0.5),
+            channel_specific=float(
+                getattr(args, "mixed_channel_specific", 0.5) or 0.5
+            ),
+            n_gaps=int(getattr(args, "longgap_n_gaps", 8) or 8),
+            min_gap=int(getattr(args, "longgap_min", 48) or 48),
+            max_gap=int(getattr(args, "longgap_max", 168) or 168),
+            period=int(getattr(args, "mask_period", 24) or 24),
+            hide_hours=None if hide_hours is None else list(hide_hours),
+            hide_weekends=bool(getattr(args, "seasonal_hide_weekends", True)),
+            burst_rate=float(getattr(args, "burst_rate", 0.15) or 0.15),
             seed=args.seed,
         )
         hidden_time = ~observed
@@ -148,8 +172,8 @@ def run(args) -> dict:
         )
         observed = ~expand_mask(hidden_time, batch=1, channels=n_channels)
 
-    # Pattern-style SSL (historical/gap) for natural or artificial mixed masks.
-    pattern_ssl = bool(natural_missing or artificial_mixed)
+    # Pattern-style SSL for natural or artificial patterned base masks.
+    pattern_ssl = bool(natural_missing or artificial_pattern)
     # Densify CRPS only when base holes have true dense GT (synthetic / mixed).
     score_base = not natural_missing
 
@@ -239,7 +263,7 @@ def run(args) -> dict:
         n_channels=n_channels,
         base_lengths=base_lengths,
         natural_missing=natural_missing,
-        artificial_mixed=artificial_mixed,
+        artificial_pattern=artificial_pattern,
         observed=observed,
         shared_channels=shared_channels,
     )
@@ -437,6 +461,7 @@ def run(args) -> dict:
         else "bernoulli",
         "shared_channels": shared_channels,
         "pattern_ssl": bool(pattern_ssl),
+        "artificial_pattern": bool(artificial_pattern),
         "artificial_mixed": bool(artificial_mixed),
         "score_base": bool(score_base),
         "mean_base_gap_length": float(base_lengths.mean())
@@ -560,13 +585,13 @@ def build_probe(
     n_channels,
     base_lengths,
     natural_missing,
-    artificial_mixed,
+    artificial_pattern,
     observed,
     shared_channels,
 ) -> tuple[Probe, str]:
     """Build a fixed probe that matches the imputation task.
 
-    Synthetic / artificial-mixed: dense ground truth with the base observation
+    Synthetic / artificial patterns: dense ground truth with the base observation
     mask as densify targets. True natural missingness: historical copies of the
     dataset's own holes on observed cells.
     """
@@ -606,13 +631,13 @@ def build_probe(
         window_length=args.window_length,
         stride=args.stride,
     )
-    if artificial_mixed:
+    if artificial_pattern:
         targets = selfsup.windowed_available(
             (~observed)[:, n_train : n_train + n_val],
             window=args.window_length,
             stride=args.stride,
         )
-        kind = "mixed_base_densify"
+        kind = "pattern_base_densify"
     else:
         targets = windowed_masks(
             hidden_time[n_train : n_train + n_val],

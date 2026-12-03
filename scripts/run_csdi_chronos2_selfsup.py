@@ -32,6 +32,8 @@ import torch
 from densiffusion.architectures.csdi import CSDIDenoiser
 from densiffusion.data import make_windows, split_data
 from densiffusion.fx import (
+    ARTIFICIAL_PATTERN_MODES,
+    artificial_observation_mask,
     build_observation_mask,
     expand_mask,
     fit_normalizer,
@@ -69,43 +71,63 @@ from run_csdi_chronos2 import (  # noqa: E402
 
 LOGGER = logging.getLogger("csdi_chronos2_selfsup")
 
+_ELECTRICITY_COMMON = dict(
+    sparse_step=4,
+    block_length=12,
+    observe_length=12,
+    keep_probability=0.5,
+    window_length=97,
+    stride=48,
+    impute_stride=48,
+    context=168,
+    horizon=24,
+    forecast_stride=24,
+    season=24,
+    ssl_mask_rate=0.25,
+    natural_missing=False,
+)
+
 PRESETS = {
-    "electricity": dict(
-        missing_mode="block",
-        sparse_step=4,
-        block_length=12,
-        observe_length=12,
-        keep_probability=0.5,
-        window_length=97,
-        stride=48,
-        impute_stride=48,
-        context=168,
-        horizon=24,
-        forecast_stride=24,
-        season=24,
-        ssl_mask_rate=0.25,
-        natural_missing=False,
-    ),
+    "electricity": {
+        **_ELECTRICITY_COMMON,
+        "missing_mode": "block",
+    },
+    "electricity_random": {
+        **_ELECTRICITY_COMMON,
+        "missing_mode": "random",
+    },
     # Dense electricity + artificial mix of shared blocks and irregular /
     # channel-specific gaps (bandit family probe / densify GT experiment).
-    "electricity_mixed": dict(
-        missing_mode="mixed",
-        sparse_step=4,
-        block_length=12,
-        observe_length=12,
-        keep_probability=0.5,
-        mixed_gap_rate=0.1,
-        mixed_channel_specific=0.35,
-        window_length=97,
-        stride=48,
-        impute_stride=48,
-        context=168,
-        horizon=24,
-        forecast_stride=24,
-        season=24,
-        ssl_mask_rate=0.25,
-        natural_missing=False,
-    ),
+    "electricity_mixed": {
+        **_ELECTRICITY_COMMON,
+        "missing_mode": "mixed",
+        "mixed_gap_rate": 0.1,
+        "mixed_channel_specific": 0.35,
+    },
+    "electricity_channel": {
+        **_ELECTRICITY_COMMON,
+        "missing_mode": "channel",
+        "mixed_gap_rate": 0.25,
+    },
+    "electricity_longgap": {
+        **_ELECTRICITY_COMMON,
+        "missing_mode": "longgap",
+        "longgap_n_gaps": 8,
+        "longgap_min": 48,
+        "longgap_max": 168,
+    },
+    "electricity_seasonal": {
+        **_ELECTRICITY_COMMON,
+        "missing_mode": "seasonal",
+        "mask_period": 24,
+        "seasonal_hide_weekends": True,
+    },
+    "electricity_burst": {
+        **_ELECTRICITY_COMMON,
+        "missing_mode": "burst",
+        "burst_rate": 0.15,
+        "mixed_channel_specific": 0.7,
+    },
     # Intel Lab temps @ 1 min: natural ~50% missing, SSL rate from random Sweep B.
     "intel_lab": dict(
         missing_mode="random",  # unused when natural_missing=True
@@ -728,9 +750,11 @@ def run(args) -> dict:
     if args.device == "mps" and not torch.backends.mps.is_available():
         raise ValueError("MPS unavailable")
     natural_missing = bool(getattr(args, "natural_missing", False))
-    if not natural_missing and args.missing_mode not in {"block", "random", "mixed"}:
+    synthetic_modes = {"block", "random"} | set(ARTIFICIAL_PATTERN_MODES)
+    if not natural_missing and args.missing_mode not in synthetic_modes:
         raise ValueError(
-            "self-sup runner supports missing-mode block, random, or mixed"
+            "self-sup runner supports missing-mode "
+            f"{sorted(synthetic_modes)}, got {args.missing_mode!r}"
         )
 
     values, _times, meta = load_multivariate_dataset(args.data)
@@ -741,9 +765,17 @@ def run(args) -> dict:
     n_channels = values.shape[2]
     usable = values.shape[1]
     values = values[:, :usable]
-    if natural_missing or meta.get("natural_missing") or "observed" in meta:
+    artificial_pattern = (not natural_missing) and (
+        args.missing_mode in ARTIFICIAL_PATTERN_MODES
+    )
+    if (
+        natural_missing
+        or meta.get("natural_missing")
+        or ("observed" in meta and not artificial_pattern)
+    ):
         natural_missing = True
         args.natural_missing = True
+        artificial_pattern = False
         if "observed" not in meta:
             raise ValueError(
                 "natural-missing datasets must include an observed mask in the NPZ"
@@ -752,6 +784,28 @@ def run(args) -> dict:
         if observed.shape != values.shape:
             raise ValueError("observed mask shape mismatch")
         hidden_time = ~observed  # (1, T, C) per-channel natural gaps
+    elif artificial_pattern:
+        hide_hours = getattr(args, "seasonal_hide_hours", None)
+        observed = artificial_observation_mask(
+            usable,
+            n_channels,
+            mode=args.missing_mode,
+            block_length=args.block_length,
+            observe_length=args.observe_length,
+            gap_rate=float(getattr(args, "mixed_gap_rate", 0.2) or 0.2),
+            channel_specific=float(
+                getattr(args, "mixed_channel_specific", 0.5) or 0.5
+            ),
+            n_gaps=int(getattr(args, "longgap_n_gaps", 8) or 8),
+            min_gap=int(getattr(args, "longgap_min", 48) or 48),
+            max_gap=int(getattr(args, "longgap_max", 168) or 168),
+            period=int(getattr(args, "mask_period", 24) or 24),
+            hide_hours=None if hide_hours is None else list(hide_hours),
+            hide_weekends=bool(getattr(args, "seasonal_hide_weekends", True)),
+            burst_rate=float(getattr(args, "burst_rate", 0.15) or 0.15),
+            seed=args.seed,
+        )
+        hidden_time = ~observed
     else:
         hidden_1d = build_observation_mask(
             usable,
@@ -764,6 +818,7 @@ def run(args) -> dict:
         )
         hidden_time = hidden_1d
         observed = ~expand_mask(hidden_1d, batch=1, channels=n_channels)
+    pattern_ssl = bool(natural_missing or artificial_pattern)
 
     train_v, val_v, _test_v = split_data(values, axis="time", **SPLITS)
     n_train, n_val = train_v.shape[1], val_v.shape[1]
@@ -783,7 +838,7 @@ def run(args) -> dict:
     val_windows = make_windows(
         val_n, window_length=args.window_length, stride=args.stride
     )
-    if natural_missing:
+    if pattern_ssl:
         train_available = windowed_available(
             observed[:, :n_train],
             window=args.window_length,
@@ -852,7 +907,7 @@ def run(args) -> dict:
         )
     else:
         train_hidden = (
-            hidden_time[:, :n_train] if natural_missing else hidden_time[:n_train]
+            hidden_time[:, :n_train] if pattern_ssl else hidden_time[:n_train]
         )
         ssl_gap_lengths = gap_lengths(train_hidden, max_length=args.ssl_max_gap)
 
@@ -863,7 +918,7 @@ def run(args) -> dict:
                 strategy=strategy,
                 lengths=ssl_gap_lengths,
                 historical_prob=args.ssl_historical_prob,
-                shared_channels=not natural_missing,
+                shared_channels=not pattern_ssl,
             )
 
         train_windows, train_available = keep_conditionable_windows(
@@ -880,7 +935,8 @@ def run(args) -> dict:
         ssl_mask_info.update(
             historical_prob=float(args.ssl_historical_prob),
             max_gap=int(args.ssl_max_gap),
-            shared_channels=not natural_missing,
+            shared_channels=not pattern_ssl,
+            artificial_pattern=bool(artificial_pattern),
             n_base_gaps=int(ssl_gap_lengths.size),
             mean_gap_length=(
                 float(ssl_gap_lengths.mean()) if ssl_gap_lengths.size else 1.0
@@ -892,18 +948,30 @@ def run(args) -> dict:
     train_sup_masks = train_sup_windows = val_sup_masks = val_sup_windows = None
     train_sup_ok = val_sup_ok = np.array([], dtype=bool)
     if not natural_missing:
-        train_sup_masks = windowed_masks(
-            hidden_time[:n_train],
-            window=args.window_length,
-            stride=args.stride,
-            channels=n_channels,
-        )
-        val_sup_masks = windowed_masks(
-            hidden_time[n_train : n_train + n_val],
-            window=args.window_length,
-            stride=args.stride,
-            channels=n_channels,
-        )
+        if artificial_pattern:
+            train_sup_masks = windowed_available(
+                (~observed)[:, :n_train],
+                window=args.window_length,
+                stride=args.stride,
+            )
+            val_sup_masks = windowed_available(
+                (~observed)[:, n_train : n_train + n_val],
+                window=args.window_length,
+                stride=args.stride,
+            )
+        else:
+            train_sup_masks = windowed_masks(
+                hidden_time[:n_train],
+                window=args.window_length,
+                stride=args.stride,
+                channels=n_channels,
+            )
+            val_sup_masks = windowed_masks(
+                hidden_time[n_train : n_train + n_val],
+                window=args.window_length,
+                stride=args.stride,
+                channels=n_channels,
+            )
         train_sup_ok = np.array(
             [mask.any() and not mask.all() for mask in train_sup_masks], dtype=bool
         )
@@ -1081,7 +1149,7 @@ def parse_args(argv=None):
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument(
         "--missing-mode",
-        choices=("block", "random", "mixed"),
+        choices=("block", "random", *sorted(ARTIFICIAL_PATTERN_MODES)),
         default=None,
         help="Synthetic base sparsity (ignored with --natural-missing presets)",
     )
@@ -1089,13 +1157,56 @@ def parse_args(argv=None):
         "--mixed-gap-rate",
         type=float,
         default=None,
-        help="Extra irregular-gap rate for --missing-mode mixed",
+        help="Gap rate for --missing-mode mixed/channel",
     )
     parser.add_argument(
         "--mixed-channel-specific",
         type=float,
         default=None,
-        help="Per-channel extra dropout probability for mixed masks",
+        help="Per-channel extra dropout probability for mixed/burst masks",
+    )
+    parser.add_argument(
+        "--longgap-n-gaps",
+        type=int,
+        default=None,
+        help="Number of shared outages for --missing-mode longgap",
+    )
+    parser.add_argument(
+        "--longgap-min",
+        type=int,
+        default=None,
+        help="Minimum longgap length (time steps)",
+    )
+    parser.add_argument(
+        "--longgap-max",
+        type=int,
+        default=None,
+        help="Maximum longgap length (time steps)",
+    )
+    parser.add_argument(
+        "--mask-period",
+        type=int,
+        default=None,
+        help="Diurnal period for --missing-mode seasonal (default 24)",
+    )
+    parser.add_argument(
+        "--seasonal-hide-hours",
+        type=int,
+        nargs="*",
+        default=None,
+        help="Hours within --mask-period to hide for seasonal masks",
+    )
+    parser.add_argument(
+        "--seasonal-hide-weekends",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Also hide weekend days for --missing-mode seasonal",
+    )
+    parser.add_argument(
+        "--burst-rate",
+        type=float,
+        default=None,
+        help="Target coverage for --missing-mode burst",
     )
     parser.add_argument(
         "--natural-missing",
@@ -1203,12 +1314,12 @@ def parse_args(argv=None):
     )
     args = parser.parse_args(argv)
     if args.data == Path("data/electricity.npz"):
-        if args.preset == "intel_lab":
+        if args.preset.startswith("electricity"):
+            args.data = Path("data/electricity.npz")
+        elif args.preset == "intel_lab":
             args.data = Path("data/intel_lab.npz")
         elif args.preset == "beijing_air":
             args.data = Path("data/beijing_air.npz")
-        elif args.preset == "electricity_mixed":
-            args.data = Path("data/electricity.npz")
         elif args.preset == "bdg2":
             args.data = Path("data/bdg2.npz")
         elif args.preset == "metr_la":

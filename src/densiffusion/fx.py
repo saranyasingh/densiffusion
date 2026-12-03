@@ -173,6 +173,49 @@ def build_observation_mask(
     raise ValueError("mode must be 'grid', 'block', or 'random'")
 
 
+# Synthetic base masks that keep dense GT densify scoring and pattern-style SSL.
+ARTIFICIAL_PATTERN_MODES = frozenset(
+    {"mixed", "channel", "longgap", "seasonal", "burst"}
+)
+
+
+def _finalize_observed(hidden: np.ndarray, *, name: str) -> np.ndarray:
+    """Force endpoints observed and require both observed and hidden cells."""
+    hidden = np.asarray(hidden, dtype=bool)
+    if hidden.ndim != 3 or hidden.shape[0] != 1:
+        raise ValueError(f"{name} hidden mask must have shape (1, length, channels)")
+    hidden = hidden.copy()
+    hidden[0, 0, :] = False
+    hidden[0, -1, :] = False
+    observed = ~hidden
+    if not observed.any() or not hidden.any():
+        raise ValueError(f"{name} mask must leave both observed and hidden cells")
+    if (observed.sum(axis=(1, 2)) < 2).any():
+        raise ValueError(f"{name} mask needs at least two observed cells")
+    return observed
+
+
+def _paint_gap_runs(
+    hidden: np.ndarray,
+    *,
+    channels: np.ndarray,
+    start_prob: float,
+    lengths: np.ndarray,
+    rng: np.random.Generator,
+) -> None:
+    """OR gap runs onto ``hidden[0, :, channels]`` using a shared start process."""
+    length = hidden.shape[1]
+    if start_prob <= 0:
+        return
+    starts = rng.random(length) < start_prob
+    run = rng.choice(lengths, size=length)
+    time = np.arange(length)
+    reach = np.maximum.accumulate(np.where(starts, time + run, 0))
+    gap_idx = np.flatnonzero(reach > time)
+    if gap_idx.size:
+        hidden[0, gap_idx[:, None], channels] = True
+
+
 def mixed_observation_mask(
     length: int,
     n_channels: int,
@@ -214,8 +257,180 @@ def mixed_observation_mask(
     mean_len = float(lengths.mean())
     start_prob = 0.0 if gap_rate <= 0 else min(1.0, -np.log1p(-gap_rate) / mean_len)
 
+    _paint_gap_runs(
+        hidden,
+        channels=np.arange(n_channels),
+        start_prob=start_prob,
+        lengths=lengths,
+        rng=rng,
+    )
+    if channel_specific > 0:
+        for channel in range(n_channels):
+            if rng.random() < channel_specific:
+                _paint_gap_runs(
+                    hidden,
+                    channels=np.array([channel]),
+                    start_prob=start_prob,
+                    lengths=lengths,
+                    rng=rng,
+                )
+    return _finalize_observed(hidden, name="mixed")
+
+
+def channel_observation_mask(
+    length: int,
+    n_channels: int,
+    *,
+    gap_rate: float = 0.25,
+    gap_lengths: np.ndarray | Sequence[int] | None = None,
+    seed: int = 0,
+) -> np.ndarray:
+    """Mostly channel-specific gap runs with little shared structure.
+
+    Returns ``observed`` with shape ``(1, length, n_channels)`` (True = keep).
+    """
+    positive_int("length", length)
+    positive_int("n_channels", n_channels)
+    if not 0.0 < gap_rate < 1.0:
+        raise ValueError("gap_rate must be in (0, 1)")
+    rng = np.random.default_rng(seed)
+    lengths = (
+        np.asarray([4, 8, 12, 24], dtype=np.int64)
+        if gap_lengths is None
+        else np.asarray(gap_lengths, dtype=np.int64)
+    )
+    if lengths.size == 0 or (lengths < 1).any():
+        raise ValueError("gap_lengths must be positive")
+    mean_len = float(lengths.mean())
+    start_prob = min(1.0, -np.log1p(-gap_rate) / mean_len)
+    hidden = np.zeros((1, length, n_channels), dtype=bool)
+    for channel in range(n_channels):
+        _paint_gap_runs(
+            hidden,
+            channels=np.array([channel]),
+            start_prob=start_prob,
+            lengths=lengths,
+            rng=rng,
+        )
+    return _finalize_observed(hidden, name="channel")
+
+
+def longgap_observation_mask(
+    length: int,
+    n_channels: int,
+    *,
+    n_gaps: int = 8,
+    min_gap: int = 48,
+    max_gap: int = 168,
+    seed: int = 0,
+) -> np.ndarray:
+    """Rare long shared outages across all channels.
+
+    Returns ``observed`` with shape ``(1, length, n_channels)`` (True = keep).
+    """
+    positive_int("length", length)
+    positive_int("n_channels", n_channels)
+    positive_int("n_gaps", n_gaps)
+    positive_int("min_gap", min_gap)
+    positive_int("max_gap", max_gap)
+    if max_gap < min_gap:
+        raise ValueError("max_gap must be >= min_gap")
+    if min_gap >= length - 1:
+        raise ValueError("min_gap must leave room for observed endpoints")
+    rng = np.random.default_rng(seed)
+    hidden = np.zeros((1, length, n_channels), dtype=bool)
+    # Leave a one-step margin so endpoints stay free after finalize.
+    for _ in range(n_gaps):
+        gap = int(rng.integers(min_gap, max_gap + 1))
+        gap = min(gap, length - 2)
+        start = int(rng.integers(1, max(2, length - gap)))
+        hidden[0, start : start + gap, :] = True
+    return _finalize_observed(hidden, name="longgap")
+
+
+def seasonal_observation_mask(
+    length: int,
+    n_channels: int,
+    *,
+    period: int = 24,
+    hide_hours: Sequence[int] | None = None,
+    hide_weekends: bool = True,
+    seed: int = 0,
+) -> np.ndarray:
+    """Hide fixed diurnal / weekly slots (shared across channels).
+
+    ``hide_hours`` are indices into ``period`` (default night hours 0–5).
+    Weekends are days ``(t // period) % 7 in {5, 6}`` when ``hide_weekends``.
+    ``seed`` is accepted for API uniformity (mask is deterministic given params).
+    """
+    del seed  # Deterministic given length/period/hide sets.
+    positive_int("length", length)
+    positive_int("n_channels", n_channels)
+    positive_int("period", period)
+    hours = (
+        np.asarray([0, 1, 2, 3, 4, 5], dtype=np.int64)
+        if hide_hours is None
+        else np.asarray(hide_hours, dtype=np.int64)
+    )
+    if hours.size == 0 or (hours < 0).any() or (hours >= period).any():
+        raise ValueError(f"hide_hours must be in [0, {period})")
+    time = np.arange(length)
+    hour = time % period
+    day = (time // period) % 7
+    hide_time = np.isin(hour, hours)
+    if hide_weekends:
+        hide_time |= np.isin(day, np.asarray([5, 6], dtype=np.int64))
+    hidden = np.broadcast_to(hide_time[None, :, None], (1, length, n_channels)).copy()
+    return _finalize_observed(hidden, name="seasonal")
+
+
+def burst_observation_mask(
+    length: int,
+    n_channels: int,
+    *,
+    burst_rate: float = 0.15,
+    burst_lengths: np.ndarray | Sequence[int] | None = None,
+    channel_specific: float = 0.7,
+    seed: int = 0,
+) -> np.ndarray:
+    """Clustered short dropouts (bursty starts, short runs).
+
+    Returns ``observed`` with shape ``(1, length, n_channels)`` (True = keep).
+    Shared bursts hit all channels; additional channel-specific bursts are
+    drawn with probability ``channel_specific``.
+    """
+    positive_int("length", length)
+    positive_int("n_channels", n_channels)
+    if not 0.0 < burst_rate < 1.0:
+        raise ValueError("burst_rate must be in (0, 1)")
+    if not 0.0 <= channel_specific <= 1.0:
+        raise ValueError("channel_specific must be in [0, 1]")
+    rng = np.random.default_rng(seed)
+    lengths = (
+        np.asarray([1, 2, 3, 4], dtype=np.int64)
+        if burst_lengths is None
+        else np.asarray(burst_lengths, dtype=np.int64)
+    )
+    if lengths.size == 0 or (lengths < 1).any():
+        raise ValueError("burst_lengths must be positive")
+    mean_len = float(lengths.mean())
+    # Inflate start rate so short runs still hit ~burst_rate coverage, then
+    # further cluster by gating starts behind a slow on/off process.
+    start_prob = min(1.0, -np.log1p(-burst_rate) / mean_len)
+    hidden = np.zeros((1, length, n_channels), dtype=bool)
+    active = False
+    gate = np.zeros(length, dtype=bool)
+    for t in range(length):
+        if active:
+            if rng.random() < 0.25:
+                active = False
+        elif rng.random() < 0.05:
+            active = True
+        gate[t] = active
+    gated_prob = np.where(gate, min(1.0, start_prob * 4.0), start_prob * 0.25)
+
     def _paint(channels: np.ndarray) -> None:
-        starts = rng.random(length) < start_prob
+        starts = rng.random(length) < gated_prob
         run = rng.choice(lengths, size=length)
         time = np.arange(length)
         reach = np.maximum.accumulate(np.where(starts, time + run, 0))
@@ -223,22 +438,76 @@ def mixed_observation_mask(
         if gap_idx.size:
             hidden[0, gap_idx[:, None], channels] = True
 
-    # Shared irregular gaps (historical-like outages across channels).
     _paint(np.arange(n_channels))
-    # Extra channel-specific dropouts.
     if channel_specific > 0:
         for channel in range(n_channels):
             if rng.random() < channel_specific:
                 _paint(np.array([channel]))
+    return _finalize_observed(hidden, name="burst")
 
-    hidden[0, 0, :] = False
-    hidden[0, -1, :] = False
-    observed = ~hidden
-    if not observed.any() or not hidden.any():
-        raise ValueError("mixed mask must leave both observed and hidden cells")
-    if (observed.sum(axis=(1, 2)) < 2).any():
-        raise ValueError("mixed mask needs at least two observed cells")
-    return observed
+
+def artificial_observation_mask(
+    length: int,
+    n_channels: int,
+    *,
+    mode: str,
+    block_length: int = 12,
+    observe_length: int = 12,
+    gap_rate: float = 0.2,
+    channel_specific: float = 0.5,
+    n_gaps: int = 8,
+    min_gap: int = 48,
+    max_gap: int = 168,
+    period: int = 24,
+    hide_hours: Sequence[int] | None = None,
+    hide_weekends: bool = True,
+    burst_rate: float = 0.15,
+    seed: int = 0,
+) -> np.ndarray:
+    """Dispatch to patterned artificial observation masks (True = keep)."""
+    if mode not in ARTIFICIAL_PATTERN_MODES:
+        raise ValueError(
+            f"mode must be one of {sorted(ARTIFICIAL_PATTERN_MODES)}, got {mode!r}"
+        )
+    if mode == "mixed":
+        return mixed_observation_mask(
+            length,
+            n_channels,
+            block_length=block_length,
+            observe_length=observe_length,
+            gap_rate=gap_rate,
+            channel_specific=channel_specific,
+            seed=seed,
+        )
+    if mode == "channel":
+        return channel_observation_mask(
+            length, n_channels, gap_rate=gap_rate, seed=seed
+        )
+    if mode == "longgap":
+        return longgap_observation_mask(
+            length,
+            n_channels,
+            n_gaps=n_gaps,
+            min_gap=min_gap,
+            max_gap=max_gap,
+            seed=seed,
+        )
+    if mode == "seasonal":
+        return seasonal_observation_mask(
+            length,
+            n_channels,
+            period=period,
+            hide_hours=hide_hours,
+            hide_weekends=hide_weekends,
+            seed=seed,
+        )
+    return burst_observation_mask(
+        length,
+        n_channels,
+        burst_rate=burst_rate,
+        channel_specific=channel_specific,
+        seed=seed,
+    )
 
 
 def sample_ssl_target_mask(
