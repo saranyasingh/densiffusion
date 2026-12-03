@@ -930,8 +930,8 @@ class BanditMaskController:
             }
         )
         arm_s = (
-            "uniform"
-            if self.theta["uniform"]
+            family
+            if rate is None
             else f"{family}:rate={float(rate):.3f}:hist={hist:.2f}"
         )
         logger.info(
