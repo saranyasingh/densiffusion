@@ -1,18 +1,19 @@
 """Self-supervised CSDI masks chosen online by a discounted GP Thompson bandit.
 
 Every ``burst_batches`` optimizer steps the bandit scores the current mask
-setting on a fixed probe (fixed windows, targets, diffusion timesteps and
-noise), then picks the next setting ``theta``:
+setting, then picks the next ``theta``:
 
 - ``rate``: fraction of steps covered by gap runs,
 - ``gap_multiplier``: scale on the dataset's natural gap lengths,
 - ``historical_prob``: chance a window borrows another window's missingness.
 
-The reward is ``-probe_loss`` (absolute probe quality), optionally minus
-``easiness_penalty * (1 - rate)``. Longer bursts give the mask time to move
-the probe before the next arm is chosen. Rewards feed a Gaussian process over
-the unit cube whose observations lose weight by ``discount`` per burst. With
-probability ``floor`` the next setting is drawn uniformly instead.
+Default reward is gradient alignment: cosine similarity between the training
+loss gradient under the current mask and the probe (densify) loss gradient,
+with fixed diffusion noise/timesteps (Ren/Du-style auxiliary-task weighting).
+``reward_mode="probe_loss"`` instead uses ``-probe_loss``. An optional
+``easiness_penalty * (1 - rate)`` term can be subtracted. Rewards feed a
+Gaussian process over the unit cube with age ``discount``; with probability
+``floor`` the next setting is drawn uniformly.
 """
 
 from __future__ import annotations
@@ -276,22 +277,29 @@ class Probe:
 type ProbeEvaluator = Callable[[Probe], float]
 
 
+REWARD_MODES = ("grad_alignment", "probe_loss")
+
+
 @dataclass
 class BanditMaskController:
-    """Pick mask settings per burst; reward = absolute probe quality.
+    """Pick mask settings per burst from a probe-based reward.
 
-    Reward is ``-probe_loss`` after the burst (plus an optional easiness term on
-    low rates). Bursts starting before ``warmup_steps`` use uniform settings and
-    record no reward. ``sampler`` is the per-batch ``train_mask_sampler``.
+    ``reward_mode="grad_alignment"`` (default): cosine between train-mask and
+    probe gradients. ``reward_mode="probe_loss"``: ``-probe_loss``. Optional
+    ``easiness_penalty * (1 - rate)`` is subtracted in both cases. Bursts that
+    start before ``warmup_steps`` use uniform settings and record no reward.
+    ``sampler`` is the per-batch ``train_mask_sampler``.
     """
 
     masks: MaskSampler
     probe: Probe
     base_lengths: np.ndarray
     max_gap: int
-    burst_batches: int = 250
+    burst_batches: int = 50
     warmup_steps: int = 0
     easiness_penalty: float = 0.0
+    reward_mode: str = "grad_alignment"
+    alignment_last_params: int = 0
     space: MaskPolicySpace = field(default_factory=MaskPolicySpace)
     policy: DiscountedGPThompson = field(default_factory=DiscountedGPThompson)
     seed: int = 0
@@ -302,6 +310,10 @@ class BanditMaskController:
             raise ValueError("burst_batches must be positive")
         if not np.isfinite(self.easiness_penalty) or self.easiness_penalty < 0:
             raise ValueError("easiness_penalty must be finite and nonnegative")
+        if self.reward_mode not in REWARD_MODES:
+            raise ValueError(f"reward_mode must be one of {REWARD_MODES}")
+        if self.alignment_last_params < 0:
+            raise ValueError("alignment_last_params must be nonnegative")
         self.base_lengths = np.asarray(
             [1] if len(self.base_lengths) == 0 else self.base_lengths, dtype=np.int64
         )
@@ -322,7 +334,13 @@ class BanditMaskController:
     def begin(self, evaluate: ProbeEvaluator) -> None:
         self._last_loss = evaluate(self.probe)
 
-    def on_step(self, step: int, evaluate: ProbeEvaluator) -> None:
+    def on_step(
+        self,
+        step: int,
+        evaluate: ProbeEvaluator,
+        *,
+        alignment: float | None = None,
+    ) -> None:
         if step % self.burst_batches:
             return
         if self._last_loss is None:
@@ -330,7 +348,13 @@ class BanditMaskController:
         loss = evaluate(self.probe)
         progress = (self._last_loss - loss) / max(self._last_loss, 1e-12)
         easiness = 1.0 - float(self.theta["rate"])
-        reward = -loss - self.easiness_penalty * easiness
+        if self.reward_mode == "grad_alignment":
+            if alignment is None or not np.isfinite(alignment):
+                raise RuntimeError("grad_alignment reward requires a finite alignment")
+            score = float(alignment)
+        else:
+            score = -float(loss)
+        reward = score - self.easiness_penalty * easiness
         learned = self._burst_start >= self.warmup_steps
         if learned:
             self.policy.update(self.u, reward)
@@ -341,18 +365,20 @@ class BanditMaskController:
                 "probe_loss": float(loss),
                 "progress": float(progress),
                 "easiness": float(easiness),
+                "alignment": None if alignment is None else float(alignment),
                 "reward": float(reward) if learned else None,
                 "explored": bool(self.explored),
             }
         )
         logger.info(
             "bandit step=%d rate=%.3f gap_x=%.2f hist=%.2f probe=%.6g "
-            "progress=%+.4f reward=%s%s",
+            "align=%s progress=%+.4f reward=%s%s",
             step,
             self.theta["rate"],
             self.theta["gap_multiplier"],
             self.theta["historical_prob"],
             loss,
+            f"{alignment:+.4f}" if alignment is not None else "n/a",
             progress,
             f"{reward:+.4f}" if learned else "warmup",
             " (floor)" if self.explored and learned else "",
@@ -477,6 +503,64 @@ def train_with_bandit[T: nn.Module](
         model.train(training)
         return total / count
 
+    align_params = parameters
+    align_indices = np.array([], dtype=np.int64)
+    if controller is not None and controller.reward_mode == "grad_alignment":
+        align_params = _alignment_parameters(
+            parameters, controller.alignment_last_params
+        )
+        n_align = min(config.batch_size, len(train))
+        align_indices = np.sort(
+            np.random.default_rng([seed, 9]).choice(
+                len(train), size=n_align, replace=False
+            )
+        )
+
+    def gradient_alignment() -> float:
+        """Cosine(∇L_train(mask_θ), ∇L_probe) with fixed noise/timesteps."""
+        training = model.training
+        model.train()
+        optimizer.zero_grad(set_to_none=True)
+        probe_rng = torch.Generator().manual_seed(int(seeds[3]))
+        probe_count = 0
+        for start in range(0, len(controller.probe.values), config.batch_size):
+            indices = np.arange(
+                start, min(start + config.batch_size, len(controller.probe.values))
+            )
+            loss, n = batch_loss(
+                controller.probe.values,
+                controller.probe.targets[indices],
+                controller.probe.availability,
+                indices,
+                probe_rng,
+            )
+            (loss * n).backward()
+            probe_count += n
+        if probe_count == 0:
+            raise RuntimeError("probe is empty")
+        # Average gradient over probe cells (backward summed weighted losses).
+        for param in align_params:
+            if param.grad is not None:
+                param.grad.div_(probe_count)
+        probe_grad = _flat_grads(align_params)
+
+        optimizer.zero_grad(set_to_none=True)
+        align_mask_rng = np.random.default_rng([seed, 7])
+        train_rng = torch.Generator().manual_seed(int(seeds[1]) ^ 0xA11C)
+        train_masks = train_mask_sampler(align_indices, align_mask_rng)
+        train_loss, train_n = batch_loss(
+            train,
+            train_masks,
+            train_availability,
+            align_indices,
+            train_rng,
+        )
+        train_loss.backward()
+        train_grad = _flat_grads(align_params)
+        optimizer.zero_grad(set_to_none=True)
+        model.train(training)
+        return float(_cosine(train_grad, probe_grad))
+
     best_loss = float("inf")
     best_state = None
     global_step = 0
@@ -507,7 +591,13 @@ def train_with_bandit[T: nn.Module](
             total += loss.item() * n
             count += n
             if controller is not None:
-                controller.on_step(global_step, evaluate)
+                alignment = None
+                if (
+                    controller.reward_mode == "grad_alignment"
+                    and global_step % controller.burst_batches == 0
+                ):
+                    alignment = gradient_alignment()
+                controller.on_step(global_step, evaluate, alignment=alignment)
         train_loss = total / count
         scheduler.step()
 
@@ -574,6 +664,33 @@ def train_with_bandit[T: nn.Module](
     model.load_state_dict(best_state)
     model.eval()
     return model
+
+
+def _alignment_parameters(parameters: list[Tensor], last_n: int) -> list[Tensor]:
+    if last_n <= 0 or last_n >= len(parameters):
+        return parameters
+    return parameters[-last_n:]
+
+
+def _flat_grads(parameters: list[Tensor]) -> Tensor:
+    pieces = []
+    for param in parameters:
+        if param.grad is None:
+            pieces.append(
+                torch.zeros(param.numel(), device=param.device, dtype=param.dtype)
+            )
+        else:
+            pieces.append(param.grad.detach().reshape(-1))
+    if not pieces:
+        raise ValueError("no parameters to flatten")
+    return torch.cat(pieces)
+
+
+def _cosine(left: Tensor, right: Tensor) -> Tensor:
+    denom = left.norm() * right.norm()
+    if float(denom) < 1e-12:
+        return left.new_zeros(())
+    return (left @ right) / denom
 
 
 def _loss(

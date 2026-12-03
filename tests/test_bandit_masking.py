@@ -9,6 +9,8 @@ from densiffusion.bandit_masking import (  # noqa: E402
     MaskPolicySpace,
     MaskSampler,
     Probe,
+    _cosine,
+    _flat_grads,
     scale_lengths,
     train_with_bandit,
 )
@@ -154,7 +156,7 @@ class Denoiser(torch.nn.Module):
         return torch.where(conditions["mask"], self.scale * noisy, 0.0)
 
 
-def _setup(burst=2, warmup=0):
+def _setup(burst=2, warmup=0, reward_mode="grad_alignment"):
     rng = np.random.default_rng(0)
     available = rng.random((12, 16, 2)) < 0.8
     values = np.where(available, rng.standard_normal(available.shape), 0.0)
@@ -174,6 +176,7 @@ def _setup(burst=2, warmup=0):
         max_gap=8,
         burst_batches=burst,
         warmup_steps=warmup,
+        reward_mode=reward_mode,
         policy=DiscountedGPThompson(n_candidates=64),
     )
     validation_mask = masks.sample(
@@ -205,25 +208,26 @@ def _train(controller, values, available, validation_mask, epochs=3):
     )
 
 
-def test_end_to_end_records_bursts_and_learns(tmp_path):
+def test_end_to_end_grad_alignment_learns(tmp_path):
     values, available, validation_mask, controller = _setup(burst=2)
     model = _train(controller, values, available, validation_mask, epochs=4)
     assert len(controller.history) == 6
     assert [row["step"] for row in controller.history] == [2, 4, 6, 8, 10, 12]
     assert all(row["reward"] is not None for row in controller.history)
+    assert all(row["alignment"] is not None for row in controller.history)
     assert len(controller.policy.rewards) == 6
     assert controller.history[-1]["probe_loss"] < controller.history[0]["probe_loss"]
     assert model.scale.item() > 0.3
     assert set(controller.best_theta()) == {"rate", "gap_multiplier", "historical_prob"}
     for row in controller.history:
-        assert row["easiness"] == pytest.approx(1.0 - row["rate"])
+        assert -1.01 <= row["alignment"] <= 1.01
         assert row["reward"] == pytest.approx(
-            -row["probe_loss"] - controller.easiness_penalty * row["easiness"]
+            row["alignment"] - controller.easiness_penalty * row["easiness"]
         )
 
 
 def test_reward_is_negative_probe_loss():
-    _, _, _, controller = _setup(burst=2)
+    _, _, _, controller = _setup(burst=2, reward_mode="probe_loss")
     controller._set(np.array([0.5, 0.5, 0.5]), explored=False)
     controller._last_loss = 1.0
 
@@ -236,8 +240,8 @@ def test_reward_is_negative_probe_loss():
 
 
 def test_easiness_penalty_still_optional():
-    _, _, _, soft = _setup(burst=2)
-    _, _, _, hard = _setup(burst=2)
+    _, _, _, soft = _setup(burst=2, reward_mode="probe_loss")
+    _, _, _, hard = _setup(burst=2, reward_mode="probe_loss")
     soft.easiness_penalty = 0.0
     hard.easiness_penalty = 1.0
     soft._set(np.array([0.0, 0.5, 0.5]), explored=False)
@@ -256,6 +260,26 @@ def test_easiness_penalty_still_optional():
     assert soft.history[0]["reward"] > hard.history[0]["reward"]
 
 
+def test_cosine_helper_and_flat_grads():
+    left = torch.tensor([1.0, 0.0, 0.0])
+    right = torch.tensor([1.0, 1.0, 0.0])
+    assert float(_cosine(left, right)) == pytest.approx(0.5**0.5)
+    param = torch.nn.Parameter(torch.zeros(2, 2))
+    param.grad = torch.arange(4, dtype=torch.float32).reshape(2, 2)
+    assert torch.equal(_flat_grads([param]), torch.arange(4, dtype=torch.float32))
+
+
+def test_grad_alignment_requires_alignment_value():
+    _, _, _, controller = _setup(burst=2, reward_mode="grad_alignment")
+    controller._last_loss = 1.0
+
+    def evaluate(_probe):
+        return 0.5
+
+    with pytest.raises(RuntimeError, match="alignment"):
+        controller.on_step(2, evaluate)
+
+
 def test_warmup_records_no_rewards():
     values, available, validation_mask, controller = _setup(burst=3, warmup=6)
     _train(controller, values, available, validation_mask, epochs=3)
@@ -270,7 +294,7 @@ def test_probe_loss_is_deterministic_for_a_fixed_model():
     seen = []
 
     class Recorder(BanditMaskController):
-        def on_step(self, step, evaluate):
+        def on_step(self, step, evaluate, *, alignment=None):
             seen.append((evaluate(self.probe), evaluate(self.probe)))
 
     recorder = Recorder(

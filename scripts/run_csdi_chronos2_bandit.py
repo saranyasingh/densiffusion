@@ -4,9 +4,10 @@ Same data, model and evaluation as ``run_csdi_chronos2_selfsup.py``, but the
 SSL target masks come from ``densiffusion.bandit_masking``:
 
 - ``--mask-strategy bandit``: a discounted GP Thompson bandit picks the mask
-  rate, gap-length multiplier and historical probability every burst. Reward
-  is absolute probe quality (``-probe_loss``) on a test-like probe: dense GT
-  on base-missing cells when available, otherwise gap-shaped SSL targets.
+  rate, gap-length multiplier and historical probability every burst. Default
+  reward is gradient alignment (cosine between train-mask and densify-probe
+  grads); ``--reward-mode probe_loss`` uses ``-probe_loss`` instead. The probe
+  is dense GT on base-missing cells when available, else gap-shaped SSL.
 - ``--mask-strategy fixed``: one ``(rate, gap_multiplier, historical_prob)`` for
   the whole run (for grid sweeps).
 - ``--mask-strategy uniform``: CSDI's random masks (per-window rate ~ U(0, 1)).
@@ -201,6 +202,8 @@ def run(args) -> dict:
             burst_batches=args.burst_batches,
             warmup_steps=warmup_steps,
             easiness_penalty=args.easiness_penalty,
+            reward_mode=args.reward_mode,
+            alignment_last_params=args.alignment_last_params,
             space=MaskPolicySpace(rate_min=args.rate_min, rate_max=args.rate_max),
             policy=DiscountedGPThompson(
                 lengthscale=args.lengthscale,
@@ -232,13 +235,14 @@ def run(args) -> dict:
             )
 
     LOGGER.info(
-        "%s bandit-runner strategy=%s natural=%s probe=%s: T=%d C=%d; "
+        "%s bandit-runner strategy=%s natural=%s probe=%s reward=%s: T=%d C=%d; "
         "windows train/val/probe=%d/%d/%d; probe target fraction=%.3f; "
         "steps=%d (warmup %d, burst %d); easiness_penalty=%.3f%s",
         meta.get("dataset", "series"),
         args.mask_strategy,
         natural_missing,
         probe_kind,
+        args.reward_mode if args.mask_strategy == "bandit" else "n/a",
         usable,
         n_channels,
         len(train_windows),
@@ -336,6 +340,8 @@ def run(args) -> dict:
         "probe_kind": probe_kind,
         "probe_windows": int(len(probe.values)),
         "easiness_penalty": float(args.easiness_penalty),
+        "reward_mode": args.reward_mode,
+        "alignment_last_params": int(args.alignment_last_params),
         "warmup_steps": warmup_steps,
         "burst_batches": args.burst_batches,
     }
@@ -550,10 +556,11 @@ def plot_history(history: list[dict], path: Path) -> None:
         ("gap_multiplier", "gap-length multiplier"),
         ("historical_prob", "historical probability"),
         ("probe_loss", "probe loss"),
+        ("alignment", "grad alignment"),
         ("progress", "probe progress (diagnostic)"),
-        ("reward", "reward (−probe_loss)"),
+        ("reward", "bandit reward"),
     ]
-    fig, axes = plt.subplots(len(panels), 1, figsize=(8, 13), sharex=True)
+    fig, axes = plt.subplots(len(panels), 1, figsize=(8, 14), sharex=True)
     explored = np.array([row["explored"] for row in history])
     for ax, (key, label) in zip(axes, panels, strict=True):
         ys = np.array([np.nan if row[key] is None else row[key] for row in history])
@@ -588,8 +595,20 @@ def parse_args(argv=None):
     parser.add_argument(
         "--burst-batches",
         type=int,
-        default=250,
-        help="Optimizer steps per arm before scoring absolute probe loss",
+        default=50,
+        help="Optimizer steps per arm before scoring the bandit reward",
+    )
+    parser.add_argument(
+        "--reward-mode",
+        choices=("grad_alignment", "probe_loss"),
+        default="grad_alignment",
+        help="Bandit reward: cosine(train grad, probe grad) or -probe_loss",
+    )
+    parser.add_argument(
+        "--alignment-last-params",
+        type=int,
+        default=0,
+        help="If >0, cosine only over the last N parameter tensors (0=all)",
     )
     parser.add_argument("--discount", type=float, default=0.95)
     parser.add_argument("--floor", type=float, default=0.1)
@@ -624,6 +643,8 @@ def parse_args(argv=None):
         parser.error("require 0 < --rate-min < --rate-max < 1")
     if not np.isfinite(ours.easiness_penalty) or ours.easiness_penalty < 0:
         parser.error("--easiness-penalty must be finite and nonnegative")
+    if ours.alignment_last_params < 0:
+        parser.error("--alignment-last-params must be nonnegative")
     if not 0.0 < ours.fixed_rate < 1.0:
         parser.error("--fixed-rate must be in (0, 1)")
     if not np.isfinite(ours.fixed_gap_multiplier) or ours.fixed_gap_multiplier <= 0:
