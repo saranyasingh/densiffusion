@@ -1,10 +1,12 @@
-"""Self-supervised CSDI with bandit-chosen Bernoulli mask rates.
+"""Self-supervised CSDI with bandit-chosen SSL mask families.
 
 Same data, model and evaluation as ``run_csdi_chronos2_selfsup.py``, but SSL
-targets are CSDI-style Bernoulli hides:
+training targets are chosen online:
 
-- ``--mask-strategy bandit``: discounted Thompson over discrete Bernoulli rates
-  (plus a CSDI-uniform arm). Default reward is absolute ``-probe_loss``.
+- ``--mask-strategy bandit``: discounted Thompson over discrete mask arms.
+  Default ``--arm-set family``: Bernoulli, CSDI-uniform, gap, historical, mix.
+  ``--arm-set rates``: legacy Bernoulli-rate menu (+ optional uniform).
+  Default reward is absolute ``-probe_loss``.
 - ``--mask-strategy fixed``: one Bernoulli ``rate`` for the whole run.
 - ``--mask-strategy uniform``: CSDI baseline — per-window rate ~ U(0, 1).
 
@@ -34,7 +36,9 @@ import torch
 
 from densiffusion.bandit_masking import (
     DEFAULT_DISCRETE_RATES,
+    DEFAULT_FAMILY_ARMS,
     BanditMaskController,
+    DiscreteMaskBandit,
     DiscreteRateBandit,
     MaskSampler,
     Probe,
@@ -201,14 +205,25 @@ def run(args) -> dict:
         shared_channels=shared_channels,
     )
 
-    masks = MaskSampler(train_available, shared_channels=shared_channels)
+    donors = np.concatenate([train_available, val_available], axis=0)
+    masks = MaskSampler(train_available, donors=donors, shared_channels=shared_channels)
     steps_per_epoch = math.ceil(len(train_windows) / args.batch_size)
     warmup_steps = int(args.warmup_fraction * args.epochs * steps_per_epoch)
     controller = None
     fixed_theta = None
     train_mask_sampler = masks.uniform
     if args.mask_strategy == "bandit":
-        rates = tuple(args.discrete_rates)
+        if args.arm_set == "family":
+            policy = DiscreteMaskBandit(
+                DEFAULT_FAMILY_ARMS, discount=args.discount, floor=args.floor
+            )
+        else:
+            policy = DiscreteRateBandit(
+                tuple(args.discrete_rates),
+                include_uniform=args.include_uniform_arm,
+                discount=args.discount,
+                floor=args.floor,
+            )
         controller = BanditMaskController(
             masks,
             probe,
@@ -217,14 +232,11 @@ def run(args) -> dict:
             easiness_penalty=args.easiness_penalty,
             reward_mode=args.reward_mode,
             alignment_last_params=args.alignment_last_params,
-            rates=rates,
+            arms=policy.arms,
+            rates=tuple(args.discrete_rates),
             include_uniform_arm=args.include_uniform_arm,
-            policy=DiscreteRateBandit(
-                rates,
-                include_uniform=args.include_uniform_arm,
-                discount=args.discount,
-                floor=args.floor,
-            ),
+            lengths=lengths,
+            policy=policy,
             seed=args.seed,
         )
         train_mask_sampler = controller.sampler
@@ -235,11 +247,12 @@ def run(args) -> dict:
             return masks.bernoulli(indices, rng, rate=_rate)
 
     LOGGER.info(
-        "%s bandit-runner strategy=%s natural=%s probe=%s reward=%s: T=%d C=%d; "
-        "windows train/val/probe=%d/%d/%d; probe target fraction=%.3f; "
+        "%s bandit-runner strategy=%s arm_set=%s natural=%s probe=%s reward=%s: "
+        "T=%d C=%d; windows train/val/probe=%d/%d/%d; probe target fraction=%.3f; "
         "steps=%d (warmup %d, burst %d); easiness_penalty=%.3f%s",
         meta.get("dataset", "series"),
         args.mask_strategy,
+        args.arm_set if args.mask_strategy == "bandit" else "n/a",
         natural_missing,
         probe_kind,
         args.reward_mode if args.mask_strategy == "bandit" else "n/a",
@@ -333,7 +346,10 @@ def run(args) -> dict:
         )
     results["ssl_masks"] = {
         "strategy": args.mask_strategy,
-        "family": "bernoulli",
+        "arm_set": args.arm_set if args.mask_strategy == "bandit" else None,
+        "family": "family_menu"
+        if args.mask_strategy == "bandit" and args.arm_set == "family"
+        else "bernoulli",
         "shared_channels": shared_channels,
         "mean_base_gap_length": float(base_lengths.mean())
         if base_lengths.size
@@ -348,6 +364,15 @@ def run(args) -> dict:
         "warmup_steps": warmup_steps,
         "burst_batches": args.burst_batches,
     }
+    if controller is not None:
+        results["ssl_masks"]["arms"] = [
+            {
+                "family": arm.family,
+                "rate": arm.rate,
+                "historical_prob": arm.historical_prob,
+            }
+            for arm in controller.policy.arms
+        ]
     if fixed_theta is not None:
         results["ssl_masks"]["fixed_theta"] = fixed_theta
     if controller is not None:
@@ -573,15 +598,16 @@ def plot_history(history: list[dict], path: Path) -> None:
     steps = [row["step"] for row in history]
     panels = [
         ("arm", "discrete arm index"),
-        ("rate", "Bernoulli mask rate"),
+        ("rate", "mask rate (NaN=uniform)"),
+        ("historical_prob", "historical probability"),
         ("probe_loss", "probe loss"),
         ("progress", "probe progress"),
         ("reward", "bandit reward"),
     ]
-    fig, axes = plt.subplots(len(panels), 1, figsize=(8, 11), sharex=True)
+    fig, axes = plt.subplots(len(panels), 1, figsize=(8, 13), sharex=True)
     explored = np.array([row["explored"] for row in history])
     for ax, (key, label) in zip(axes, panels, strict=True):
-        ys = np.array([np.nan if row[key] is None else row[key] for row in history])
+        ys = np.array([np.nan if row.get(key) is None else row[key] for row in history])
         ax.plot(steps, ys, color="0.7", lw=0.8)
         ax.scatter(np.array(steps)[~explored], ys[~explored], s=8, label="Thompson")
         ax.scatter(
@@ -632,17 +658,23 @@ def parse_args(argv=None):
         help="If >0, cosine only over the last N parameter tensors (0=all)",
     )
     parser.add_argument(
+        "--arm-set",
+        choices=("family", "rates"),
+        default="family",
+        help="Bandit menu: mask families (default) or legacy Bernoulli rates",
+    )
+    parser.add_argument(
         "--discrete-rates",
         type=float,
         nargs="+",
         default=list(DEFAULT_DISCRETE_RATES),
-        help="Bernoulli rates for discrete bandit arms",
+        help="Bernoulli rates when --arm-set rates",
     )
     parser.add_argument(
         "--include-uniform-arm",
         action=argparse.BooleanOptionalAction,
         default=True,
-        help="Include CSDI uniform (per-window U(0,1) rates) as a bandit arm",
+        help="With --arm-set rates, include CSDI uniform as an arm",
     )
     parser.add_argument("--discount", type=float, default=0.95)
     parser.add_argument("--floor", type=float, default=0.1)

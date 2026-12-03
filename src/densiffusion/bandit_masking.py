@@ -1,8 +1,9 @@
 """Self-supervised CSDI masks chosen online by a discounted discrete bandit.
 
 Every ``burst_batches`` optimizer steps the bandit scores the current arm and
-picks the next discrete Bernoulli rate (optional CSDI-uniform arm included).
-Training targets hide available cells independently with probability ``rate``.
+picks the next mask setting. Default arms are mask *families* (Bernoulli,
+CSDI-uniform, gap, historical, mix) so training can match a natural-missing
+probe. A rate-only menu remains available via ``DiscreteRateBandit``.
 
 Default reward is absolute probe quality ``-probe_loss``.
 ``reward_mode="probe_progress"`` uses relative drop; ``grad_alignment`` uses
@@ -14,7 +15,7 @@ picks the next arm, with probability ``floor`` of uniform exploration.
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from copy import deepcopy
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -33,6 +34,47 @@ logger = logging.getLogger(__name__)
 
 POLICY_DIMS = 1
 DEFAULT_DISCRETE_RATES = (0.1, 0.25, 0.5, 0.75, 0.9)
+MASK_FAMILIES = ("bernoulli", "uniform", "gap", "historical", "mix")
+
+
+@dataclass(frozen=True)
+class MaskArm:
+    """One discrete bandit arm: a mask family plus optional rate knobs."""
+
+    family: str
+    rate: float | None = 0.5
+    historical_prob: float = 0.0
+
+    def __post_init__(self) -> None:
+        if self.family not in MASK_FAMILIES:
+            raise ValueError(f"family must be one of {MASK_FAMILIES}")
+        if self.family == "uniform":
+            if self.rate is not None:
+                raise ValueError("uniform arms must set rate=None")
+            return
+        if self.rate is None or not 0.0 < float(self.rate) < 1.0:
+            raise ValueError("non-uniform arms need rate in (0, 1)")
+        if not 0.0 <= float(self.historical_prob) <= 1.0:
+            raise ValueError("historical_prob must be in [0, 1]")
+
+
+DEFAULT_FAMILY_ARMS: tuple[MaskArm, ...] = (
+    MaskArm("bernoulli", rate=0.5),
+    MaskArm("uniform", rate=None),
+    MaskArm("gap", rate=0.5, historical_prob=0.0),
+    MaskArm("historical", rate=0.5, historical_prob=1.0),
+    MaskArm("mix", rate=0.5, historical_prob=0.5),
+)
+
+
+def rate_arms(
+    rates: Sequence[float] = DEFAULT_DISCRETE_RATES, *, include_uniform: bool = True
+) -> tuple[MaskArm, ...]:
+    """Bernoulli-rate menu used by the legacy rate-only bandit."""
+    arms = tuple(MaskArm("bernoulli", rate=float(r)) for r in rates)
+    if include_uniform:
+        arms = (*arms, MaskArm("uniform", rate=None))
+    return arms
 
 
 class MaskSampler:
@@ -170,7 +212,7 @@ def scale_lengths(lengths: np.ndarray, multiplier: float, max_gap: int) -> np.nd
 class DiscountedGPThompson:
     """Thompson sampling with a GP whose old observations fade by ``discount``.
 
-    Kept for experiments / tests; the default bandit uses ``DiscreteRateBandit``.
+    Kept for experiments / tests; the default bandit uses ``DiscreteMaskBandit``.
     """
 
     def __init__(
@@ -259,15 +301,87 @@ class DiscountedGPThompson:
         return np.exp(-0.5 * sq / self.lengthscale**2)
 
 
-class DiscreteRateBandit:
-    """Discounted Thompson sampling over a finite set of Bernoulli rates.
+class DiscreteMaskBandit:
+    """Discounted Thompson sampling over a finite menu of ``MaskArm``s.
 
-    Each arm is a fixed hide rate, optionally plus a CSDI-uniform arm
-    (``rate is None``) that draws per-window rate ~ U(0, 1). Rewards are
-    tracked with exponentially discounted sums; proposals sample
+    Rewards use exponentially discounted sums; proposals sample
     ``N(mean, noise / weight)`` per arm and pick the max (with an exploration
     ``floor``).
     """
+
+    def __init__(
+        self,
+        arms: Sequence[MaskArm] = DEFAULT_FAMILY_ARMS,
+        *,
+        discount: float = 0.95,
+        floor: float = 0.1,
+        noise: float = 0.05,
+        prior_strength: float = 1.0,
+    ) -> None:
+        arms = tuple(arms)
+        if not arms:
+            raise ValueError("arms must be nonempty")
+        if not 0.0 < discount <= 1.0:
+            raise ValueError("discount must be in (0, 1]")
+        if not 0.0 <= floor <= 1.0:
+            raise ValueError("floor must be in [0, 1]")
+        if noise <= 0 or prior_strength <= 0:
+            raise ValueError("noise and prior_strength must be positive")
+        self.arms = arms
+        self.discount = float(discount)
+        self.floor = float(floor)
+        self.noise = float(noise)
+        self.prior_strength = float(prior_strength)
+        n = len(self.arms)
+        self.sum_reward = np.zeros(n, dtype=np.float64)
+        self.weight = np.zeros(n, dtype=np.float64)
+        self.rewards = np.empty(0)
+
+    def __len__(self) -> int:
+        return len(self.arms)
+
+    def update(self, arm: int, reward: float) -> None:
+        if not np.isfinite(reward):
+            raise ValueError("reward must be finite")
+        arm = int(arm)
+        if not 0 <= arm < len(self.arms):
+            raise IndexError("arm out of range")
+        self.sum_reward *= self.discount
+        self.weight *= self.discount
+        self.sum_reward[arm] += float(reward)
+        self.weight[arm] += 1.0
+        self.rewards = np.append(self.rewards, float(reward))
+
+    def propose(self, rng: np.random.Generator) -> tuple[int, bool]:
+        """Return arm index and whether it came from the exploration floor."""
+        if self.weight.sum() <= 0 or rng.random() < self.floor:
+            return int(rng.integers(0, len(self.arms))), True
+        means = self.means()
+        std = np.sqrt(self.noise / (self.weight + self.prior_strength))
+        draw = means + std * rng.standard_normal(len(self.arms))
+        return int(np.argmax(draw)), False
+
+    def best(self) -> int:
+        if self.weight.sum() <= 0:
+            return 0
+        return int(np.argmax(self.means()))
+
+    def means(self) -> np.ndarray:
+        return self.sum_reward / np.maximum(self.weight, self.prior_strength)
+
+    def theta(self, arm: int) -> dict[str, float | bool | str | None]:
+        chosen = self.arms[int(arm)]
+        return {
+            "arm": int(arm),
+            "family": chosen.family,
+            "rate": None if chosen.rate is None else float(chosen.rate),
+            "historical_prob": float(chosen.historical_prob),
+            "uniform": chosen.family == "uniform",
+        }
+
+
+class DiscreteRateBandit(DiscreteMaskBandit):
+    """Legacy Bernoulli-rate menu (+ optional CSDI-uniform arm)."""
 
     def __init__(
         self,
@@ -282,64 +396,17 @@ class DiscreteRateBandit:
         rates = tuple(float(r) for r in rates)
         if not rates or any(not 0.0 < r < 1.0 for r in rates):
             raise ValueError("rates must be nonempty values in (0, 1)")
-        if not 0.0 < discount <= 1.0:
-            raise ValueError("discount must be in (0, 1]")
-        if not 0.0 <= floor <= 1.0:
-            raise ValueError("floor must be in [0, 1]")
-        if noise <= 0 or prior_strength <= 0:
-            raise ValueError("noise and prior_strength must be positive")
         self.rates: tuple[float | None, ...] = (
             (*rates, None) if include_uniform else rates
         )
         self.include_uniform = bool(include_uniform)
-        self.discount = float(discount)
-        self.floor = float(floor)
-        self.noise = float(noise)
-        self.prior_strength = float(prior_strength)
-        n = len(self.rates)
-        self.sum_reward = np.zeros(n, dtype=np.float64)
-        self.weight = np.zeros(n, dtype=np.float64)
-        self.rewards = np.empty(0)  # compatibility with logging/tests
-
-    def __len__(self) -> int:
-        return len(self.rates)
-
-    def update(self, arm: int, reward: float) -> None:
-        if not np.isfinite(reward):
-            raise ValueError("reward must be finite")
-        arm = int(arm)
-        if not 0 <= arm < len(self.rates):
-            raise IndexError("arm out of range")
-        self.sum_reward *= self.discount
-        self.weight *= self.discount
-        self.sum_reward[arm] += float(reward)
-        self.weight[arm] += 1.0
-        self.rewards = np.append(self.rewards, float(reward))
-
-    def propose(self, rng: np.random.Generator) -> tuple[int, bool]:
-        """Return arm index and whether it came from the exploration floor."""
-        if self.weight.sum() <= 0 or rng.random() < self.floor:
-            return int(rng.integers(0, len(self.rates))), True
-        means = self.means()
-        std = np.sqrt(self.noise / (self.weight + self.prior_strength))
-        draw = means + std * rng.standard_normal(len(self.rates))
-        return int(np.argmax(draw)), False
-
-    def best(self) -> int:
-        if self.weight.sum() <= 0:
-            return 0
-        return int(np.argmax(self.means()))
-
-    def means(self) -> np.ndarray:
-        return self.sum_reward / np.maximum(self.weight, self.prior_strength)
-
-    def theta(self, arm: int) -> dict[str, float | bool | None]:
-        rate = self.rates[int(arm)]
-        return {
-            "rate": None if rate is None else float(rate),
-            "uniform": rate is None,
-            "arm": int(arm),
-        }
+        super().__init__(
+            rate_arms(rates, include_uniform=include_uniform),
+            discount=discount,
+            floor=floor,
+            noise=noise,
+            prior_strength=prior_strength,
+        )
 
 
 @dataclass(frozen=True)
@@ -362,9 +429,10 @@ REWARD_MODES = ("probe_loss", "probe_progress", "grad_alignment")
 
 @dataclass
 class BanditMaskController:
-    """Pick a discrete Bernoulli rate (or uniform) per burst from a probe reward.
+    """Pick a discrete mask arm per burst from a probe reward.
 
-    ``reward_mode="probe_loss"`` (default): ``-probe_loss``.
+    Default arms are ``DEFAULT_FAMILY_ARMS`` (Bernoulli / uniform / gap /
+    historical / mix). ``reward_mode="probe_loss"`` (default): ``-probe_loss``.
     ``probe_progress``: relative drop; ``grad_alignment``: train–probe cosine.
     Optional ``easiness_penalty * (1 - rate)`` (skipped for the uniform arm).
     """
@@ -376,9 +444,11 @@ class BanditMaskController:
     easiness_penalty: float = 0.0
     reward_mode: str = "probe_loss"
     alignment_last_params: int = 0
+    arms: tuple[MaskArm, ...] = DEFAULT_FAMILY_ARMS
     rates: tuple[float, ...] = DEFAULT_DISCRETE_RATES
     include_uniform_arm: bool = True
-    policy: DiscreteRateBandit | None = None
+    lengths: np.ndarray | None = None
+    policy: DiscreteMaskBandit | None = None
     seed: int = 0
     history: list[dict] = field(default_factory=list)
 
@@ -391,10 +461,14 @@ class BanditMaskController:
             raise ValueError(f"reward_mode must be one of {REWARD_MODES}")
         if self.alignment_last_params < 0:
             raise ValueError("alignment_last_params must be nonnegative")
+        if self.lengths is None:
+            self.lengths = np.array([1], dtype=np.int64)
+        else:
+            self.lengths = np.asarray(self.lengths, dtype=np.int64)
+            if self.lengths.size == 0:
+                raise ValueError("lengths must be nonempty")
         if self.policy is None:
-            self.policy = DiscreteRateBandit(
-                self.rates, include_uniform=self.include_uniform_arm
-            )
+            self.policy = DiscreteMaskBandit(self.arms)
         self._rng = np.random.default_rng([self.seed, 2])
         self._burst_start = 0
         self._last_loss: float | None = None
@@ -402,9 +476,26 @@ class BanditMaskController:
         self._set(int(self._rng.integers(0, len(self.policy))), explored=True)
 
     def sampler(self, indices: np.ndarray, rng: np.random.Generator) -> np.ndarray:
-        if self.theta["uniform"]:
+        family = str(self.theta["family"])
+        if family == "uniform" or self.theta["uniform"]:
             return self.masks.uniform(indices, rng)
-        return self.masks.bernoulli(indices, rng, rate=float(self.theta["rate"]))
+        rate = float(self.theta["rate"])
+        if family == "bernoulli":
+            return self.masks.bernoulli(indices, rng, rate=rate)
+        hist = float(self.theta["historical_prob"])
+        if family == "gap":
+            hist = 0.0
+        elif family == "historical":
+            hist = 1.0
+        elif family != "mix":
+            raise ValueError(f"unknown mask family {family!r}")
+        return self.masks.sample(
+            indices,
+            rng,
+            rate=rate,
+            lengths=self.lengths,
+            historical_prob=hist,
+        )
 
     def begin(self, evaluate: ProbeEvaluator) -> None:
         self._last_loss = evaluate(self.probe)
@@ -423,6 +514,8 @@ class BanditMaskController:
         loss = evaluate(self.probe)
         progress = (self._last_loss - loss) / max(self._last_loss, 1e-12)
         rate = self.theta["rate"]
+        family = str(self.theta["family"])
+        hist = float(self.theta["historical_prob"])
         easiness = 0.0 if self.theta["uniform"] else 1.0 - float(rate)
         if self.reward_mode == "grad_alignment":
             if alignment is None or not np.isfinite(alignment):
@@ -440,7 +533,9 @@ class BanditMaskController:
             {
                 "step": int(step),
                 "arm": int(self.arm),
+                "family": family,
                 "rate": None if rate is None else float(rate),
+                "historical_prob": hist,
                 "uniform": bool(self.theta["uniform"]),
                 "probe_loss": float(loss),
                 "progress": float(progress),
@@ -450,13 +545,16 @@ class BanditMaskController:
                 "explored": bool(self.explored),
             }
         )
-        rate_s = "uniform" if self.theta["uniform"] else f"{float(rate):.3f}"
+        arm_s = (
+            "uniform"
+            if self.theta["uniform"]
+            else f"{family}:rate={float(rate):.3f}:hist={hist:.2f}"
+        )
         logger.info(
-            "bandit step=%d arm=%d rate=%s probe=%.6g align=%s "
-            "progress=%+.4f reward=%s%s",
+            "bandit step=%d arm=%d %s probe=%.6g align=%s progress=%+.4f reward=%s%s",
             step,
             self.arm,
-            rate_s,
+            arm_s,
             loss,
             f"{alignment:+.4f}" if alignment is not None else "n/a",
             progress,
@@ -470,7 +568,7 @@ class BanditMaskController:
         else:
             self._set(*self.policy.propose(self._rng))
 
-    def best_theta(self) -> dict[str, float | bool | None]:
+    def best_theta(self) -> dict[str, float | bool | str | None]:
         return self.policy.theta(self.policy.best())
 
     def _set(self, arm: int, explored: bool) -> None:

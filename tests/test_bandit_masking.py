@@ -4,9 +4,12 @@ import pytest
 torch = pytest.importorskip("torch")
 
 from densiffusion.bandit_masking import (  # noqa: E402
+    DEFAULT_FAMILY_ARMS,
     BanditMaskController,
     DiscountedGPThompson,
+    DiscreteMaskBandit,
     DiscreteRateBandit,
+    MaskArm,
     MaskPolicySpace,
     MaskSampler,
     Probe,
@@ -160,6 +163,24 @@ def test_discrete_bandit_includes_uniform_arm():
     assert policy.theta(len(policy) - 1)["uniform"] is True
 
 
+def test_family_bandit_prefers_historical_arm():
+    policy = DiscreteMaskBandit(
+        DEFAULT_FAMILY_ARMS, discount=1.0, floor=0.0, noise=0.01
+    )
+    rng = np.random.default_rng(0)
+    for _ in range(60):
+        arm, _ = policy.propose(rng)
+        reward = 1.0 if policy.arms[arm].family == "historical" else 0.0
+        policy.update(arm, reward)
+    assert policy.arms[policy.best()].family == "historical"
+    assert policy.theta(policy.best())["historical_prob"] == pytest.approx(1.0)
+
+
+def test_mask_arm_rejects_bad_family():
+    with pytest.raises(ValueError, match="family"):
+        MaskArm("nope", rate=0.5)
+
+
 class Denoiser(torch.nn.Module):
     def __init__(self):
         super().__init__()
@@ -267,6 +288,33 @@ def test_uniform_arm_uses_uniform_sampler():
     assert controller.theta["uniform"] is True
     targets = controller.sampler(np.arange(4), np.random.default_rng(0))
     assert targets.shape == (4, 16, 2)
+
+
+def test_family_controller_dispatches_samplers():
+    rng = np.random.default_rng(0)
+    available = np.ones((12, 16, 2), dtype=bool)
+    masks = MaskSampler(available, donors=available)
+    probe = Probe(
+        np.zeros((4, 16, 2)),
+        masks.bernoulli(np.arange(4), rng, rate=0.3),
+        available[:4],
+    )
+    controller = BanditMaskController(
+        masks,
+        probe,
+        burst_batches=2,
+        arms=DEFAULT_FAMILY_ARMS,
+        lengths=np.array([4, 8], dtype=np.int64),
+        policy=DiscreteMaskBandit(DEFAULT_FAMILY_ARMS, floor=0.0),
+        seed=0,
+    )
+    for arm, family in enumerate(("bernoulli", "uniform", "gap", "historical", "mix")):
+        controller._set(arm, explored=False)
+        assert controller.theta["family"] == family
+        targets = controller.sampler(np.arange(4), rng)
+        assert targets.shape == (4, 16, 2)
+        assert targets.any(axis=(1, 2)).all()
+        assert (available[:4] & ~targets).any(axis=(1, 2)).all()
 
 
 def test_warmup_records_no_rewards():

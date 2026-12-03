@@ -3,8 +3,10 @@
 # training targets are masked. Writes imputation CRPS to results.json.
 #
 #   --csdi-masking    CSDI uniform: per-window Bernoulli rate ~ U(0, 1)
-#   --bandit-masking  discounted Thompson over discrete Bernoulli rates
-#                     (+ uniform arm); default reward = −probe_loss
+#   --bandit-masking  discounted Thompson over mask families
+#                     (Bernoulli / uniform / gap / historical / mix);
+#                     default reward = −probe_loss. Use
+#                     --arm-set rates for the legacy Bernoulli-rate menu.
 #
 # Default preset is Beijing air (natural missingness). Pass one flag, or both
 # to run back to back. Extra args go to scripts/run_csdi_chronos2_bandit.py.
