@@ -9,6 +9,8 @@ training targets are chosen online:
   Reward is selected by ``--reward-mode`` (``probe_loss``, ``probe_progress``,
   ``grad_alignment``, or ``forecast_probe`` = mix of densify/SSL probe loss with
   a tiny local-impute → seasonal-naive forecast MAE).
+- ``--mask-strategy replay``: replay ``ssl_masks.history`` from a prior bandit
+  ``results.json`` (no Thompson updates). Use ``--replay-schedule PATH``.
 - ``--mask-strategy fixed``: one Bernoulli ``rate`` for the whole run.
 - ``--mask-strategy uniform``: CSDI baseline — per-window rate ~ U(0, 1).
 
@@ -20,6 +22,12 @@ Controlled experiment (artificial mix of blocks + irregular gaps on electricity)
     PRESET=electricity_mixed DATA=data/electricity.npz sbatch \\
         scripts/cluster/csdi_impute_masking.sbatch \\
         --csdi-masking --bandit-masking
+
+Replay a learned intel_lab bandit schedule:
+
+    PRESET=intel_lab sbatch scripts/cluster/csdi_impute_masking.sbatch \\
+        --replay-masking \\
+        --replay-schedule densiffusion_results/intel_lab_impute_bandit_65880820/results.json
 """
 
 from __future__ import annotations
@@ -46,6 +54,7 @@ from densiffusion.bandit_masking import (
     ForecastProbe,
     MaskSampler,
     Probe,
+    load_replay_schedule,
     train_with_bandit,
 )
 from densiffusion.data import make_windows, split_data
@@ -240,7 +249,10 @@ def run(args) -> dict:
     steps_per_epoch = math.ceil(len(train_windows) / args.batch_size)
     warmup_steps = int(args.warmup_fraction * args.epochs * steps_per_epoch)
     forecast_probe = None
-    if args.mask_strategy == "bandit" and args.reward_mode == "forecast_probe":
+    if (
+        args.mask_strategy in ("bandit", "replay")
+        and args.reward_mode == "forecast_probe"
+    ):
         forecast_probe = build_forecast_probe(
             args,
             dense_n=dense_n,
@@ -251,8 +263,10 @@ def run(args) -> dict:
         )
     controller = None
     fixed_theta = None
+    replay_schedule = None
+    replay_source = None
     train_mask_sampler = masks.uniform
-    if args.mask_strategy == "bandit":
+    if args.mask_strategy in ("bandit", "replay"):
         prefer_uniform = bool(args.prefer_uniform_prior)
         if args.arm_set == "family":
             policy = DiscreteMaskBandit(
@@ -273,6 +287,14 @@ def run(args) -> dict:
                 uniform_prior_strength=float(args.uniform_prior_strength),
                 uniform_prior_advantage=float(args.uniform_prior_advantage),
             )
+        if args.mask_strategy == "replay":
+            replay_source = Path(args.replay_schedule)
+            replay_schedule = load_replay_schedule(replay_source)
+            LOGGER.info(
+                "Replaying %d-arm schedule from %s",
+                len(replay_schedule),
+                replay_source,
+            )
         controller = BanditMaskController(
             masks,
             probe,
@@ -292,6 +314,7 @@ def run(args) -> dict:
             lengths=lengths,
             policy=policy,
             seed=args.seed,
+            replay_schedule=replay_schedule,
         )
         train_mask_sampler = controller.sampler
     elif args.mask_strategy == "fixed":
@@ -306,10 +329,10 @@ def run(args) -> dict:
         "steps=%d (warmup %d, burst %d); easiness_penalty=%.3f%s",
         meta.get("dataset", "series"),
         args.mask_strategy,
-        args.arm_set if args.mask_strategy == "bandit" else "n/a",
+        args.arm_set if args.mask_strategy in ("bandit", "replay") else "n/a",
         natural_missing,
         probe_kind,
-        args.reward_mode if args.mask_strategy == "bandit" else "n/a",
+        args.reward_mode if args.mask_strategy in ("bandit", "replay") else "n/a",
         usable,
         n_channels,
         len(train_windows),
@@ -320,7 +343,11 @@ def run(args) -> dict:
         warmup_steps,
         args.burst_batches,
         args.easiness_penalty,
-        f"; fixed={fixed_theta}" if fixed_theta is not None else "",
+        (
+            f"; replay={replay_source} n={len(replay_schedule)}"
+            if replay_schedule is not None
+            else (f"; fixed={fixed_theta}" if fixed_theta is not None else "")
+        ),
     )
 
     config = TrainingConfig(
@@ -402,9 +429,11 @@ def run(args) -> dict:
         )
     results["ssl_masks"] = {
         "strategy": args.mask_strategy,
-        "arm_set": args.arm_set if args.mask_strategy == "bandit" else None,
+        "arm_set": args.arm_set
+        if args.mask_strategy in ("bandit", "replay")
+        else None,
         "family": "family_menu"
-        if args.mask_strategy == "bandit" and args.arm_set == "family"
+        if args.mask_strategy in ("bandit", "replay") and args.arm_set == "family"
         else "bernoulli",
         "shared_channels": shared_channels,
         "pattern_ssl": bool(pattern_ssl),
@@ -428,6 +457,8 @@ def run(args) -> dict:
         "prefer_uniform_prior": bool(args.prefer_uniform_prior),
         "uniform_prior_strength": float(args.uniform_prior_strength),
         "uniform_prior_advantage": float(args.uniform_prior_advantage),
+        "replay_schedule": str(replay_source) if replay_source is not None else None,
+        "replay_n_bursts": len(replay_schedule) if replay_schedule is not None else None,
     }
     if forecast_probe is not None:
         results["ssl_masks"]["forecast_probe"] = {
@@ -764,7 +795,7 @@ def parse_args(argv=None):
     )
     parser.add_argument(
         "--mask-strategy",
-        choices=("bandit", "uniform", "fixed"),
+        choices=("bandit", "uniform", "fixed", "replay"),
         default="bandit",
     )
     parser.add_argument(
@@ -772,6 +803,12 @@ def parse_args(argv=None):
         type=float,
         default=0.5,
         help="Bernoulli hide rate when --mask-strategy fixed",
+    )
+    parser.add_argument(
+        "--replay-schedule",
+        type=Path,
+        default=None,
+        help="Prior bandit results.json whose ssl_masks.history to replay",
     )
     parser.add_argument(
         "--burst-batches",
@@ -904,6 +941,13 @@ def parse_args(argv=None):
         parser.error("--uniform-prior-strength must be positive")
     if not 0.0 < ours.fixed_rate < 1.0:
         parser.error("--fixed-rate must be in (0, 1)")
+    if ours.mask_strategy == "replay":
+        if ours.replay_schedule is None:
+            parser.error("--mask-strategy replay requires --replay-schedule")
+        if not Path(ours.replay_schedule).is_file():
+            parser.error(f"--replay-schedule not found: {ours.replay_schedule}")
+    elif ours.replay_schedule is not None:
+        parser.error("--replay-schedule is only valid with --mask-strategy replay")
     for key, value in vars(ours).items():
         setattr(args, key, value)
     return args

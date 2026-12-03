@@ -7,6 +7,8 @@
 #                     (Bernoulli / uniform / gap / historical / mix);
 #                     default reward = −probe_loss. Use
 #                     --arm-set rates for the legacy Bernoulli-rate menu.
+#   --replay-masking  replay ssl_masks.history from a prior bandit results.json
+#                     (pass --replay-schedule PATH in extra args)
 #
 # Default preset is Beijing air (natural missingness). Pass one flag, or both
 # to run back to back. Extra args go to scripts/run_csdi_chronos2_bandit.py.
@@ -26,8 +28,11 @@
 #   PRESET=electricity_mixed DATA=data/electricity.npz sbatch \
 #       scripts/cluster/csdi_impute_masking.sbatch \
 #       --csdi-masking --bandit-masking
+#   PRESET=intel_lab sbatch scripts/cluster/csdi_impute_masking.sbatch \
+#       --replay-masking \
+#       --replay-schedule densiffusion_results/intel_lab_impute_bandit_65880820/results.json
 #
-# Results: outputs/<preset>_impute_<csdi|bandit>_<jobid>/results.json
+# Results: outputs/<preset>_impute_<csdi|bandit|replay>_<jobid>/results.json
 #   imputation.base_*     base-missing cells vs dense truth (synthetic / mixed)
 #   imputation.heldout_*  dataset eval_mask cells (e.g. AQI-36)
 #   imputation.ssl_*      held-out observed cells, re-imputed
@@ -50,11 +55,12 @@ while [[ $# -gt 0 ]]; do
     case "$1" in
         --csdi-masking) STRATEGIES+=(uniform); shift ;;
         --bandit-masking) STRATEGIES+=(bandit); shift ;;
+        --replay-masking) STRATEGIES+=(replay); shift ;;
         *) break ;;
     esac
 done
 if [[ ${#STRATEGIES[@]} -eq 0 ]]; then
-    echo "Pass --csdi-masking and/or --bandit-masking" >&2
+    echo "Pass --csdi-masking, --bandit-masking, and/or --replay-masking" >&2
     exit 1
 fi
 
@@ -80,7 +86,12 @@ fi
 mkdir -p logs "$OUTPUT_ROOT"
 
 for strategy in "${STRATEGIES[@]}"; do
-    name=$([[ "$strategy" == uniform ]] && echo csdi || echo bandit)
+    case "$strategy" in
+        uniform) name=csdi ;;
+        bandit) name=bandit ;;
+        replay) name=replay ;;
+        *) echo "Unknown strategy $strategy" >&2; exit 1 ;;
+    esac
     output="${OUTPUT_ROOT}/${PRESET}_impute_${name}_${JOB}"
     echo "=== ${name} masking -> ${output}"
     # --frozen avoids multi-job .venv races if other jobs are running.

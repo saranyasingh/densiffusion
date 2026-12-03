@@ -1,3 +1,5 @@
+import json
+
 import numpy as np
 import pytest
 
@@ -16,6 +18,7 @@ from densiffusion.bandit_masking import (  # noqa: E402
     Probe,
     _cosine,
     _flat_grads,
+    load_replay_schedule,
     scale_lengths,
     train_with_bandit,
 )
@@ -451,3 +454,96 @@ def test_probe_loss_is_deterministic_for_a_fixed_model():
     )
     _train(recorder, values, available, validation_mask, epochs=1)
     assert seen and all(a == b for a, b in seen)
+
+
+def test_load_replay_schedule_reads_bandit_history(tmp_path):
+    path = tmp_path / "results.json"
+    path.write_text(
+        json.dumps(
+            {
+                "ssl_masks": {
+                    "history": [
+                        {
+                            "arm": 1,
+                            "family": "uniform",
+                            "rate": None,
+                            "historical_prob": 0.0,
+                            "uniform": True,
+                        },
+                        {
+                            "arm": 0,
+                            "family": "bernoulli",
+                            "rate": 0.5,
+                            "historical_prob": 0.0,
+                            "uniform": False,
+                        },
+                        {
+                            "arm": 4,
+                            "family": "mix",
+                            "rate": 0.5,
+                            "historical_prob": 0.5,
+                            "uniform": False,
+                        },
+                    ]
+                }
+            }
+        )
+    )
+    schedule = load_replay_schedule(path)
+    assert len(schedule) == 3
+    assert schedule[0]["family"] == "uniform" and schedule[0]["rate"] is None
+    assert schedule[1]["family"] == "bernoulli" and schedule[1]["rate"] == 0.5
+    assert schedule[2]["family"] == "mix" and schedule[2]["historical_prob"] == 0.5
+
+
+def test_replay_schedule_follows_history_without_thompson_updates():
+    values, available, validation_mask, controller = _setup(burst=2)
+    schedule = (
+        {
+            "arm": 1,
+            "family": "uniform",
+            "rate": None,
+            "historical_prob": 0.0,
+            "uniform": True,
+        },
+        {
+            "arm": 0,
+            "family": "bernoulli",
+            "rate": 0.25,
+            "historical_prob": 0.0,
+            "uniform": False,
+        },
+        {
+            "arm": 2,
+            "family": "bernoulli",
+            "rate": 0.75,
+            "historical_prob": 0.0,
+            "uniform": False,
+        },
+    )
+    replay = BanditMaskController(
+        controller.masks,
+        controller.probe,
+        burst_batches=2,
+        warmup_steps=0,
+        reward_mode="probe_loss",
+        rates=(0.25, 0.5, 0.75),
+        include_uniform_arm=True,
+        policy=DiscreteRateBandit(
+            (0.25, 0.5, 0.75), include_uniform=True, floor=0.0, discount=0.95
+        ),
+        seed=0,
+        replay_schedule=schedule,
+    )
+    assert replay.theta["family"] == "uniform"
+    _train(replay, values, available, validation_mask, epochs=2)
+    # 12 windows / batch 4 → 3 steps/epoch × 2 epochs = 6 steps → 3 bursts.
+    assert [row["family"] for row in replay.history] == [
+        "uniform",
+        "bernoulli",
+        "bernoulli",
+    ]
+    assert [row["rate"] for row in replay.history] == [None, 0.25, 0.75]
+    assert all(row["reward"] is None for row in replay.history)
+    assert len(replay.policy.rewards) == 0
+    assert replay.theta["rate"] == 0.75

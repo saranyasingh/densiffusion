@@ -16,6 +16,7 @@ with discounted means; Thompson sampling picks the next arm, with probability
 
 from __future__ import annotations
 
+import json
 import logging
 from collections.abc import Callable, Sequence
 from copy import deepcopy
@@ -88,6 +89,52 @@ def uniform_arm_index(arms: Sequence[MaskArm]) -> int | None:
         if arm.family == "uniform":
             return int(index)
     return None
+
+
+def load_replay_schedule(path: Path | str) -> tuple[dict, ...]:
+    """Load an ordered arm schedule from a prior bandit ``results.json``.
+
+    Uses ``ssl_masks.history`` in burst order: entry ``i`` is the arm that was
+    active for the burst ending at ``history[i]["step"]``. Replay advances one
+    entry per ``burst_batches`` optimizer steps and holds the last arm if
+    training outlasts the schedule.
+    """
+    path = Path(path)
+    payload = json.loads(path.read_text())
+    history = payload.get("ssl_masks", {}).get("history")
+    if not history:
+        raise ValueError(f"no ssl_masks.history in {path}")
+    schedule: list[dict] = []
+    for index, row in enumerate(history):
+        if not isinstance(row, dict):
+            raise ValueError(f"history[{index}] must be an object")
+        for key in ("arm", "family", "uniform"):
+            if key not in row:
+                raise ValueError(f"history[{index}] missing {key!r}")
+        family = str(row["family"])
+        if family not in MASK_FAMILIES:
+            raise ValueError(f"history[{index}] unknown family {family!r}")
+        uniform = bool(row["uniform"]) or family == "uniform"
+        rate = row.get("rate")
+        if uniform:
+            rate = None
+        elif rate is None or not 0.0 < float(rate) < 1.0:
+            raise ValueError(f"history[{index}] needs rate in (0, 1)")
+        else:
+            rate = float(rate)
+        hist = float(row.get("historical_prob", 0.0))
+        if not 0.0 <= hist <= 1.0:
+            raise ValueError(f"history[{index}] historical_prob must be in [0, 1]")
+        schedule.append(
+            {
+                "arm": int(row["arm"]),
+                "family": "uniform" if uniform else family,
+                "rate": rate,
+                "historical_prob": hist,
+                "uniform": uniform,
+            }
+        )
+    return tuple(schedule)
 
 
 def informed_uniform_priors(
@@ -638,6 +685,7 @@ class BanditMaskController:
     policy: DiscreteMaskBandit | None = None
     seed: int = 0
     history: list[dict] = field(default_factory=list)
+    replay_schedule: tuple[dict, ...] | None = None
 
     def __post_init__(self) -> None:
         if self.burst_batches < 1:
@@ -667,10 +715,19 @@ class BanditMaskController:
                 uniform_prior_strength=self.uniform_prior_strength,
                 uniform_prior_advantage=self.uniform_prior_advantage,
             )
+        if self.replay_schedule is not None:
+            if len(self.replay_schedule) == 0:
+                raise ValueError("replay_schedule must be nonempty")
+            for index, theta in enumerate(self.replay_schedule):
+                self._validate_theta(theta, label=f"replay_schedule[{index}]")
         self._rng = np.random.default_rng([self.seed, 2])
         self._burst_start = 0
         self._last_loss: float | None = None
+        self._replay_index = 0
         self.arm = 0
+        if self.replay_schedule is not None:
+            self._set_theta(self.replay_schedule[0], explored=False)
+            return
         start = uniform_arm_index(self.policy.arms)
         if start is None:
             start = int(self._rng.integers(0, len(self.policy)))
@@ -734,7 +791,8 @@ class BanditMaskController:
         else:
             score = -float(loss)
         reward = score - self.easiness_penalty * easiness
-        learned = self._burst_start >= self.warmup_steps
+        replaying = self.replay_schedule is not None
+        learned = (not replaying) and self._burst_start >= self.warmup_steps
         if learned:
             self.policy.update(self.arm, reward)
         self.history.append(
@@ -760,8 +818,9 @@ class BanditMaskController:
             else f"{family}:rate={float(rate):.3f}:hist={hist:.2f}"
         )
         logger.info(
-            "bandit step=%d arm=%d %s probe=%.6g forecast=%s align=%s "
+            "%s step=%d arm=%d %s probe=%.6g forecast=%s align=%s "
             "progress=%+.4f reward=%s%s",
+            "replay" if replaying else "bandit",
             step,
             self.arm,
             arm_s,
@@ -769,23 +828,71 @@ class BanditMaskController:
             f"{forecast_loss:.6g}" if forecast_loss is not None else "n/a",
             f"{alignment:+.4f}" if alignment is not None else "n/a",
             progress,
-            f"{reward:+.4f}" if learned else "warmup",
+            "replay"
+            if replaying
+            else (f"{reward:+.4f}" if learned else "warmup"),
             " (floor)" if self.explored and learned else "",
         )
         self._last_loss = loss
         self._burst_start = step
+        if replaying:
+            self._replay_index += 1
+            if self._replay_index < len(self.replay_schedule):
+                self._set_theta(
+                    self.replay_schedule[self._replay_index], explored=False
+                )
+            return
         if step < self.warmup_steps:
             self._set(int(self._rng.integers(0, len(self.policy))), explored=True)
         else:
             self._set(*self.policy.propose(self._rng))
 
     def best_theta(self) -> dict[str, float | bool | str | None]:
+        if self.replay_schedule is not None:
+            index = min(self._replay_index, len(self.replay_schedule) - 1)
+            return dict(self.replay_schedule[index])
         return self.policy.theta(self.policy.best())
+
+    def _validate_theta(
+        self, theta: dict, *, label: str = "theta"
+    ) -> dict[str, float | bool | str | None]:
+        if not isinstance(theta, dict):
+            raise ValueError(f"{label} must be a dict")
+        family = str(theta.get("family", ""))
+        if family not in MASK_FAMILIES:
+            raise ValueError(f"{label} unknown family {family!r}")
+        uniform = bool(theta.get("uniform", family == "uniform")) or family == "uniform"
+        rate = theta.get("rate")
+        if uniform:
+            rate = None
+            family = "uniform"
+        elif rate is None or not 0.0 < float(rate) < 1.0:
+            raise ValueError(f"{label} needs rate in (0, 1)")
+        else:
+            rate = float(rate)
+        hist = float(theta.get("historical_prob", 0.0))
+        if not 0.0 <= hist <= 1.0:
+            raise ValueError(f"{label} historical_prob must be in [0, 1]")
+        arm = theta.get("arm")
+        if arm is None:
+            arm = 0
+        return {
+            "arm": int(arm),
+            "family": family,
+            "rate": rate,
+            "historical_prob": hist,
+            "uniform": uniform,
+        }
 
     def _set(self, arm: int, explored: bool) -> None:
         self.arm = int(arm)
         self.explored = explored
         self.theta = self.policy.theta(self.arm)
+
+    def _set_theta(self, theta: dict, *, explored: bool) -> None:
+        self.theta = self._validate_theta(theta)
+        self.arm = int(self.theta["arm"])
+        self.explored = explored
 
 
 def train_with_bandit[T: nn.Module](
