@@ -173,9 +173,22 @@ def build_observation_mask(
     raise ValueError("mode must be 'grid', 'block', or 'random'")
 
 
-# Synthetic base masks that keep dense GT densify scoring and pattern-style SSL.
-ARTIFICIAL_PATTERN_MODES = frozenset(
+# Atomic synthetic patterns (dense GT densify + pattern-style SSL).
+_ATOMIC_PATTERN_MODES = frozenset(
     {"mixed", "channel", "longgap", "seasonal", "burst"}
+)
+# Named OR-combinations of atomic patterns (hidden cells union).
+_COMPOSITE_PATTERN_PARTS: dict[str, tuple[str, ...]] = {
+    "seasonal_burst": ("seasonal", "burst"),
+    "seasonal_channel": ("seasonal", "channel"),
+    "seasonal_longgap": ("seasonal", "longgap"),
+    "longgap_burst": ("longgap", "burst"),
+    "channel_burst": ("channel", "burst"),
+    "mixed_seasonal": ("mixed", "seasonal"),
+    "mixed_burst": ("mixed", "burst"),
+}
+ARTIFICIAL_PATTERN_MODES = frozenset(
+    _ATOMIC_PATTERN_MODES | _COMPOSITE_PATTERN_PARTS.keys()
 )
 
 
@@ -357,16 +370,17 @@ def seasonal_observation_mask(
     hide_weekends: bool = True,
     seed: int = 0,
 ) -> np.ndarray:
-    """Hide fixed diurnal / weekly slots (shared across channels).
+    """Hide diurnal / weekly slots (shared across channels).
 
     ``hide_hours`` are indices into ``period`` (default night hours 0–5).
     Weekends are days ``(t // period) % 7 in {5, 6}`` when ``hide_weekends``.
-    ``seed`` is accepted for API uniformity (mask is deterministic given params).
+    ``seed`` jitter: randomly shift the hour set by ±1 and, when weekends are
+    on, randomly drop one weekend day ~25% of the time.
     """
-    del seed  # Deterministic given length/period/hide sets.
     positive_int("length", length)
     positive_int("n_channels", n_channels)
     positive_int("period", period)
+    rng = np.random.default_rng(seed)
     hours = (
         np.asarray([0, 1, 2, 3, 4, 5], dtype=np.int64)
         if hide_hours is None
@@ -374,12 +388,17 @@ def seasonal_observation_mask(
     )
     if hours.size == 0 or (hours < 0).any() or (hours >= period).any():
         raise ValueError(f"hide_hours must be in [0, {period})")
+    shift = int(rng.integers(-1, 2))
+    hours = np.unique((hours + shift) % period)
     time = np.arange(length)
     hour = time % period
     day = (time // period) % 7
     hide_time = np.isin(hour, hours)
     if hide_weekends:
-        hide_time |= np.isin(day, np.asarray([5, 6], dtype=np.int64))
+        weekend_days = [5, 6]
+        if rng.random() < 0.25:
+            weekend_days = [int(rng.choice(weekend_days))]
+        hide_time |= np.isin(day, np.asarray(weekend_days, dtype=np.int64))
     hidden = np.broadcast_to(hide_time[None, :, None], (1, length, n_channels)).copy()
     return _finalize_observed(hidden, name="seasonal")
 
@@ -446,7 +465,52 @@ def burst_observation_mask(
     return _finalize_observed(hidden, name="burst")
 
 
-def artificial_observation_mask(
+def combine_observation_masks(
+    *observed: np.ndarray, name: str = "combo"
+) -> np.ndarray:
+    """Union hidden cells across observation masks (True = keep)."""
+    if not observed:
+        raise ValueError("combine_observation_masks needs at least one mask")
+    hidden = None
+    for mask in observed:
+        part = ~np.asarray(mask, dtype=bool)
+        hidden = part if hidden is None else (hidden | part)
+    return _finalize_observed(hidden, name=name)
+
+
+def jitter_observation_mask(
+    observed: np.ndarray,
+    *,
+    drop_rate: float = 0.0,
+    noise_rate: float = 0.0,
+    seed: int = 0,
+    name: str = "jitter",
+) -> np.ndarray:
+    """Add randomness on top of a structured observation mask.
+
+    ``drop_rate`` randomly restores a fraction of structured hidden cells
+    (softens the pattern). ``noise_rate`` randomly hides a fraction of
+    currently observed cells (MCAR sprinkle). Endpoints stay observed.
+    """
+    if not 0.0 <= drop_rate < 1.0:
+        raise ValueError("drop_rate must be in [0, 1)")
+    if not 0.0 <= noise_rate < 1.0:
+        raise ValueError("noise_rate must be in [0, 1)")
+    observed = np.asarray(observed, dtype=bool)
+    if drop_rate <= 0 and noise_rate <= 0:
+        return observed
+    rng = np.random.default_rng(seed)
+    hidden = ~observed
+    if drop_rate > 0 and hidden.any():
+        restore = hidden & (rng.random(hidden.shape) < drop_rate)
+        hidden = hidden & ~restore
+    if noise_rate > 0:
+        add = (~hidden) & (rng.random(hidden.shape) < noise_rate)
+        hidden = hidden | add
+    return _finalize_observed(hidden, name=name)
+
+
+def _atomic_observation_mask(
     length: int,
     n_channels: int,
     *,
@@ -464,11 +528,7 @@ def artificial_observation_mask(
     burst_rate: float = 0.15,
     seed: int = 0,
 ) -> np.ndarray:
-    """Dispatch to patterned artificial observation masks (True = keep)."""
-    if mode not in ARTIFICIAL_PATTERN_MODES:
-        raise ValueError(
-            f"mode must be one of {sorted(ARTIFICIAL_PATTERN_MODES)}, got {mode!r}"
-        )
+    """Build one atomic patterned observation mask (True = keep)."""
     if mode == "mixed":
         return mixed_observation_mask(
             length,
@@ -501,12 +561,88 @@ def artificial_observation_mask(
             hide_weekends=hide_weekends,
             seed=seed,
         )
-    return burst_observation_mask(
-        length,
-        n_channels,
-        burst_rate=burst_rate,
+    if mode == "burst":
+        return burst_observation_mask(
+            length,
+            n_channels,
+            burst_rate=burst_rate,
+            channel_specific=channel_specific,
+            seed=seed,
+        )
+    raise ValueError(f"unknown atomic pattern mode {mode!r}")
+
+
+def artificial_observation_mask(
+    length: int,
+    n_channels: int,
+    *,
+    mode: str,
+    block_length: int = 12,
+    observe_length: int = 12,
+    gap_rate: float = 0.2,
+    channel_specific: float = 0.5,
+    n_gaps: int = 8,
+    min_gap: int = 48,
+    max_gap: int = 168,
+    period: int = 24,
+    hide_hours: Sequence[int] | None = None,
+    hide_weekends: bool = True,
+    burst_rate: float = 0.15,
+    combo_drop_rate: float = 0.0,
+    combo_noise_rate: float = 0.0,
+    combo_part_prob: float = 1.0,
+    seed: int = 0,
+) -> np.ndarray:
+    """Dispatch to patterned artificial observation masks (True = keep).
+
+    Atomic modes build one mechanism. Composite modes (``seasonal_burst``,
+    ``mixed_seasonal``, …) OR the hidden cells of their parts, then optionally
+    jitter with ``combo_drop_rate`` / ``combo_noise_rate``. ``combo_part_prob``
+    randomly drops a subset of parts (keeps at least one).
+    """
+    if mode not in ARTIFICIAL_PATTERN_MODES:
+        raise ValueError(
+            f"mode must be one of {sorted(ARTIFICIAL_PATTERN_MODES)}, got {mode!r}"
+        )
+    if not 0.0 < combo_part_prob <= 1.0:
+        raise ValueError("combo_part_prob must be in (0, 1]")
+    parts = _COMPOSITE_PATTERN_PARTS.get(mode, (mode,))
+    kwargs = dict(
+        block_length=block_length,
+        observe_length=observe_length,
+        gap_rate=gap_rate,
         channel_specific=channel_specific,
-        seed=seed,
+        n_gaps=n_gaps,
+        min_gap=min_gap,
+        max_gap=max_gap,
+        period=period,
+        hide_hours=hide_hours,
+        hide_weekends=hide_weekends,
+        burst_rate=burst_rate,
+    )
+    rng = np.random.default_rng(seed + 91)
+    if len(parts) > 1 and combo_part_prob < 1.0:
+        keep = [rng.random() < combo_part_prob for _ in parts]
+        if not any(keep):
+            keep[int(rng.integers(0, len(parts)))] = True
+        parts = tuple(part for part, ok in zip(parts, keep, strict=True) if ok)
+    masks = [
+        _atomic_observation_mask(
+            length, n_channels, mode=part, seed=seed + i * 17, **kwargs
+        )
+        for i, part in enumerate(parts)
+    ]
+    observed = (
+        masks[0]
+        if len(masks) == 1
+        else combine_observation_masks(*masks, name=mode)
+    )
+    return jitter_observation_mask(
+        observed,
+        drop_rate=combo_drop_rate,
+        noise_rate=combo_noise_rate,
+        seed=seed + 113,
+        name=f"{mode}_jitter" if (combo_drop_rate or combo_noise_rate) else mode,
     )
 
 

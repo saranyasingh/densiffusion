@@ -86,6 +86,13 @@ _ELECTRICITY_COMMON = dict(
     ssl_mask_rate=0.25,
     natural_missing=False,
 )
+# Soften composites: restore some structured holes, sprinkle MCAR, occasionally
+# drop one pattern part.
+_COMBO_JITTER = dict(
+    combo_drop_rate=0.15,
+    combo_noise_rate=0.05,
+    combo_part_prob=0.9,
+)
 
 PRESETS = {
     "electricity": {
@@ -127,6 +134,69 @@ PRESETS = {
         "missing_mode": "burst",
         "burst_rate": 0.15,
         "mixed_channel_specific": 0.7,
+    },
+    # OR-composites of atomic patterns + light MCAR jitter / random part keep.
+    "electricity_seasonal_burst": {
+        **_ELECTRICITY_COMMON,
+        **_COMBO_JITTER,
+        "missing_mode": "seasonal_burst",
+        "mask_period": 24,
+        "seasonal_hide_weekends": True,
+        "burst_rate": 0.1,
+        "mixed_channel_specific": 0.5,
+    },
+    "electricity_seasonal_channel": {
+        **_ELECTRICITY_COMMON,
+        **_COMBO_JITTER,
+        "missing_mode": "seasonal_channel",
+        "mask_period": 24,
+        "seasonal_hide_weekends": True,
+        "mixed_gap_rate": 0.2,
+    },
+    "electricity_seasonal_longgap": {
+        **_ELECTRICITY_COMMON,
+        **_COMBO_JITTER,
+        "missing_mode": "seasonal_longgap",
+        "mask_period": 24,
+        "seasonal_hide_weekends": True,
+        "longgap_n_gaps": 6,
+        "longgap_min": 48,
+        "longgap_max": 120,
+    },
+    "electricity_longgap_burst": {
+        **_ELECTRICITY_COMMON,
+        **_COMBO_JITTER,
+        "missing_mode": "longgap_burst",
+        "longgap_n_gaps": 6,
+        "longgap_min": 48,
+        "longgap_max": 120,
+        "burst_rate": 0.1,
+        "mixed_channel_specific": 0.5,
+    },
+    "electricity_channel_burst": {
+        **_ELECTRICITY_COMMON,
+        **_COMBO_JITTER,
+        "missing_mode": "channel_burst",
+        "mixed_gap_rate": 0.2,
+        "burst_rate": 0.1,
+        "mixed_channel_specific": 0.7,
+    },
+    "electricity_mixed_seasonal": {
+        **_ELECTRICITY_COMMON,
+        **_COMBO_JITTER,
+        "missing_mode": "mixed_seasonal",
+        "mixed_gap_rate": 0.1,
+        "mixed_channel_specific": 0.35,
+        "mask_period": 24,
+        "seasonal_hide_weekends": True,
+    },
+    "electricity_mixed_burst": {
+        **_ELECTRICITY_COMMON,
+        **_COMBO_JITTER,
+        "missing_mode": "mixed_burst",
+        "mixed_gap_rate": 0.1,
+        "mixed_channel_specific": 0.35,
+        "burst_rate": 0.1,
     },
     # Intel Lab temps @ 1 min: natural ~50% missing, SSL rate from random Sweep B.
     "intel_lab": dict(
@@ -803,6 +873,9 @@ def run(args) -> dict:
             hide_hours=None if hide_hours is None else list(hide_hours),
             hide_weekends=bool(getattr(args, "seasonal_hide_weekends", True)),
             burst_rate=float(getattr(args, "burst_rate", 0.15) or 0.15),
+            combo_drop_rate=float(getattr(args, "combo_drop_rate", 0.0) or 0.0),
+            combo_noise_rate=float(getattr(args, "combo_noise_rate", 0.0) or 0.0),
+            combo_part_prob=float(getattr(args, "combo_part_prob", 1.0) or 1.0),
             seed=args.seed,
         )
         hidden_time = ~observed
@@ -1207,6 +1280,24 @@ def parse_args(argv=None):
         type=float,
         default=None,
         help="Target coverage for --missing-mode burst",
+    )
+    parser.add_argument(
+        "--combo-drop-rate",
+        type=float,
+        default=None,
+        help="Fraction of structured holes randomly restored (mix jitter)",
+    )
+    parser.add_argument(
+        "--combo-noise-rate",
+        type=float,
+        default=None,
+        help="Extra MCAR hide rate on top of patterned mixes",
+    )
+    parser.add_argument(
+        "--combo-part-prob",
+        type=float,
+        default=None,
+        help="Keep-prob for each part of a composite missing mode",
     )
     parser.add_argument(
         "--natural-missing",

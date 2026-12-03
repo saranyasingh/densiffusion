@@ -169,6 +169,67 @@ def test_burst_mask_is_deterministic_and_sparse():
     assert 0.02 < (~observed).mean() < 0.5
 
 
+def test_composite_mask_unions_hidden_cells():
+    combo = artificial_observation_mask(
+        336,
+        4,
+        mode="seasonal_burst",
+        period=24,
+        hide_hours=[0, 1],
+        hide_weekends=False,
+        burst_rate=0.1,
+        combo_drop_rate=0.0,
+        combo_noise_rate=0.0,
+        combo_part_prob=1.0,
+        seed=0,
+    )
+    _assert_pattern_mask(combo, 336, 4)
+    seasonal_again = artificial_observation_mask(
+        336,
+        4,
+        mode="seasonal",
+        period=24,
+        hide_hours=[0, 1],
+        hide_weekends=False,
+        seed=0,
+    )
+    assert ((~combo) | (~seasonal_again) == (~combo)).all()
+    assert (~combo).sum() >= (~seasonal_again).sum()
+
+
+def test_combo_jitter_adds_seeded_randomness():
+    base = artificial_observation_mask(
+        480,
+        4,
+        mode="seasonal_burst",
+        combo_drop_rate=0.0,
+        combo_noise_rate=0.0,
+        combo_part_prob=1.0,
+        seed=0,
+    )
+    jittered = artificial_observation_mask(
+        480,
+        4,
+        mode="seasonal_burst",
+        combo_drop_rate=0.2,
+        combo_noise_rate=0.08,
+        combo_part_prob=1.0,
+        seed=0,
+    )
+    again = artificial_observation_mask(
+        480,
+        4,
+        mode="seasonal_burst",
+        combo_drop_rate=0.2,
+        combo_noise_rate=0.08,
+        combo_part_prob=1.0,
+        seed=0,
+    )
+    _assert_pattern_mask(jittered, 480, 4)
+    assert not np.array_equal(base, jittered)
+    np.testing.assert_array_equal(jittered, again)
+
+
 def test_sample_ssl_target_mask_stays_inside_available():
     available = np.zeros((3, 9, 2), dtype=bool)
     available[:, ::2] = True

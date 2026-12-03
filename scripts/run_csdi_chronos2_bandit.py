@@ -157,6 +157,9 @@ def run(args) -> dict:
             hide_hours=None if hide_hours is None else list(hide_hours),
             hide_weekends=bool(getattr(args, "seasonal_hide_weekends", True)),
             burst_rate=float(getattr(args, "burst_rate", 0.15) or 0.15),
+            combo_drop_rate=float(getattr(args, "combo_drop_rate", 0.0) or 0.0),
+            combo_noise_rate=float(getattr(args, "combo_noise_rate", 0.0) or 0.0),
+            combo_part_prob=float(getattr(args, "combo_part_prob", 1.0) or 1.0),
             seed=args.seed,
         )
         hidden_time = ~observed
