@@ -7,6 +7,8 @@ SSL target masks come from ``densiffusion.bandit_masking``:
   rate, gap-length multiplier and historical probability every burst. Reward
   is absolute probe quality (``-probe_loss``) on a test-like probe: dense GT
   on base-missing cells when available, otherwise gap-shaped SSL targets.
+- ``--mask-strategy fixed``: one ``(rate, gap_multiplier, historical_prob)`` for
+  the whole run (for grid sweeps).
 - ``--mask-strategy uniform``: CSDI's random masks (per-window rate ~ U(0, 1)).
 
 All flags of the self-sup runner are accepted too.
@@ -39,6 +41,7 @@ from densiffusion.bandit_masking import (
     MaskPolicySpace,
     MaskSampler,
     Probe,
+    scale_lengths,
     train_with_bandit,
 )
 from densiffusion.data import make_windows, split_data
@@ -187,6 +190,7 @@ def run(args) -> dict:
     steps_per_epoch = math.ceil(len(train_windows) / args.batch_size)
     warmup_steps = int(args.warmup_fraction * args.epochs * steps_per_epoch)
     controller = None
+    fixed_theta = None
     train_mask_sampler = masks.uniform
     if args.mask_strategy == "bandit":
         controller = BanditMaskController(
@@ -206,11 +210,31 @@ def run(args) -> dict:
             seed=args.seed,
         )
         train_mask_sampler = controller.sampler
+    elif args.mask_strategy == "fixed":
+        fixed_theta = {
+            "rate": float(args.fixed_rate),
+            "gap_multiplier": float(args.fixed_gap_multiplier),
+            "historical_prob": float(args.fixed_historical_prob),
+        }
+        fixed_lengths = scale_lengths(
+            base_lengths, fixed_theta["gap_multiplier"], args.ssl_max_gap
+        )
+
+        def train_mask_sampler(
+            indices, rng, _theta=fixed_theta, _lengths=fixed_lengths
+        ):
+            return masks.sample(
+                indices,
+                rng,
+                rate=_theta["rate"],
+                lengths=_lengths,
+                historical_prob=_theta["historical_prob"],
+            )
 
     LOGGER.info(
         "%s bandit-runner strategy=%s natural=%s probe=%s: T=%d C=%d; "
         "windows train/val/probe=%d/%d/%d; probe target fraction=%.3f; "
-        "steps=%d (warmup %d, burst %d); easiness_penalty=%.3f",
+        "steps=%d (warmup %d, burst %d); easiness_penalty=%.3f%s",
         meta.get("dataset", "series"),
         args.mask_strategy,
         natural_missing,
@@ -225,6 +249,7 @@ def run(args) -> dict:
         warmup_steps,
         args.burst_batches,
         args.easiness_penalty,
+        f"; fixed={fixed_theta}" if fixed_theta is not None else "",
     )
 
     config = TrainingConfig(
@@ -314,6 +339,8 @@ def run(args) -> dict:
         "warmup_steps": warmup_steps,
         "burst_batches": args.burst_batches,
     }
+    if fixed_theta is not None:
+        results["ssl_masks"]["fixed_theta"] = fixed_theta
     if controller is not None:
         results["ssl_masks"].update(
             best_theta=controller.best_theta(), history=controller.history
@@ -551,8 +578,13 @@ def parse_args(argv=None):
         description=__doc__.splitlines()[0], add_help=False
     )
     parser.add_argument(
-        "--mask-strategy", choices=("bandit", "uniform"), default="bandit"
+        "--mask-strategy",
+        choices=("bandit", "uniform", "fixed"),
+        default="bandit",
     )
+    parser.add_argument("--fixed-rate", type=float, default=0.5)
+    parser.add_argument("--fixed-gap-multiplier", type=float, default=1.0)
+    parser.add_argument("--fixed-historical-prob", type=float, default=0.0)
     parser.add_argument(
         "--burst-batches",
         type=int,
@@ -592,6 +624,12 @@ def parse_args(argv=None):
         parser.error("require 0 < --rate-min < --rate-max < 1")
     if not np.isfinite(ours.easiness_penalty) or ours.easiness_penalty < 0:
         parser.error("--easiness-penalty must be finite and nonnegative")
+    if not 0.0 < ours.fixed_rate < 1.0:
+        parser.error("--fixed-rate must be in (0, 1)")
+    if not np.isfinite(ours.fixed_gap_multiplier) or ours.fixed_gap_multiplier <= 0:
+        parser.error("--fixed-gap-multiplier must be finite and positive")
+    if not 0.0 <= ours.fixed_historical_prob <= 1.0:
+        parser.error("--fixed-historical-prob must be in [0, 1]")
     for key, value in vars(ours).items():
         setattr(args, key, value)
     return args
