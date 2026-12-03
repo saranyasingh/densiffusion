@@ -30,6 +30,7 @@ import numpy as np
 import torch
 
 from densiffusion.architectures.csdi import CSDIDenoiser
+from densiffusion.architectures.pristi import PriSTIDenoiser, PriSTIEncoder
 from densiffusion.data import make_windows, split_data
 from densiffusion.fx import (
     ARTIFICIAL_PATTERN_MODES,
@@ -303,6 +304,40 @@ def build_csdi(n_channels: int, args) -> ImputationModel:
             dropout=args.dropout,
         )
     )
+
+
+def build_pristi(n_channels: int, args) -> ImputationModel:
+    """Temporal-only PriSTI under the shared ImputationModel contract."""
+    return ImputationModel(
+        PriSTIDenoiser(
+            width=args.hidden_channels,
+            heads=args.attention_heads,
+            layers=args.residual_layers,
+            feedforward=args.feedforward_dim,
+            time_dim=args.time_embedding_dim,
+            channel_dim=args.feature_embedding_dim,
+            step_dim=args.diffusion_embedding_dim,
+            dropout=args.dropout,
+        ),
+        encoder=PriSTIEncoder(
+            channels=n_channels,
+            width=args.hidden_channels,
+            heads=args.attention_heads,
+            feedforward=args.feedforward_dim,
+            time_dim=args.time_embedding_dim,
+            channel_dim=args.feature_embedding_dim,
+            dropout=args.dropout,
+        ),
+    )
+
+
+def build_imputer(n_channels: int, args) -> ImputationModel:
+    imputer = getattr(args, "imputer", "csdi")
+    if imputer == "pristi":
+        return build_pristi(n_channels, args)
+    if imputer == "csdi":
+        return build_csdi(n_channels, args)
+    raise ValueError(f"unknown imputer {imputer!r}")
 
 
 def windowed_available(
@@ -1100,10 +1135,11 @@ def run(args) -> dict:
             np.array([0]), np.random.default_rng(args.seed + 99)
         )
 
-    model = build_csdi(n_channels, args)
+    model = build_imputer(n_channels, args)
+    ckpt_name = "pristi.pt" if getattr(args, "imputer", "csdi") == "pristi" else "csdi.pt"
     model = fit_csdi_selfsup(
         model,
-        args.output / "csdi.pt",
+        args.output / ckpt_name,
         train_windows,
         val_windows,
         train_ssl,
@@ -1160,6 +1196,8 @@ def run(args) -> dict:
         sup_dir = args.output / "supervised"
         sup_dir.mkdir(parents=True, exist_ok=True)
         LOGGER.info("Training supervised baseline under the same base mask")
+        if getattr(args, "imputer", "csdi") == "pristi":
+            raise ValueError("--supervised-baseline is only supported with --imputer csdi")
         sup_model = build_csdi(n_channels, args)
         if not train_sup_ok.any() or not val_sup_ok.any():
             raise ValueError(
@@ -1220,6 +1258,12 @@ def parse_args(argv=None):
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--device", default="cpu")
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument(
+        "--imputer",
+        choices=("csdi", "pristi"),
+        default="csdi",
+        help="Diffusion imputer backbone (PriSTI is temporal-only)",
+    )
     parser.add_argument(
         "--missing-mode",
         choices=("block", "random", *sorted(ARTIFICIAL_PATTERN_MODES)),
@@ -1404,6 +1448,10 @@ def parse_args(argv=None):
         help="Tiny CSDI + Chronos-2-small smoke settings",
     )
     args = parser.parse_args(argv)
+    # PriSTI paper uses beta_end=0.2 (quadratic 50-step); keep CSDI default 0.5
+    # unless the user overrode --beta-end.
+    if args.imputer == "pristi" and abs(float(args.beta_end) - 0.5) < 1e-12:
+        args.beta_end = 0.2
     if args.data == Path("data/electricity.npz"):
         if args.preset.startswith("electricity"):
             args.data = Path("data/electricity.npz")

@@ -1,6 +1,8 @@
-"""Self-supervised CSDI with bandit-chosen SSL mask families.
+"""Self-supervised CSDI/PriSTI with bandit-chosen SSL mask families.
 
-Same data, model and evaluation as ``run_csdi_chronos2_selfsup.py``, but SSL
+Same data and evaluation as ``run_csdi_chronos2_selfsup.py``. Pass
+``--imputer pristi`` for the temporal PriSTI backbone (paper hybrid baseline via
+``--mask-strategy pristi_hybrid``, or ``--arm-set pristi`` for bandit). SSL
 training targets are chosen online:
 
 - ``--mask-strategy bandit``: discounted Thompson over discrete mask arms.
@@ -52,6 +54,7 @@ import torch
 from densiffusion.bandit_masking import (
     DEFAULT_DISCRETE_RATES,
     DEFAULT_FAMILY_ARMS,
+    DEFAULT_PRISTI_ARMS,
     BanditMaskController,
     DiscreteMaskBandit,
     DiscreteRateBandit,
@@ -295,16 +298,30 @@ def run(args) -> dict:
     train_mask_sampler = masks.uniform
     if args.mask_strategy in ("bandit", "replay"):
         prefer_uniform = bool(args.prefer_uniform_prior)
-        if args.arm_set == "family":
+        if args.arm_set == "pristi":
+            preferred_family = "pristi_hybrid"
+            policy = DiscreteMaskBandit(
+                DEFAULT_PRISTI_ARMS,
+                discount=args.discount,
+                floor=args.floor,
+                prefer_uniform=prefer_uniform,
+                preferred_family=preferred_family,
+                uniform_prior_strength=float(args.uniform_prior_strength),
+                uniform_prior_advantage=float(args.uniform_prior_advantage),
+            )
+        elif args.arm_set == "family":
+            preferred_family = "uniform"
             policy = DiscreteMaskBandit(
                 DEFAULT_FAMILY_ARMS,
                 discount=args.discount,
                 floor=args.floor,
                 prefer_uniform=prefer_uniform,
+                preferred_family=preferred_family,
                 uniform_prior_strength=float(args.uniform_prior_strength),
                 uniform_prior_advantage=float(args.uniform_prior_advantage),
             )
         else:
+            preferred_family = "uniform"
             policy = DiscreteRateBandit(
                 tuple(args.discrete_rates),
                 include_uniform=args.include_uniform_arm,
@@ -350,6 +367,16 @@ def run(args) -> dict:
         def train_mask_sampler(indices, rng, _rate=fixed_theta["rate"]):
             return masks.bernoulli(indices, rng, rate=_rate)
 
+    elif args.mask_strategy == "pristi_point":
+        train_mask_sampler = masks.point
+    elif args.mask_strategy == "pristi_block":
+        train_mask_sampler = masks.block
+    elif args.mask_strategy == "pristi_hybrid":
+        hist_prob = float(args.pristi_hybrid_historical_prob)
+
+        def train_mask_sampler(indices, rng, _hist=hist_prob):
+            return masks.pristi_hybrid(indices, rng, historical_prob=_hist)
+
     LOGGER.info(
         "%s bandit-runner strategy=%s arm_set=%s natural=%s probe=%s reward=%s: "
         "T=%d C=%d; windows train/val/probe=%d/%d/%d; probe target fraction=%.3f; "
@@ -392,10 +419,12 @@ def run(args) -> dict:
         validation_interval=args.validation_interval,
         device=args.device,
     )
-    model = selfsup.build_csdi(n_channels, args)
-    checkpoint = args.output / "csdi.pt"
+    model = selfsup.build_imputer(n_channels, args)
+    checkpoint = args.output / (
+        "pristi.pt" if getattr(args, "imputer", "csdi") == "pristi" else "csdi.pt"
+    )
     if checkpoint.exists():
-        LOGGER.info("Loading CSDI checkpoint %s", checkpoint)
+        LOGGER.info("Loading checkpoint %s", checkpoint)
         state = torch.load(checkpoint, map_location=config.device, weights_only=False)
         model.to(config.device).load_state_dict(state["model_state_dict"])
         model.eval()
@@ -454,14 +483,23 @@ def run(args) -> dict:
             ssl_eval_mask=ssl_eval,
             natural_missing=natural_missing,
         )
+    if args.mask_strategy in ("bandit", "replay"):
+        family_label = {
+            "family": "family_menu",
+            "pristi": "pristi_menu",
+            "rates": "bernoulli",
+        }.get(args.arm_set, args.arm_set)
+    elif args.mask_strategy.startswith("pristi_"):
+        family_label = args.mask_strategy
+    else:
+        family_label = "bernoulli"
+    results["imputer"] = getattr(args, "imputer", "csdi")
     results["ssl_masks"] = {
         "strategy": args.mask_strategy,
         "arm_set": args.arm_set
         if args.mask_strategy in ("bandit", "replay")
         else None,
-        "family": "family_menu"
-        if args.mask_strategy in ("bandit", "replay") and args.arm_set == "family"
-        else "bernoulli",
+        "family": family_label,
         "shared_channels": shared_channels,
         "pattern_ssl": bool(pattern_ssl),
         "artificial_pattern": bool(artificial_pattern),
@@ -823,8 +861,29 @@ def parse_args(argv=None):
     )
     parser.add_argument(
         "--mask-strategy",
-        choices=("bandit", "uniform", "fixed", "replay"),
+        choices=(
+            "bandit",
+            "uniform",
+            "fixed",
+            "replay",
+            "pristi_point",
+            "pristi_block",
+            "pristi_hybrid",
+        ),
         default="bandit",
+        help=(
+            "SSL target curriculum: bandit / CSDI-uniform / fixed Bernoulli / "
+            "replay, or PriSTI paper point/block/hybrid"
+        ),
+    )
+    parser.add_argument(
+        "--pristi-hybrid-historical-prob",
+        type=float,
+        default=0.0,
+        help=(
+            "With --mask-strategy pristi_hybrid: chance the non-point half uses "
+            "historical missingness (else block). 0≈traffic-block, 1≈AQI"
+        ),
     )
     parser.add_argument(
         "--fixed-rate",
@@ -890,9 +949,12 @@ def parse_args(argv=None):
     )
     parser.add_argument(
         "--arm-set",
-        choices=("family", "rates"),
+        choices=("family", "rates", "pristi"),
         default="family",
-        help="Bandit menu: mask families (default) or legacy Bernoulli rates",
+        help=(
+            "Bandit menu: CSDI-style families (default), legacy Bernoulli rates, "
+            "or PriSTI paper point/block/hybrid arms"
+        ),
     )
     parser.add_argument(
         "--discrete-rates",
@@ -976,8 +1038,14 @@ def parse_args(argv=None):
             parser.error(f"--replay-schedule not found: {ours.replay_schedule}")
     elif ours.replay_schedule is not None:
         parser.error("--replay-schedule is only valid with --mask-strategy replay")
+    if not 0.0 <= float(ours.pristi_hybrid_historical_prob) <= 1.0:
+        parser.error("--pristi-hybrid-historical-prob must be in [0, 1]")
     for key, value in vars(ours).items():
         setattr(args, key, value)
+    # Sensible PriSTI defaults: paper hybrid baseline + PriSTI arm menu for bandit.
+    if getattr(args, "imputer", "csdi") == "pristi" and args.arm_set == "family":
+        if args.mask_strategy in ("bandit", "replay"):
+            args.arm_set = "pristi"
     return args
 
 

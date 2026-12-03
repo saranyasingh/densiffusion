@@ -40,7 +40,18 @@ logger = logging.getLogger(__name__)
 
 POLICY_DIMS = 1
 DEFAULT_DISCRETE_RATES = (0.1, 0.25, 0.5, 0.75, 0.9)
-MASK_FAMILIES = ("bernoulli", "uniform", "gap", "historical", "mix")
+# CSDI-style families plus PriSTI paper point / block / hybrid.
+MASK_FAMILIES = (
+    "bernoulli",
+    "uniform",
+    "gap",
+    "historical",
+    "mix",
+    "point",
+    "block",
+    "pristi_hybrid",
+)
+_RATELESS_FAMILIES = frozenset({"uniform", "point", "block", "pristi_hybrid"})
 
 
 @dataclass(frozen=True)
@@ -54,12 +65,11 @@ class MaskArm:
     def __post_init__(self) -> None:
         if self.family not in MASK_FAMILIES:
             raise ValueError(f"family must be one of {MASK_FAMILIES}")
-        if self.family == "uniform":
+        if self.family in _RATELESS_FAMILIES:
             if self.rate is not None:
-                raise ValueError("uniform arms must set rate=None")
-            return
-        if self.rate is None or not 0.0 < float(self.rate) < 1.0:
-            raise ValueError("non-uniform arms need rate in (0, 1)")
+                raise ValueError(f"{self.family} arms must set rate=None")
+        elif self.rate is None or not 0.0 < float(self.rate) < 1.0:
+            raise ValueError("rate-based arms need rate in (0, 1)")
         if not 0.0 <= float(self.historical_prob) <= 1.0:
             raise ValueError("historical_prob must be in [0, 1]")
 
@@ -70,6 +80,13 @@ DEFAULT_FAMILY_ARMS: tuple[MaskArm, ...] = (
     MaskArm("gap", rate=0.5, historical_prob=0.0),
     MaskArm("historical", rate=0.5, historical_prob=1.0),
     MaskArm("mix", rate=0.5, historical_prob=0.5),
+)
+# PriSTI paper curriculum as discrete arms (Liu et al., ICDE 2023).
+DEFAULT_PRISTI_ARMS: tuple[MaskArm, ...] = (
+    MaskArm("point", rate=None),
+    MaskArm("block", rate=None),
+    MaskArm("pristi_hybrid", rate=None, historical_prob=0.0),  # alt = block
+    MaskArm("pristi_hybrid", rate=None, historical_prob=1.0),  # alt = historical
 )
 
 
@@ -83,12 +100,17 @@ def rate_arms(
     return arms
 
 
-def uniform_arm_index(arms: Sequence[MaskArm]) -> int | None:
-    """Index of the CSDI-uniform arm, if present."""
+def family_arm_index(arms: Sequence[MaskArm], family: str) -> int | None:
+    """First index of an arm with the given family, if present."""
     for index, arm in enumerate(arms):
-        if arm.family == "uniform":
+        if arm.family == family:
             return int(index)
     return None
+
+
+def uniform_arm_index(arms: Sequence[MaskArm]) -> int | None:
+    """Index of the CSDI-uniform arm, if present."""
+    return family_arm_index(arms, "uniform")
 
 
 def load_replay_schedule(path: Path | str) -> tuple[dict, ...]:
@@ -116,7 +138,7 @@ def load_replay_schedule(path: Path | str) -> tuple[dict, ...]:
             raise ValueError(f"history[{index}] unknown family {family!r}")
         uniform = bool(row["uniform"]) or family == "uniform"
         rate = row.get("rate")
-        if uniform:
+        if family in _RATELESS_FAMILIES or uniform:
             rate = None
         elif rate is None or not 0.0 < float(rate) < 1.0:
             raise ValueError(f"history[{index}] needs rate in (0, 1)")
@@ -128,10 +150,10 @@ def load_replay_schedule(path: Path | str) -> tuple[dict, ...]:
         schedule.append(
             {
                 "arm": int(row["arm"]),
-                "family": "uniform" if uniform else family,
+                "family": family,
                 "rate": rate,
                 "historical_prob": hist,
-                "uniform": uniform,
+                "uniform": uniform or family == "uniform",
             }
         )
     return tuple(schedule)
@@ -143,13 +165,14 @@ def informed_uniform_priors(
     strength: float = 5.0,
     advantage: float = 0.1,
     other_strength: float = 1.0,
+    preferred_family: str = "uniform",
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Prior mean/strength favoring the CSDI-uniform arm when present.
+    """Prior mean/strength favoring ``preferred_family`` when present.
 
-    Other arms get prior mean ``0`` and ``other_strength``. The uniform arm
+    Other arms get prior mean ``0`` and ``other_strength``. The preferred arm
     gets prior mean ``advantage`` (>0 looks better under ``-probe_loss``-scale
     rewards once data arrives) and larger ``strength``, so Thompson sampling
-    starts on CSDI's curriculum and only leaves if other arms earn it.
+    starts on that curriculum and only leaves if other arms earn it.
     """
     n = len(arms)
     if n == 0:
@@ -158,7 +181,7 @@ def informed_uniform_priors(
         raise ValueError("prior strengths must be positive")
     prior_mean = np.zeros(n, dtype=np.float64)
     prior_strength = np.full(n, float(other_strength), dtype=np.float64)
-    index = uniform_arm_index(arms)
+    index = family_arm_index(arms, preferred_family)
     if index is not None:
         prior_mean[index] = float(advantage)
         prior_strength[index] = float(strength)
@@ -215,6 +238,79 @@ class MaskSampler:
         pattern = rng.random(self._shape(len(indices))) < rates
         available = self.availability[indices]
         return _repair(available & pattern, available, rng)
+
+    def point(self, indices: np.ndarray, rng: np.random.Generator) -> np.ndarray:
+        """PriSTI point strategy: hide m% of cells with m ~ U[0, 100]."""
+        indices = np.asarray(indices, dtype=np.int64)
+        rates = rng.random(len(indices))[:, None, None]
+        pattern = rng.random(self._shape(len(indices))) < rates
+        available = self.availability[indices]
+        return _repair(available & pattern, available, rng)
+
+    def block(self, indices: np.ndarray, rng: np.random.Generator) -> np.ndarray:
+        """PriSTI block strategy: long per-channel runs + 5% point noise.
+
+        For each channel, with probability ~U(0, 0.15) hide a contiguous run of
+        length in ``[L/2, L]``, then OR an independent 5% Bernoulli on available
+        cells (Liu et al., ICDE 2023 §IV-D).
+        """
+        indices = np.asarray(indices, dtype=np.int64)
+        available = self.availability[indices]
+        n, length, channels = available.shape
+        pattern = np.zeros((n, length, channels), dtype=bool)
+        for window in range(n):
+            for channel in range(channels):
+                # Each channel gets a long run with probability p ~ U(0, 0.15).
+                if rng.random() >= float(rng.uniform(0.0, 0.15)):
+                    continue
+                run = int(rng.integers(max(1, length // 2), length + 1))
+                start = int(rng.integers(0, max(1, length - run + 1)))
+                pattern[window, start : start + run, channel] = True
+        pattern |= rng.random((n, length, channels)) < 0.05
+        if self.shared_channels:
+            shared = pattern.any(axis=-1, keepdims=True)
+            pattern = np.broadcast_to(shared, pattern.shape).copy()
+        return _repair(available & pattern, available, rng)
+
+    def pristi_hybrid(
+        self,
+        indices: np.ndarray,
+        rng: np.random.Generator,
+        *,
+        historical_prob: float = 0.0,
+    ) -> np.ndarray:
+        """PriSTI hybrid: 50% point, else block or historical.
+
+        ``historical_prob`` is the chance the non-point half uses historical
+        missingness (else block), matching AQI vs traffic-block curricula.
+        """
+        if not 0.0 <= historical_prob <= 1.0:
+            raise ValueError("historical_prob must be in [0, 1]")
+        indices = np.asarray(indices, dtype=np.int64)
+        n = len(indices)
+        use_point = rng.random(n) < 0.5
+        available = self.availability[indices]
+        out = np.zeros_like(available, dtype=bool)
+        point_idx = np.flatnonzero(use_point)
+        other_idx = np.flatnonzero(~use_point)
+        if point_idx.size:
+            out[point_idx] = self.point(indices[point_idx], rng)
+        if other_idx.size:
+            use_hist = rng.random(other_idx.size) < historical_prob
+            hist_idx = other_idx[use_hist]
+            block_idx = other_idx[~use_hist]
+            if hist_idx.size:
+                hist = self._historical(hist_idx.size, rng)
+                if hist.shape[-1] == 1 and available.shape[-1] > 1:
+                    hist = np.broadcast_to(
+                        hist, (hist_idx.size, *available.shape[1:])
+                    ).copy()
+                out[hist_idx] = _repair(
+                    available[hist_idx] & hist, available[hist_idx], rng
+                )
+            if block_idx.size:
+                out[block_idx] = self.block(indices[block_idx], rng)
+        return out
 
     def sample(
         self,
@@ -395,8 +491,8 @@ class DiscreteMaskBandit:
     Rewards use exponentially discounted sums; proposals sample
     ``N(mean, noise / (weight + prior_strength))`` per arm and pick the max
     (with an exploration ``floor``). Per-arm Gaussian priors
-    ``(prior_mean, prior_strength)`` bias the start toward CSDI-uniform when
-    configured via ``informed_uniform_priors``.
+    ``(prior_mean, prior_strength)`` bias the start toward ``preferred_family``
+    when configured via ``informed_uniform_priors``.
     """
 
     def __init__(
@@ -409,6 +505,7 @@ class DiscreteMaskBandit:
         prior_mean: float | Sequence[float] = 0.0,
         prior_strength: float | Sequence[float] = 1.0,
         prefer_uniform: bool = True,
+        preferred_family: str = "uniform",
         uniform_prior_strength: float = 5.0,
         uniform_prior_advantage: float = 0.1,
     ) -> None:
@@ -429,11 +526,13 @@ class DiscreteMaskBandit:
         mean_arr = np.asarray(prior_mean, dtype=np.float64)
         strength_arr = np.asarray(prior_strength, dtype=np.float64)
         explicit = mean_arr.ndim > 0 or strength_arr.ndim > 0
-        if prefer_uniform and uniform_arm_index(arms) is not None and not explicit:
+        prefer = prefer_uniform and family_arm_index(arms, preferred_family) is not None
+        if prefer and not explicit:
             mean, strength = informed_uniform_priors(
                 arms,
                 strength=uniform_prior_strength,
                 advantage=uniform_prior_advantage,
+                preferred_family=preferred_family,
             )
         else:
             mean = (
@@ -446,6 +545,7 @@ class DiscreteMaskBandit:
                 if strength_arr.ndim == 0
                 else strength_arr
             )
+        self.preferred_family = preferred_family
         if mean.shape != (n,) or strength.shape != (n,):
             raise ValueError(
                 "prior_mean/prior_strength must be scalar or length=n_arms"
@@ -728,7 +828,10 @@ class BanditMaskController:
         if self.replay_schedule is not None:
             self._set_theta(self.replay_schedule[0], explored=False)
             return
-        start = uniform_arm_index(self.policy.arms)
+        preferred = getattr(self.policy, "preferred_family", "uniform")
+        start = family_arm_index(self.policy.arms, preferred)
+        if start is None:
+            start = uniform_arm_index(self.policy.arms)
         if start is None:
             start = int(self._rng.integers(0, len(self.policy)))
         self._set(start, explored=True)
@@ -737,6 +840,16 @@ class BanditMaskController:
         family = str(self.theta["family"])
         if family == "uniform" or self.theta["uniform"]:
             return self.masks.uniform(indices, rng)
+        if family == "point":
+            return self.masks.point(indices, rng)
+        if family == "block":
+            return self.masks.block(indices, rng)
+        if family == "pristi_hybrid":
+            return self.masks.pristi_hybrid(
+                indices,
+                rng,
+                historical_prob=float(self.theta["historical_prob"]),
+            )
         rate = float(self.theta["rate"])
         if family == "bernoulli":
             return self.masks.bernoulli(indices, rng, rate=rate)
@@ -774,7 +887,11 @@ class BanditMaskController:
         rate = self.theta["rate"]
         family = str(self.theta["family"])
         hist = float(self.theta["historical_prob"])
-        easiness = 0.0 if self.theta["uniform"] else 1.0 - float(rate)
+        easiness = (
+            0.0
+            if self.theta["uniform"] or rate is None
+            else 1.0 - float(rate)
+        )
         forecast_loss = None
         if self.reward_mode == "grad_alignment":
             if alignment is None or not np.isfinite(alignment):
@@ -863,9 +980,10 @@ class BanditMaskController:
             raise ValueError(f"{label} unknown family {family!r}")
         uniform = bool(theta.get("uniform", family == "uniform")) or family == "uniform"
         rate = theta.get("rate")
-        if uniform:
+        if family in _RATELESS_FAMILIES or uniform:
             rate = None
-            family = "uniform"
+            if uniform:
+                family = "uniform"
         elif rate is None or not 0.0 < float(rate) < 1.0:
             raise ValueError(f"{label} needs rate in (0, 1)")
         else:

@@ -7,6 +7,7 @@ torch = pytest.importorskip("torch")
 
 from densiffusion.bandit_masking import (  # noqa: E402
     DEFAULT_FAMILY_ARMS,
+    DEFAULT_PRISTI_ARMS,
     BanditMaskController,
     DiscountedGPThompson,
     DiscreteMaskBandit,
@@ -54,6 +55,50 @@ def test_bernoulli_rate_matches_requested():
     masks = MaskSampler(np.ones((500, 64, 1), dtype=bool))
     targets = masks.bernoulli(np.arange(500), np.random.default_rng(0), rate=0.3)
     assert targets.mean() == pytest.approx(0.3, abs=0.03)
+
+
+@pytest.mark.parametrize("method", ["point", "block", "pristi_hybrid"])
+def test_pristi_paper_masks_stay_available(method):
+    available = _availability(windows=30, length=64, channels=4, seed=2)
+    masks = MaskSampler(available)
+    rng = np.random.default_rng(4)
+    indices = np.arange(16)
+    if method == "point":
+        targets = masks.point(indices, rng)
+    elif method == "block":
+        targets = masks.block(indices, rng)
+    else:
+        targets = masks.pristi_hybrid(indices, rng, historical_prob=0.5)
+    assert targets.shape == available[indices].shape
+    assert not (targets & ~available[indices]).any()
+    assert targets.any(axis=(1, 2)).all()
+    assert (available[indices] & ~targets).any(axis=(1, 2)).all()
+
+
+def test_pristi_bandit_controller_samples_paper_arms():
+    available = _availability()
+    masks = MaskSampler(available)
+    targets = (np.arange(8 * 48 * 3) % 3 == 0).reshape(8, 48, 3)
+    avail = np.ones((8, 48, 3), dtype=bool)
+    probe = Probe(np.zeros((8, 48, 3)), targets & avail, avail)
+    policy = DiscreteMaskBandit(
+        DEFAULT_PRISTI_ARMS,
+        prefer_uniform=True,
+        preferred_family="pristi_hybrid",
+        floor=0.0,
+    )
+    controller = BanditMaskController(
+        masks,
+        probe,
+        burst_batches=2,
+        arms=DEFAULT_PRISTI_ARMS,
+        policy=policy,
+        seed=0,
+    )
+    assert controller.theta["family"] == "pristi_hybrid"
+    sampled = controller.sampler(np.arange(4), np.random.default_rng(0))
+    assert sampled.shape == (4, 48, 3)
+    assert sampled.any()
 
 
 def test_gap_rate_and_run_lengths():
