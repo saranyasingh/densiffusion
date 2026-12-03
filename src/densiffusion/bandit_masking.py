@@ -8,9 +8,10 @@ timesteps and noise), then picks the next mask setting ``theta``:
 - ``gap_multiplier``: scale on the dataset's natural gap lengths,
 - ``historical_prob``: chance a window borrows another window's missingness.
 
-Rewards feed a Gaussian process over the unit cube whose observations lose
-weight by ``discount`` per burst, so the policy can follow a moving optimum.
-With probability ``floor`` the next setting is drawn uniformly instead.
+The reward is ``progress - easiness_penalty * (1 - rate)``, so short-horizon
+gains from easy masks are penalized. Rewards feed a Gaussian process over the
+unit cube whose observations lose weight by ``discount`` per burst. With
+probability ``floor`` the next setting is drawn uniformly instead.
 """
 
 from __future__ import annotations
@@ -276,10 +277,12 @@ type ProbeEvaluator = Callable[[Probe], float]
 
 @dataclass
 class BanditMaskController:
-    """Pick mask settings per burst; reward = relative probe-loss drop.
+    """Pick mask settings per burst; reward = probe progress minus easiness.
 
-    Bursts starting before ``warmup_steps`` use uniform settings and record no
-    reward. ``sampler`` is the per-batch ``train_mask_sampler``.
+    ``progress`` is the relative probe-loss drop over the burst. ``easiness`` is
+    ``1 - rate``, so low-rate masks need a larger probe gain to win. Bursts
+    starting before ``warmup_steps`` use uniform settings and record no reward.
+    ``sampler`` is the per-batch ``train_mask_sampler``.
     """
 
     masks: MaskSampler
@@ -288,6 +291,7 @@ class BanditMaskController:
     max_gap: int
     burst_batches: int = 50
     warmup_steps: int = 0
+    easiness_penalty: float = 0.1
     space: MaskPolicySpace = field(default_factory=MaskPolicySpace)
     policy: DiscountedGPThompson = field(default_factory=DiscountedGPThompson)
     seed: int = 0
@@ -296,6 +300,8 @@ class BanditMaskController:
     def __post_init__(self) -> None:
         if self.burst_batches < 1:
             raise ValueError("burst_batches must be positive")
+        if not np.isfinite(self.easiness_penalty) or self.easiness_penalty < 0:
+            raise ValueError("easiness_penalty must be finite and nonnegative")
         self.base_lengths = np.asarray(
             [1] if len(self.base_lengths) == 0 else self.base_lengths, dtype=np.int64
         )
@@ -322,7 +328,9 @@ class BanditMaskController:
         if self._last_loss is None:
             raise RuntimeError("call begin() before training")
         loss = evaluate(self.probe)
-        reward = (self._last_loss - loss) / max(self._last_loss, 1e-12)
+        progress = (self._last_loss - loss) / max(self._last_loss, 1e-12)
+        easiness = 1.0 - float(self.theta["rate"])
+        reward = progress - self.easiness_penalty * easiness
         learned = self._burst_start >= self.warmup_steps
         if learned:
             self.policy.update(self.u, reward)
@@ -331,17 +339,22 @@ class BanditMaskController:
                 "step": int(step),
                 **self.theta,
                 "probe_loss": float(loss),
+                "progress": float(progress),
+                "easiness": float(easiness),
                 "reward": float(reward) if learned else None,
                 "explored": bool(self.explored),
             }
         )
         logger.info(
-            "bandit step=%d rate=%.3f gap_x=%.2f hist=%.2f probe=%.6g reward=%s%s",
+            "bandit step=%d rate=%.3f gap_x=%.2f hist=%.2f probe=%.6g "
+            "progress=%+.4f easiness=%.3f reward=%s%s",
             step,
             self.theta["rate"],
             self.theta["gap_multiplier"],
             self.theta["historical_prob"],
             loss,
+            progress,
+            easiness,
             f"{reward:+.4f}" if learned else "warmup",
             " (floor)" if self.explored and learned else "",
         )

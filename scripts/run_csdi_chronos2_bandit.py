@@ -4,9 +4,10 @@ Same data, model and evaluation as ``run_csdi_chronos2_selfsup.py``, but the
 SSL target masks come from ``densiffusion.bandit_masking``:
 
 - ``--mask-strategy bandit``: a discounted GP Thompson bandit picks the mask
-  rate, gap-length multiplier and historical probability every burst, scored
-  by the relative probe-loss drop. The probe is validation windows with
-  hide patterns borrowed from the whole series' missingness.
+  rate, gap-length multiplier and historical probability every burst. Reward
+  is relative probe-loss drop minus an easiness penalty on low mask rates.
+  The probe matches the imputation task: dense GT on base-missing cells when
+  available, otherwise gap-shaped SSL targets on observed cells.
 - ``--mask-strategy uniform``: CSDI's random masks (per-window rate ~ U(0, 1)).
 
 All flags of the self-sup runner are accepted too.
@@ -62,6 +63,7 @@ from run_csdi_chronos2 import (  # noqa: E402
     SPLITS,
     imputation_skip_summary,
     impute_series,
+    windowed_masks,
     write_json,
 )
 
@@ -145,7 +147,6 @@ def run(args) -> dict:
     val_windows, val_available = selfsup.keep_conditionable_windows(
         windows(val_n), available(n_train, n_train + n_val)
     )
-    donors = available(0, n_train + n_val)
     shared_channels = not natural_missing
     train_hidden = (
         hidden_time[:, :n_train] if natural_missing else hidden_time[:n_train]
@@ -168,27 +169,19 @@ def run(args) -> dict:
         np.array([0]), np.random.default_rng(args.seed + 99)
     )
 
-    probe_rng = np.random.default_rng([args.seed, 3])
-    probe_idx = np.sort(
-        probe_rng.choice(
-            len(val_windows),
-            size=min(args.probe_windows, len(val_windows)),
-            replace=False,
-        )
-    )
-    probe_masks = MaskSampler(
-        val_available[probe_idx], donors=donors, shared_channels=shared_channels
-    )
-    probe = Probe(
-        val_windows[probe_idx],
-        probe_masks.sample(
-            np.arange(len(probe_idx)),
-            probe_rng,
-            rate=args.ssl_mask_rate,
-            lengths=base_lengths if base_lengths.size else np.array([1]),
-            historical_prob=1.0,
-        ),
-        val_available[probe_idx],
+    probe, probe_kind = build_probe(
+        args,
+        val_windows=val_windows,
+        val_available=val_available,
+        val_v=val_v,
+        normalizer=normalizer,
+        hidden_time=hidden_time,
+        n_train=n_train,
+        n_val=n_val,
+        n_channels=n_channels,
+        base_lengths=base_lengths,
+        natural_missing=natural_missing,
+        shared_channels=shared_channels,
     )
 
     masks = MaskSampler(train_available, shared_channels=shared_channels)
@@ -204,6 +197,7 @@ def run(args) -> dict:
             max_gap=args.ssl_max_gap,
             burst_batches=args.burst_batches,
             warmup_steps=warmup_steps,
+            easiness_penalty=args.easiness_penalty,
             space=MaskPolicySpace(rate_min=args.rate_min, rate_max=args.rate_max),
             policy=DiscountedGPThompson(
                 lengthscale=args.lengthscale,
@@ -215,20 +209,23 @@ def run(args) -> dict:
         train_mask_sampler = controller.sampler
 
     LOGGER.info(
-        "%s bandit-runner strategy=%s natural=%s: T=%d C=%d; windows train/val/probe="
-        "%d/%d/%d; probe target fraction=%.3f; steps=%d (warmup %d, burst %d)",
+        "%s bandit-runner strategy=%s natural=%s probe=%s: T=%d C=%d; "
+        "windows train/val/probe=%d/%d/%d; probe target fraction=%.3f; "
+        "steps=%d (warmup %d, burst %d); easiness_penalty=%.3f",
         meta.get("dataset", "series"),
         args.mask_strategy,
         natural_missing,
+        probe_kind,
         usable,
         n_channels,
         len(train_windows),
         len(val_windows),
-        len(probe_idx),
-        float(probe.targets.sum() / probe.availability.sum()),
+        len(probe.values),
+        float(probe.targets.sum() / max(probe.availability.sum(), 1)),
         args.epochs * steps_per_epoch,
         warmup_steps,
         args.burst_batches,
+        args.easiness_penalty,
     )
 
     config = TrainingConfig(
@@ -312,7 +309,9 @@ def run(args) -> dict:
         "mean_base_gap_length": float(base_lengths.mean())
         if base_lengths.size
         else 1.0,
-        "probe_windows": int(len(probe_idx)),
+        "probe_kind": probe_kind,
+        "probe_windows": int(len(probe.values)),
+        "easiness_penalty": float(args.easiness_penalty),
         "warmup_steps": warmup_steps,
         "burst_batches": args.burst_batches,
     }
@@ -335,6 +334,66 @@ def run(args) -> dict:
     except Exception as exc:  # plotting is best-effort
         LOGGER.warning("Skipping result plots (%s)", exc)
     return results
+
+
+def build_probe(
+    args,
+    *,
+    val_windows,
+    val_available,
+    val_v,
+    normalizer,
+    hidden_time,
+    n_train,
+    n_val,
+    n_channels,
+    base_lengths,
+    natural_missing,
+    shared_channels,
+) -> tuple[Probe, str]:
+    """Build a fixed probe that matches the imputation task.
+
+    Synthetic missingness: dense ground truth with the base observation mask as
+    targets (exactly the densify-at-test objective). Natural missingness: gap
+    runs shaped like the dataset's gaps on observed cells (no historical
+    overlays).
+    """
+    probe_rng = np.random.default_rng([args.seed, 3])
+    lengths = base_lengths if base_lengths.size else np.array([1], dtype=np.int64)
+    if natural_missing:
+        n = min(args.probe_windows, len(val_windows))
+        idx = np.sort(probe_rng.choice(len(val_windows), size=n, replace=False))
+        masks = MaskSampler(val_available[idx], shared_channels=shared_channels)
+        targets = masks.sample(
+            np.arange(n),
+            probe_rng,
+            rate=args.ssl_mask_rate,
+            lengths=lengths,
+            historical_prob=0.0,
+        )
+        return Probe(val_windows[idx], targets, val_available[idx]), "gap_ssl"
+
+    dense = make_windows(
+        normalizer.transform(val_v),
+        window_length=args.window_length,
+        stride=args.stride,
+    )
+    targets = windowed_masks(
+        hidden_time[n_train : n_train + n_val],
+        window=args.window_length,
+        stride=args.stride,
+        channels=n_channels,
+    )
+    ok = targets.any(axis=(1, 2)) & (~targets).any(axis=(1, 2))
+    if not ok.any():
+        raise ValueError(
+            "No validation windows with both base-missing and observed cells"
+        )
+    dense, targets = dense[ok], targets[ok]
+    n = min(args.probe_windows, len(dense))
+    idx = np.sort(probe_rng.choice(len(dense), size=n, replace=False))
+    availability = np.ones_like(targets[idx], dtype=bool)
+    return Probe(dense[idx], targets[idx], availability), "base_missing_dense"
 
 
 def score_imputation(
@@ -465,9 +524,10 @@ def plot_history(history: list[dict], path: Path) -> None:
         ("gap_multiplier", "gap-length multiplier"),
         ("historical_prob", "historical probability"),
         ("probe_loss", "probe loss"),
-        ("reward", "reward (relative probe drop)"),
+        ("progress", "probe progress"),
+        ("reward", "reward (progress − λ·easiness)"),
     ]
-    fig, axes = plt.subplots(len(panels), 1, figsize=(8, 11), sharex=True)
+    fig, axes = plt.subplots(len(panels), 1, figsize=(8, 13), sharex=True)
     explored = np.array([row["explored"] for row in history])
     for ax, (key, label) in zip(axes, panels, strict=True):
         ys = np.array([np.nan if row[key] is None else row[key] for row in history])
@@ -503,6 +563,12 @@ def parse_args(argv=None):
     parser.add_argument("--rate-min", type=float, default=0.05)
     parser.add_argument("--rate-max", type=float, default=0.95)
     parser.add_argument(
+        "--easiness-penalty",
+        type=float,
+        default=0.1,
+        help="Subtract λ·(1−rate) from probe progress when scoring bandit arms",
+    )
+    parser.add_argument(
         "--impute-only",
         action="store_true",
         help="Skip Chronos-2; only score imputation CRPS",
@@ -520,6 +586,8 @@ def parse_args(argv=None):
         parser.error("--floor must be in [0, 1] and --warmup-fraction in [0, 1)")
     if not 0.0 < ours.rate_min < ours.rate_max < 1.0:
         parser.error("require 0 < --rate-min < --rate-max < 1")
+    if not np.isfinite(ours.easiness_penalty) or ours.easiness_penalty < 0:
+        parser.error("--easiness-penalty must be finite and nonnegative")
     for key, value in vars(ours).items():
         setattr(args, key, value)
     return args

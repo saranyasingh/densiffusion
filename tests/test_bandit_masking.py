@@ -215,6 +215,32 @@ def test_end_to_end_records_bursts_and_learns(tmp_path):
     assert controller.history[-1]["probe_loss"] < controller.history[0]["probe_loss"]
     assert model.scale.item() > 0.3
     assert set(controller.best_theta()) == {"rate", "gap_multiplier", "historical_prob"}
+    for row in controller.history:
+        assert row["easiness"] == pytest.approx(1.0 - row["rate"])
+        assert row["reward"] == pytest.approx(
+            row["progress"] - controller.easiness_penalty * row["easiness"]
+        )
+
+
+def test_easiness_penalty_penalizes_low_rates():
+    values, available, validation_mask, soft = _setup(burst=2)
+    _, _, _, hard = _setup(burst=2)
+    soft.easiness_penalty = 0.0
+    hard.easiness_penalty = 1.0
+    soft._set(np.array([0.0, 0.5, 0.5]), explored=False)
+    hard._set(np.array([0.0, 0.5, 0.5]), explored=False)
+    soft._last_loss = hard._last_loss = 1.0
+
+    def evaluate(_probe):
+        return 0.9
+
+    soft.on_step(2, evaluate)
+    hard.on_step(2, evaluate)
+    assert soft.history[0]["progress"] == pytest.approx(hard.history[0]["progress"])
+    assert soft.history[0]["reward"] > hard.history[0]["reward"]
+    assert hard.history[0]["reward"] == pytest.approx(
+        hard.history[0]["progress"] - (1.0 - hard.history[0]["rate"])
+    )
 
 
 def test_warmup_records_no_rewards():
