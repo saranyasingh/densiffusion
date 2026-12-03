@@ -1,17 +1,14 @@
-"""Self-supervised CSDI masks chosen online by a discounted GP Thompson bandit.
+"""Self-supervised CSDI masks chosen online by a discounted discrete bandit.
 
-Every ``burst_batches`` optimizer steps the bandit scores the current Bernoulli
-mask rate, then picks the next ``rate`` in ``[rate_min, rate_max]``. Training
-targets are CSDI-style: each window hides available cells independently with
-probability ``rate`` (same family as the uniform baseline, which draws a fresh
-rate ~ U(0, 1) per window).
+Every ``burst_batches`` optimizer steps the bandit scores the current arm and
+picks the next discrete Bernoulli rate (optional CSDI-uniform arm included).
+Training targets hide available cells independently with probability ``rate``.
 
-Default reward is relative probe-loss drop over the burst
-(``(L_before - L_after) / L_before``). ``reward_mode="grad_alignment"`` instead
-uses cosine similarity between the train-mask and probe gradients.
-An optional ``easiness_penalty * (1 - rate)`` term can be subtracted. Rewards
-feed a 1D GP with age ``discount``; with probability ``floor`` the next rate
-is drawn uniformly in the policy range.
+Default reward is absolute probe quality ``-probe_loss``.
+``reward_mode="probe_progress"`` uses relative drop; ``grad_alignment`` uses
+train–probe gradient cosine. An optional ``easiness_penalty * (1 - rate)`` can
+be subtracted. Arm values are tracked with discounted means; Thompson sampling
+picks the next arm, with probability ``floor`` of uniform exploration.
 """
 
 from __future__ import annotations
@@ -35,6 +32,7 @@ from densiffusion.training import TrainingConfig
 logger = logging.getLogger(__name__)
 
 POLICY_DIMS = 1
+DEFAULT_DISCRETE_RATES = (0.1, 0.25, 0.5, 0.75, 0.9)
 
 
 class MaskSampler:
@@ -172,8 +170,7 @@ def scale_lengths(lengths: np.ndarray, multiplier: float, max_gap: int) -> np.nd
 class DiscountedGPThompson:
     """Thompson sampling with a GP whose old observations fade by ``discount``.
 
-    Observation ``i`` of age ``a`` has noise variance ``noise / discount**a``.
-    Rewards are standardized with the same age weights before fitting.
+    Kept for experiments / tests; the default bandit uses ``DiscreteRateBandit``.
     """
 
     def __init__(
@@ -262,6 +259,89 @@ class DiscountedGPThompson:
         return np.exp(-0.5 * sq / self.lengthscale**2)
 
 
+class DiscreteRateBandit:
+    """Discounted Thompson sampling over a finite set of Bernoulli rates.
+
+    Each arm is a fixed hide rate, optionally plus a CSDI-uniform arm
+    (``rate is None``) that draws per-window rate ~ U(0, 1). Rewards are
+    tracked with exponentially discounted sums; proposals sample
+    ``N(mean, noise / weight)`` per arm and pick the max (with an exploration
+    ``floor``).
+    """
+
+    def __init__(
+        self,
+        rates: tuple[float, ...] = DEFAULT_DISCRETE_RATES,
+        *,
+        include_uniform: bool = True,
+        discount: float = 0.95,
+        floor: float = 0.1,
+        noise: float = 0.05,
+        prior_strength: float = 1.0,
+    ) -> None:
+        rates = tuple(float(r) for r in rates)
+        if not rates or any(not 0.0 < r < 1.0 for r in rates):
+            raise ValueError("rates must be nonempty values in (0, 1)")
+        if not 0.0 < discount <= 1.0:
+            raise ValueError("discount must be in (0, 1]")
+        if not 0.0 <= floor <= 1.0:
+            raise ValueError("floor must be in [0, 1]")
+        if noise <= 0 or prior_strength <= 0:
+            raise ValueError("noise and prior_strength must be positive")
+        self.rates: tuple[float | None, ...] = (
+            (*rates, None) if include_uniform else rates
+        )
+        self.include_uniform = bool(include_uniform)
+        self.discount = float(discount)
+        self.floor = float(floor)
+        self.noise = float(noise)
+        self.prior_strength = float(prior_strength)
+        n = len(self.rates)
+        self.sum_reward = np.zeros(n, dtype=np.float64)
+        self.weight = np.zeros(n, dtype=np.float64)
+        self.rewards = np.empty(0)  # compatibility with logging/tests
+
+    def __len__(self) -> int:
+        return len(self.rates)
+
+    def update(self, arm: int, reward: float) -> None:
+        if not np.isfinite(reward):
+            raise ValueError("reward must be finite")
+        arm = int(arm)
+        if not 0 <= arm < len(self.rates):
+            raise IndexError("arm out of range")
+        self.sum_reward *= self.discount
+        self.weight *= self.discount
+        self.sum_reward[arm] += float(reward)
+        self.weight[arm] += 1.0
+        self.rewards = np.append(self.rewards, float(reward))
+
+    def propose(self, rng: np.random.Generator) -> tuple[int, bool]:
+        """Return arm index and whether it came from the exploration floor."""
+        if self.weight.sum() <= 0 or rng.random() < self.floor:
+            return int(rng.integers(0, len(self.rates))), True
+        means = self.means()
+        std = np.sqrt(self.noise / (self.weight + self.prior_strength))
+        draw = means + std * rng.standard_normal(len(self.rates))
+        return int(np.argmax(draw)), False
+
+    def best(self) -> int:
+        if self.weight.sum() <= 0:
+            return 0
+        return int(np.argmax(self.means()))
+
+    def means(self) -> np.ndarray:
+        return self.sum_reward / np.maximum(self.weight, self.prior_strength)
+
+    def theta(self, arm: int) -> dict[str, float | bool | None]:
+        rate = self.rates[int(arm)]
+        return {
+            "rate": None if rate is None else float(rate),
+            "uniform": rate is None,
+            "arm": int(arm),
+        }
+
+
 @dataclass(frozen=True)
 class Probe:
     """Fixed held-out windows and SSL targets used to score each burst."""
@@ -277,30 +357,28 @@ class Probe:
 type ProbeEvaluator = Callable[[Probe], float]
 
 
-REWARD_MODES = ("grad_alignment", "probe_loss")
+REWARD_MODES = ("probe_loss", "probe_progress", "grad_alignment")
 
 
 @dataclass
 class BanditMaskController:
-    """Pick a Bernoulli mask rate per burst from a probe-based reward.
+    """Pick a discrete Bernoulli rate (or uniform) per burst from a probe reward.
 
-    ``reward_mode="probe_loss"`` (default): relative probe-loss drop over the
-    burst. ``reward_mode="grad_alignment"``: cosine between train-mask and
-    probe gradients. Optional ``easiness_penalty * (1 - rate)`` is subtracted
-    in both cases. Bursts that start before ``warmup_steps`` explore random
-    rates and record no reward. ``sampler`` is the per-batch
-    ``train_mask_sampler``.
+    ``reward_mode="probe_loss"`` (default): ``-probe_loss``.
+    ``probe_progress``: relative drop; ``grad_alignment``: train–probe cosine.
+    Optional ``easiness_penalty * (1 - rate)`` (skipped for the uniform arm).
     """
 
     masks: MaskSampler
     probe: Probe
-    burst_batches: int = 50
+    burst_batches: int = 200
     warmup_steps: int = 0
     easiness_penalty: float = 0.0
     reward_mode: str = "probe_loss"
     alignment_last_params: int = 0
-    space: MaskPolicySpace = field(default_factory=MaskPolicySpace)
-    policy: DiscountedGPThompson = field(default_factory=DiscountedGPThompson)
+    rates: tuple[float, ...] = DEFAULT_DISCRETE_RATES
+    include_uniform_arm: bool = True
+    policy: DiscreteRateBandit | None = None
     seed: int = 0
     history: list[dict] = field(default_factory=list)
 
@@ -313,15 +391,20 @@ class BanditMaskController:
             raise ValueError(f"reward_mode must be one of {REWARD_MODES}")
         if self.alignment_last_params < 0:
             raise ValueError("alignment_last_params must be nonnegative")
-        if self.policy.dims != POLICY_DIMS:
-            raise ValueError(f"policy.dims must be {POLICY_DIMS} for rate bandit")
+        if self.policy is None:
+            self.policy = DiscreteRateBandit(
+                self.rates, include_uniform=self.include_uniform_arm
+            )
         self._rng = np.random.default_rng([self.seed, 2])
         self._burst_start = 0
         self._last_loss: float | None = None
-        self._set(self._rng.random(POLICY_DIMS), explored=True)
+        self.arm = 0
+        self._set(int(self._rng.integers(0, len(self.policy))), explored=True)
 
     def sampler(self, indices: np.ndarray, rng: np.random.Generator) -> np.ndarray:
-        return self.masks.bernoulli(indices, rng, rate=self.theta["rate"])
+        if self.theta["uniform"]:
+            return self.masks.uniform(indices, rng)
+        return self.masks.bernoulli(indices, rng, rate=float(self.theta["rate"]))
 
     def begin(self, evaluate: ProbeEvaluator) -> None:
         self._last_loss = evaluate(self.probe)
@@ -339,21 +422,26 @@ class BanditMaskController:
             raise RuntimeError("call begin() before training")
         loss = evaluate(self.probe)
         progress = (self._last_loss - loss) / max(self._last_loss, 1e-12)
-        easiness = 1.0 - float(self.theta["rate"])
+        rate = self.theta["rate"]
+        easiness = 0.0 if self.theta["uniform"] else 1.0 - float(rate)
         if self.reward_mode == "grad_alignment":
             if alignment is None or not np.isfinite(alignment):
                 raise RuntimeError("grad_alignment reward requires a finite alignment")
             score = float(alignment)
-        else:
+        elif self.reward_mode == "probe_progress":
             score = float(progress)
+        else:
+            score = -float(loss)
         reward = score - self.easiness_penalty * easiness
         learned = self._burst_start >= self.warmup_steps
         if learned:
-            self.policy.update(self.u, reward)
+            self.policy.update(self.arm, reward)
         self.history.append(
             {
                 "step": int(step),
-                **self.theta,
+                "arm": int(self.arm),
+                "rate": None if rate is None else float(rate),
+                "uniform": bool(self.theta["uniform"]),
                 "probe_loss": float(loss),
                 "progress": float(progress),
                 "easiness": float(easiness),
@@ -362,10 +450,13 @@ class BanditMaskController:
                 "explored": bool(self.explored),
             }
         )
+        rate_s = "uniform" if self.theta["uniform"] else f"{float(rate):.3f}"
         logger.info(
-            "bandit step=%d rate=%.3f probe=%.6g align=%s progress=%+.4f reward=%s%s",
+            "bandit step=%d arm=%d rate=%s probe=%.6g align=%s "
+            "progress=%+.4f reward=%s%s",
             step,
-            self.theta["rate"],
+            self.arm,
+            rate_s,
             loss,
             f"{alignment:+.4f}" if alignment is not None else "n/a",
             progress,
@@ -375,17 +466,17 @@ class BanditMaskController:
         self._last_loss = loss
         self._burst_start = step
         if step < self.warmup_steps:
-            self._set(self._rng.random(POLICY_DIMS), explored=True)
+            self._set(int(self._rng.integers(0, len(self.policy))), explored=True)
         else:
             self._set(*self.policy.propose(self._rng))
 
-    def best_theta(self) -> dict[str, float]:
-        return self.space.theta(self.policy.best())
+    def best_theta(self) -> dict[str, float | bool | None]:
+        return self.policy.theta(self.policy.best())
 
-    def _set(self, u: np.ndarray, explored: bool) -> None:
-        self.u = np.asarray(u, dtype=np.float64)
+    def _set(self, arm: int, explored: bool) -> None:
+        self.arm = int(arm)
         self.explored = explored
-        self.theta = self.space.theta(self.u)
+        self.theta = self.policy.theta(self.arm)
 
 
 def train_with_bandit[T: nn.Module](

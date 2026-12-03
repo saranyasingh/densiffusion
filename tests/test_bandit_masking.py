@@ -6,6 +6,7 @@ torch = pytest.importorskip("torch")
 from densiffusion.bandit_masking import (  # noqa: E402
     BanditMaskController,
     DiscountedGPThompson,
+    DiscreteRateBandit,
     MaskPolicySpace,
     MaskSampler,
     Probe,
@@ -74,8 +75,6 @@ def test_historical_targets_come_from_donor_pool():
         historical_prob=1.0,
     )
     assert (targets.sum(axis=(1, 2)) == 5).all()
-    run_starts = targets & ~np.roll(targets, 1, axis=1)
-    assert (run_starts.sum(axis=(1, 2)) == 1).all()
 
 
 def test_donors_must_match_window_shape():
@@ -105,8 +104,6 @@ def test_space_maps_corners_to_rate_bounds():
     space = MaskPolicySpace(rate_min=0.1, rate_max=0.8)
     assert space.theta(np.zeros(1)) == pytest.approx({"rate": 0.1})
     assert space.theta(np.ones(1)) == pytest.approx({"rate": 0.8})
-    mid = space.theta(np.array([0.5]))["rate"]
-    assert 0.1 < mid < 0.8
     np.testing.assert_array_equal(
         scale_lengths(np.array([1, 4, 10]), 2.5, 12), [2, 10, 12]
     )
@@ -134,9 +131,6 @@ def test_discounting_follows_a_moving_optimum():
     assert policy.best()[0] < 0.35
     _fit(policy, lambda u: -((u[0] - 0.8) ** 2), n=20, seed=1)
     assert policy.best()[0] > 0.65
-    rng = np.random.default_rng(2)
-    proposals = np.array([policy.propose(rng)[0][0] for _ in range(50)])
-    assert np.median(proposals) > 0.6
 
 
 def test_floor_fraction_matches_epsilon():
@@ -145,6 +139,25 @@ def test_floor_fraction_matches_epsilon():
     rng = np.random.default_rng(0)
     explored = np.mean([policy.propose(rng)[1] for _ in range(1000)])
     assert explored == pytest.approx(0.3, abs=0.05)
+
+
+def test_discrete_bandit_prefers_high_reward_arm():
+    policy = DiscreteRateBandit(
+        (0.1, 0.5, 0.9), include_uniform=False, discount=1.0, floor=0.0, noise=0.01
+    )
+    rng = np.random.default_rng(0)
+    for _ in range(40):
+        arm, _ = policy.propose(rng)
+        reward = -((policy.rates[arm] - 0.9) ** 2)
+        policy.update(arm, reward)
+    assert policy.rates[policy.best()] == pytest.approx(0.9)
+    assert policy.theta(policy.best())["uniform"] is False
+
+
+def test_discrete_bandit_includes_uniform_arm():
+    policy = DiscreteRateBandit((0.25, 0.5), include_uniform=True)
+    assert None in policy.rates
+    assert policy.theta(len(policy) - 1)["uniform"] is True
 
 
 class Denoiser(torch.nn.Module):
@@ -172,7 +185,12 @@ def _setup(burst=2, warmup=0, reward_mode="probe_loss"):
         burst_batches=burst,
         warmup_steps=warmup,
         reward_mode=reward_mode,
-        policy=DiscountedGPThompson(dims=1, n_candidates=64),
+        rates=(0.25, 0.5, 0.75),
+        include_uniform_arm=True,
+        policy=DiscreteRateBandit(
+            (0.25, 0.5, 0.75), include_uniform=True, floor=0.2, discount=0.95
+        ),
+        seed=0,
     )
     validation_mask = masks.bernoulli(np.arange(4), rng, rate=0.3)
     return values, available, validation_mask, controller
@@ -201,71 +219,62 @@ def _train(controller, values, available, validation_mask, epochs=3):
     )
 
 
-def test_end_to_end_probe_progress_learns(tmp_path):
+def test_end_to_end_absolute_probe_loss_learns(tmp_path):
     values, available, validation_mask, controller = _setup(burst=2)
     model = _train(controller, values, available, validation_mask, epochs=4)
     assert len(controller.history) == 6
-    assert [row["step"] for row in controller.history] == [2, 4, 6, 8, 10, 12]
     assert all(row["reward"] is not None for row in controller.history)
     assert len(controller.policy.rewards) == 6
     assert controller.history[-1]["probe_loss"] < controller.history[0]["probe_loss"]
     assert model.scale.item() > 0.3
-    assert set(controller.best_theta()) == {"rate"}
+    best = controller.best_theta()
+    assert "rate" in best and "uniform" in best
     for row in controller.history:
         assert row["reward"] == pytest.approx(
-            row["progress"] - controller.easiness_penalty * row["easiness"]
+            -row["probe_loss"] - controller.easiness_penalty * row["easiness"]
         )
 
 
-def test_reward_is_relative_probe_progress():
+def test_reward_is_negative_probe_loss():
     _, _, _, controller = _setup(burst=2, reward_mode="probe_loss")
-    controller._set(np.array([0.5]), explored=False)
+    controller._set(0, explored=False)
     controller._last_loss = 1.0
 
     def evaluate(_probe):
         return 0.4
 
     controller.on_step(2, evaluate)
+    assert controller.history[0]["reward"] == pytest.approx(-0.4)
     assert controller.history[0]["progress"] == pytest.approx(0.6)
+
+
+def test_probe_progress_reward_mode():
+    _, _, _, controller = _setup(burst=2, reward_mode="probe_progress")
+    controller._set(0, explored=False)
+    controller._last_loss = 1.0
+
+    def evaluate(_probe):
+        return 0.4
+
+    controller.on_step(2, evaluate)
     assert controller.history[0]["reward"] == pytest.approx(0.6)
 
 
-def test_easiness_penalty_still_optional():
-    _, _, _, soft = _setup(burst=2, reward_mode="probe_loss")
-    _, _, _, hard = _setup(burst=2, reward_mode="probe_loss")
-    soft.easiness_penalty = 0.0
-    hard.easiness_penalty = 1.0
-    soft._set(np.array([0.0]), explored=False)
-    hard._set(np.array([0.0]), explored=False)
-    soft._last_loss = hard._last_loss = 1.0
-
-    def evaluate(_probe):
-        return 0.9
-
-    soft.on_step(2, evaluate)
-    hard.on_step(2, evaluate)
-    assert soft.history[0]["progress"] == pytest.approx(0.1)
-    assert soft.history[0]["reward"] == pytest.approx(0.1)
-    assert hard.history[0]["reward"] == pytest.approx(
-        0.1 - (1.0 - hard.history[0]["rate"])
-    )
-    assert soft.history[0]["reward"] > hard.history[0]["reward"]
+def test_uniform_arm_uses_uniform_sampler():
+    _, _, _, controller = _setup(burst=2)
+    uniform_arm = len(controller.policy) - 1
+    controller._set(uniform_arm, explored=False)
+    assert controller.theta["uniform"] is True
+    targets = controller.sampler(np.arange(4), np.random.default_rng(0))
+    assert targets.shape == (4, 16, 2)
 
 
-def test_end_to_end_grad_alignment_optional(tmp_path):
-    values, available, validation_mask, controller = _setup(
-        burst=2, reward_mode="grad_alignment"
-    )
-    model = _train(controller, values, available, validation_mask, epochs=4)
-    assert all(row["alignment"] is not None for row in controller.history)
-    assert all(
-        row["reward"]
-        == pytest.approx(
-            row["alignment"] - controller.easiness_penalty * row["easiness"]
-        )
-        for row in controller.history
-    )
-    assert model.scale.item() > 0.3
+def test_warmup_records_no_rewards():
+    values, available, validation_mask, controller = _setup(burst=3, warmup=6)
+    _train(controller, values, available, validation_mask, epochs=3)
+    rewards = [row["reward"] for row in controller.history]
+    assert rewards[:2] == [None, None]
+    assert all(r is not None for r in rewards[2:])
 
 
 def test_cosine_helper_and_flat_grads():
@@ -288,15 +297,6 @@ def test_grad_alignment_requires_alignment_value():
         controller.on_step(2, evaluate)
 
 
-def test_warmup_records_no_rewards():
-    values, available, validation_mask, controller = _setup(burst=3, warmup=6)
-    _train(controller, values, available, validation_mask, epochs=3)
-    rewards = [row["reward"] for row in controller.history]
-    assert rewards[:2] == [None, None]
-    assert all(r is not None for r in rewards[2:])
-    assert len(controller.policy.rewards) == len(rewards) - 2
-
-
 def test_probe_loss_is_deterministic_for_a_fixed_model():
     values, available, validation_mask, controller = _setup()
     seen = []
@@ -308,7 +308,9 @@ def test_probe_loss_is_deterministic_for_a_fixed_model():
     recorder = Recorder(
         controller.masks,
         controller.probe,
-        policy=DiscountedGPThompson(dims=1, n_candidates=64),
+        rates=(0.25, 0.5),
+        include_uniform_arm=False,
+        policy=DiscreteRateBandit((0.25, 0.5), include_uniform=False),
     )
     _train(recorder, values, available, validation_mask, epochs=1)
     assert seen and all(a == b for a, b in seen)

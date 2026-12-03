@@ -3,9 +3,8 @@
 Same data, model and evaluation as ``run_csdi_chronos2_selfsup.py``, but SSL
 targets are CSDI-style Bernoulli hides:
 
-- ``--mask-strategy bandit``: a 1D GP Thompson bandit picks the hide ``rate``
-  every burst (Bernoulli at that rate). Default reward is relative probe-loss
-  drop; ``--reward-mode grad_alignment`` uses train–probe gradient cosine.
+- ``--mask-strategy bandit``: discounted Thompson over discrete Bernoulli rates
+  (plus a CSDI-uniform arm). Default reward is absolute ``-probe_loss``.
 - ``--mask-strategy fixed``: one Bernoulli ``rate`` for the whole run.
 - ``--mask-strategy uniform``: CSDI baseline — per-window rate ~ U(0, 1).
 
@@ -32,9 +31,9 @@ import numpy as np
 import torch
 
 from densiffusion.bandit_masking import (
+    DEFAULT_DISCRETE_RATES,
     BanditMaskController,
-    DiscountedGPThompson,
-    MaskPolicySpace,
+    DiscreteRateBandit,
     MaskSampler,
     Probe,
     train_with_bandit,
@@ -182,6 +181,7 @@ def run(args) -> dict:
     fixed_theta = None
     train_mask_sampler = masks.uniform
     if args.mask_strategy == "bandit":
+        rates = tuple(args.discrete_rates)
         controller = BanditMaskController(
             masks,
             probe,
@@ -190,10 +190,11 @@ def run(args) -> dict:
             easiness_penalty=args.easiness_penalty,
             reward_mode=args.reward_mode,
             alignment_last_params=args.alignment_last_params,
-            space=MaskPolicySpace(rate_min=args.rate_min, rate_max=args.rate_max),
-            policy=DiscountedGPThompson(
-                dims=1,
-                lengthscale=args.lengthscale,
+            rates=rates,
+            include_uniform_arm=args.include_uniform_arm,
+            policy=DiscreteRateBandit(
+                rates,
+                include_uniform=args.include_uniform_arm,
                 discount=args.discount,
                 floor=args.floor,
             ),
@@ -315,6 +316,8 @@ def run(args) -> dict:
         "easiness_penalty": float(args.easiness_penalty),
         "reward_mode": args.reward_mode,
         "alignment_last_params": int(args.alignment_last_params),
+        "discrete_rates": list(args.discrete_rates),
+        "include_uniform_arm": bool(args.include_uniform_arm),
         "warmup_steps": warmup_steps,
         "burst_batches": args.burst_batches,
     }
@@ -516,10 +519,10 @@ def plot_history(history: list[dict], path: Path) -> None:
         return
     steps = [row["step"] for row in history]
     panels = [
+        ("arm", "discrete arm index"),
         ("rate", "Bernoulli mask rate"),
         ("probe_loss", "probe loss"),
         ("progress", "probe progress"),
-        ("alignment", "grad alignment"),
         ("reward", "bandit reward"),
     ]
     fig, axes = plt.subplots(len(panels), 1, figsize=(8, 11), sharex=True)
@@ -560,14 +563,14 @@ def parse_args(argv=None):
     parser.add_argument(
         "--burst-batches",
         type=int,
-        default=50,
-        help="Optimizer steps per arm before scoring the bandit reward",
+        default=200,
+        help="Optimizer steps per arm before scoring absolute probe loss",
     )
     parser.add_argument(
         "--reward-mode",
-        choices=("probe_loss", "grad_alignment"),
+        choices=("probe_loss", "probe_progress", "grad_alignment"),
         default="probe_loss",
-        help="Bandit reward: relative probe-loss drop, or train–probe grad cosine",
+        help="Bandit reward: -probe_loss (default), relative drop, or grad cosine",
     )
     parser.add_argument(
         "--alignment-last-params",
@@ -575,13 +578,23 @@ def parse_args(argv=None):
         default=0,
         help="If >0, cosine only over the last N parameter tensors (0=all)",
     )
+    parser.add_argument(
+        "--discrete-rates",
+        type=float,
+        nargs="+",
+        default=list(DEFAULT_DISCRETE_RATES),
+        help="Bernoulli rates for discrete bandit arms",
+    )
+    parser.add_argument(
+        "--include-uniform-arm",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Include CSDI uniform (per-window U(0,1) rates) as a bandit arm",
+    )
     parser.add_argument("--discount", type=float, default=0.95)
     parser.add_argument("--floor", type=float, default=0.1)
     parser.add_argument("--warmup-fraction", type=float, default=0.1)
     parser.add_argument("--probe-windows", type=int, default=256)
-    parser.add_argument("--lengthscale", type=float, default=0.25)
-    parser.add_argument("--rate-min", type=float, default=0.05)
-    parser.add_argument("--rate-max", type=float, default=0.95)
     parser.add_argument(
         "--easiness-penalty",
         type=float,
@@ -604,8 +617,10 @@ def parse_args(argv=None):
         parser.error("--discount must be in (0, 1]")
     if not 0.0 <= ours.floor <= 1.0 or not 0.0 <= ours.warmup_fraction < 1.0:
         parser.error("--floor must be in [0, 1] and --warmup-fraction in [0, 1)")
-    if not 0.0 < ours.rate_min < ours.rate_max < 1.0:
-        parser.error("require 0 < --rate-min < --rate-max < 1")
+    if not ours.discrete_rates or any(
+        not 0.0 < float(r) < 1.0 for r in ours.discrete_rates
+    ):
+        parser.error("--discrete-rates must be nonempty values in (0, 1)")
     if not np.isfinite(ours.easiness_penalty) or ours.easiness_penalty < 0:
         parser.error("--easiness-penalty must be finite and nonnegative")
     if ours.alignment_last_params < 0:
