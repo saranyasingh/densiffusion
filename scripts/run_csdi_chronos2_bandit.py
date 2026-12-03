@@ -8,8 +8,10 @@ targets are CSDI-style Bernoulli hides:
 - ``--mask-strategy fixed``: one Bernoulli ``rate`` for the whole run.
 - ``--mask-strategy uniform``: CSDI baseline — per-window rate ~ U(0, 1).
 
-The probe is dense GT on base-missing cells when available (synthetic), else
-Bernoulli SSL targets on observed cells (natural missingness, e.g. Beijing).
+The probe (bandit reward) is dense GT on base-missing cells when available
+(synthetic). On natural-missingness data (e.g. Beijing) it hides observed
+cells using historical copies of the dataset's own missingness patterns, so
+``-probe_loss`` scores gap-like imputation rather than Bernoulli speckles.
 
     PRESET=beijing_air sbatch scripts/cluster/csdi_impute_masking.sbatch \\
         --bandit-masking
@@ -149,27 +151,52 @@ def run(args) -> dict:
     )
     base_lengths = gap_lengths(train_hidden, max_length=args.ssl_max_gap)
 
-    val_masks = MaskSampler(val_available, shared_channels=shared_channels)
-    full_masks = MaskSampler(observed, shared_channels=shared_channels)
-    val_ssl = val_masks.bernoulli(
-        np.arange(len(val_available)),
-        np.random.default_rng(args.seed + 1),
-        rate=args.ssl_mask_rate,
-    )
-    ssl_eval = full_masks.bernoulli(
-        np.array([0]), np.random.default_rng(args.seed + 99), rate=args.ssl_mask_rate
-    )
+    lengths = base_lengths if base_lengths.size else np.array([1], dtype=np.int64)
+    if natural_missing:
+        donors = np.concatenate([train_available, val_available], axis=0)
+        val_masks = MaskSampler(
+            val_available, donors=donors, shared_channels=shared_channels
+        )
+        val_ssl = val_masks.sample(
+            np.arange(len(val_available)),
+            np.random.default_rng(args.seed + 1),
+            rate=args.ssl_mask_rate,
+            lengths=lengths,
+            historical_prob=1.0,
+        )
+        # Full-series eval: circular shifts of this series' natural holes.
+        ssl_eval = MaskSampler(observed, shared_channels=shared_channels).sample(
+            np.array([0]),
+            np.random.default_rng(args.seed + 99),
+            rate=args.ssl_mask_rate,
+            lengths=lengths,
+            historical_prob=1.0,
+        )
+    else:
+        val_masks = MaskSampler(val_available, shared_channels=shared_channels)
+        val_ssl = val_masks.bernoulli(
+            np.arange(len(val_available)),
+            np.random.default_rng(args.seed + 1),
+            rate=args.ssl_mask_rate,
+        )
+        ssl_eval = MaskSampler(observed, shared_channels=shared_channels).bernoulli(
+            np.array([0]),
+            np.random.default_rng(args.seed + 99),
+            rate=args.ssl_mask_rate,
+        )
 
     probe, probe_kind = build_probe(
         args,
         val_windows=val_windows,
         val_available=val_available,
+        train_available=train_available,
         val_v=val_v,
         normalizer=normalizer,
         hidden_time=hidden_time,
         n_train=n_train,
         n_val=n_val,
         n_channels=n_channels,
+        base_lengths=base_lengths,
         natural_missing=natural_missing,
         shared_channels=shared_channels,
     )
@@ -349,28 +376,54 @@ def build_probe(
     *,
     val_windows,
     val_available,
+    train_available,
     val_v,
     normalizer,
     hidden_time,
     n_train,
     n_val,
     n_channels,
+    base_lengths,
     natural_missing,
     shared_channels,
 ) -> tuple[Probe, str]:
     """Build a fixed probe that matches the imputation task.
 
     Synthetic missingness: dense ground truth with the base observation mask as
-    targets (exactly the densify-at-test objective). Natural missingness:
-    Bernoulli SSL targets on observed cells (same family as training).
+    targets. Natural missingness: historical copies of the dataset's own
+    missingness patterns on observed cells, so ``-probe_loss`` scores
+    gap-like imputation with ground truth.
     """
     probe_rng = np.random.default_rng([args.seed, 3])
     if natural_missing:
-        n = min(args.probe_windows, len(val_windows))
-        idx = np.sort(probe_rng.choice(len(val_windows), size=n, replace=False))
-        masks = MaskSampler(val_available[idx], shared_channels=shared_channels)
-        targets = masks.bernoulli(np.arange(n), probe_rng, rate=args.ssl_mask_rate)
-        return Probe(val_windows[idx], targets, val_available[idx]), "bernoulli_ssl"
+        donors = np.concatenate([train_available, val_available], axis=0)
+        masks = MaskSampler(
+            val_available, donors=donors, shared_channels=shared_channels
+        )
+        lengths = base_lengths if base_lengths.size else np.array([1], dtype=np.int64)
+        targets = masks.sample(
+            np.arange(len(val_available)),
+            probe_rng,
+            rate=args.ssl_mask_rate,
+            lengths=lengths,
+            historical_prob=1.0,
+        )
+        ok = targets.any(axis=(1, 2)) & (val_available & ~targets).any(axis=(1, 2))
+        if not ok.any():
+            raise ValueError(
+                "No validation windows with natural-pattern targets and conditioning"
+            )
+        windows, targets, available = (
+            val_windows[ok],
+            targets[ok],
+            val_available[ok],
+        )
+        n = min(args.probe_windows, len(windows))
+        idx = np.sort(probe_rng.choice(len(windows), size=n, replace=False))
+        return (
+            Probe(windows[idx], targets[idx], available[idx]),
+            "natural_historical",
+        )
 
     dense = make_windows(
         normalizer.transform(val_v),
