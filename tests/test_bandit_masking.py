@@ -42,6 +42,12 @@ def test_targets_stay_available_and_leave_conditioning(historical_prob):
         assert (available[indices] & ~targets).any(axis=(1, 2)).all()
 
 
+def test_bernoulli_rate_matches_requested():
+    masks = MaskSampler(np.ones((500, 64, 1), dtype=bool))
+    targets = masks.bernoulli(np.arange(500), np.random.default_rng(0), rate=0.3)
+    assert targets.mean() == pytest.approx(0.3, abs=0.03)
+
+
 def test_gap_rate_and_run_lengths():
     masks = MaskSampler(np.ones((400, 96, 1), dtype=bool))
     targets = masks.sample(
@@ -88,25 +94,19 @@ def test_shared_channels_hide_whole_time_steps():
     masks = MaskSampler(np.ones((10, 32, 4), dtype=bool), shared_channels=True)
     rng = np.random.default_rng(0)
     for targets in (
-        masks.sample(
-            np.arange(10), rng, rate=0.3, lengths=np.array([3]), historical_prob=0.0
-        ),
+        masks.bernoulli(np.arange(10), rng, rate=0.3),
         masks.uniform(np.arange(10), rng),
     ):
         mixed_steps = (targets.any(axis=2) & ~targets.all(axis=2)).sum(axis=1)
         assert (mixed_steps <= 1).all()
 
 
-def test_space_maps_corners_to_bounds():
-    space = MaskPolicySpace(rate_min=0.1, rate_max=0.8, gap_min=0.5, gap_max=2.0)
-    low, high = space.theta(np.zeros(3)), space.theta(np.ones(3))
-    assert low == pytest.approx(
-        {"rate": 0.1, "gap_multiplier": 0.5, "historical_prob": 0.0}
-    )
-    assert high == pytest.approx(
-        {"rate": 0.8, "gap_multiplier": 2.0, "historical_prob": 1.0}
-    )
-    assert space.theta(np.full(3, 0.5))["gap_multiplier"] == pytest.approx(1.0)
+def test_space_maps_corners_to_rate_bounds():
+    space = MaskPolicySpace(rate_min=0.1, rate_max=0.8)
+    assert space.theta(np.zeros(1)) == pytest.approx({"rate": 0.1})
+    assert space.theta(np.ones(1)) == pytest.approx({"rate": 0.8})
+    mid = space.theta(np.array([0.5]))["rate"]
+    assert 0.1 < mid < 0.8
     np.testing.assert_array_equal(
         scale_lengths(np.array([1, 4, 10]), 2.5, 12), [2, 10, 12]
     )
@@ -156,32 +156,25 @@ class Denoiser(torch.nn.Module):
         return torch.where(conditions["mask"], self.scale * noisy, 0.0)
 
 
-def _setup(burst=2, warmup=0, reward_mode="grad_alignment"):
+def _setup(burst=2, warmup=0, reward_mode="probe_loss"):
     rng = np.random.default_rng(0)
     available = rng.random((12, 16, 2)) < 0.8
     values = np.where(available, rng.standard_normal(available.shape), 0.0)
     masks = MaskSampler(available)
-    probe_masks = MaskSampler(available[:4], donors=available)
     probe = Probe(
         values[:4],
-        probe_masks.sample(
-            np.arange(4), rng, rate=0.3, lengths=np.array([2]), historical_prob=1.0
-        ),
+        masks.bernoulli(np.arange(4), rng, rate=0.3),
         available[:4],
     )
     controller = BanditMaskController(
         masks,
         probe,
-        base_lengths=np.array([2, 3]),
-        max_gap=8,
         burst_batches=burst,
         warmup_steps=warmup,
         reward_mode=reward_mode,
-        policy=DiscountedGPThompson(n_candidates=64),
+        policy=DiscountedGPThompson(dims=1, n_candidates=64),
     )
-    validation_mask = masks.sample(
-        np.arange(4), rng, rate=0.3, lengths=np.array([2]), historical_prob=0.0
-    )
+    validation_mask = masks.bernoulli(np.arange(4), rng, rate=0.3)
     return values, available, validation_mask, controller
 
 
@@ -208,35 +201,33 @@ def _train(controller, values, available, validation_mask, epochs=3):
     )
 
 
-def test_end_to_end_grad_alignment_learns(tmp_path):
+def test_end_to_end_probe_progress_learns(tmp_path):
     values, available, validation_mask, controller = _setup(burst=2)
     model = _train(controller, values, available, validation_mask, epochs=4)
     assert len(controller.history) == 6
     assert [row["step"] for row in controller.history] == [2, 4, 6, 8, 10, 12]
     assert all(row["reward"] is not None for row in controller.history)
-    assert all(row["alignment"] is not None for row in controller.history)
     assert len(controller.policy.rewards) == 6
     assert controller.history[-1]["probe_loss"] < controller.history[0]["probe_loss"]
     assert model.scale.item() > 0.3
-    assert set(controller.best_theta()) == {"rate", "gap_multiplier", "historical_prob"}
+    assert set(controller.best_theta()) == {"rate"}
     for row in controller.history:
-        assert -1.01 <= row["alignment"] <= 1.01
         assert row["reward"] == pytest.approx(
-            row["alignment"] - controller.easiness_penalty * row["easiness"]
+            row["progress"] - controller.easiness_penalty * row["easiness"]
         )
 
 
-def test_reward_is_negative_probe_loss():
+def test_reward_is_relative_probe_progress():
     _, _, _, controller = _setup(burst=2, reward_mode="probe_loss")
-    controller._set(np.array([0.5, 0.5, 0.5]), explored=False)
+    controller._set(np.array([0.5]), explored=False)
     controller._last_loss = 1.0
 
     def evaluate(_probe):
         return 0.4
 
     controller.on_step(2, evaluate)
-    assert controller.history[0]["reward"] == pytest.approx(-0.4)
     assert controller.history[0]["progress"] == pytest.approx(0.6)
+    assert controller.history[0]["reward"] == pytest.approx(0.6)
 
 
 def test_easiness_penalty_still_optional():
@@ -244,8 +235,8 @@ def test_easiness_penalty_still_optional():
     _, _, _, hard = _setup(burst=2, reward_mode="probe_loss")
     soft.easiness_penalty = 0.0
     hard.easiness_penalty = 1.0
-    soft._set(np.array([0.0, 0.5, 0.5]), explored=False)
-    hard._set(np.array([0.0, 0.5, 0.5]), explored=False)
+    soft._set(np.array([0.0]), explored=False)
+    hard._set(np.array([0.0]), explored=False)
     soft._last_loss = hard._last_loss = 1.0
 
     def evaluate(_probe):
@@ -253,11 +244,28 @@ def test_easiness_penalty_still_optional():
 
     soft.on_step(2, evaluate)
     hard.on_step(2, evaluate)
-    assert soft.history[0]["reward"] == pytest.approx(-0.9)
+    assert soft.history[0]["progress"] == pytest.approx(0.1)
+    assert soft.history[0]["reward"] == pytest.approx(0.1)
     assert hard.history[0]["reward"] == pytest.approx(
-        -0.9 - (1.0 - hard.history[0]["rate"])
+        0.1 - (1.0 - hard.history[0]["rate"])
     )
     assert soft.history[0]["reward"] > hard.history[0]["reward"]
+
+
+def test_end_to_end_grad_alignment_optional(tmp_path):
+    values, available, validation_mask, controller = _setup(
+        burst=2, reward_mode="grad_alignment"
+    )
+    model = _train(controller, values, available, validation_mask, epochs=4)
+    assert all(row["alignment"] is not None for row in controller.history)
+    assert all(
+        row["reward"]
+        == pytest.approx(
+            row["alignment"] - controller.easiness_penalty * row["easiness"]
+        )
+        for row in controller.history
+    )
+    assert model.scale.item() > 0.3
 
 
 def test_cosine_helper_and_flat_grads():
@@ -300,8 +308,7 @@ def test_probe_loss_is_deterministic_for_a_fixed_model():
     recorder = Recorder(
         controller.masks,
         controller.probe,
-        base_lengths=controller.base_lengths,
-        max_gap=8,
+        policy=DiscountedGPThompson(dims=1, n_candidates=64),
     )
     _train(recorder, values, available, validation_mask, epochs=1)
     assert seen and all(a == b for a, b in seen)

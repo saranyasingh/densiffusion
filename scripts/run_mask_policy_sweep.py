@@ -1,19 +1,17 @@
-"""Deterministic grid over fixed SSL mask policies; score imputation CRPS.
+"""Deterministic Bernoulli-rate grid vs CSDI uniform; score imputation CRPS.
 
-Trains one CSDI per cell with a constant ``(rate, gap_multiplier,
-historical_prob)`` (plus a uniform baseline) and writes imputation metrics.
-Use this to check whether arms in the bandit box actually move densify CRPS.
+Trains one CSDI per cell with a fixed Bernoulli hide rate (plus a uniform
+baseline that draws per-window rate ~ U(0, 1)). Default preset is Beijing air
+(natural missingness).
 
-Grid (8 cells; ranges match ``MaskPolicySpace`` defaults):
+Grid (6 cells):
 
     0  uniform baseline (CSDI random)
-    1  rate=0.10  gap_x=1.0  hist=0.0   # easy
-    2  rate=0.50  gap_x=1.0  hist=0.0
-    3  rate=0.90  gap_x=1.0  hist=0.0   # hard
-    4  rate=0.50  gap_x=0.5  hist=0.0   # short gaps
-    5  rate=0.50  gap_x=2.0  hist=0.0   # long gaps
-    6  rate=0.50  gap_x=1.0  hist=1.0   # historical overlays
-    7  rate=0.90  gap_x=2.0  hist=1.0   # hard corner
+    1  rate=0.10
+    2  rate=0.25
+    3  rate=0.50
+    4  rate=0.75
+    5  rate=0.90
 
 List / run / summarize:
 
@@ -21,10 +19,10 @@ List / run / summarize:
 
     uv run --extra research --extra chronos python \\
         scripts/run_mask_policy_sweep.py --index 3 \\
-        --data data/electricity.npz --output-root outputs/mask_policy_sweep \\
-        --device cuda --impute-only
+        --preset beijing_air --data data/beijing_air.npz \\
+        --output-root outputs/mask_policy_sweep --device cuda
 
-    sbatch scripts/cluster/mask_policy_sweep.sbatch
+    PRESET=beijing_air sbatch scripts/cluster/mask_policy_sweep.sbatch
 
     uv run python scripts/run_mask_policy_sweep.py --summarize \\
         --output-root outputs/mask_policy_sweep
@@ -52,37 +50,13 @@ class Cell:
 
 
 def cells() -> list[Cell]:
-    fixed = [
-        (0.10, 1.0, 0.0, "rate0.1_gap1_hist0"),
-        (0.50, 1.0, 0.0, "rate0.5_gap1_hist0"),
-        (0.90, 1.0, 0.0, "rate0.9_gap1_hist0"),
-        (0.50, 0.5, 0.0, "rate0.5_gap0.5_hist0"),
-        (0.50, 2.0, 0.0, "rate0.5_gap2_hist0"),
-        (0.50, 1.0, 1.0, "rate0.5_gap1_hist1"),
-        (0.90, 2.0, 1.0, "rate0.9_gap2_hist1"),
-    ]
-    out = [
-        Cell(
-            0,
-            "uniform",
-            ("--mask-strategy", "uniform"),
-        )
-    ]
-    for i, (rate, gap, hist, label) in enumerate(fixed, start=1):
+    out = [Cell(0, "uniform", ("--mask-strategy", "uniform"))]
+    for i, rate in enumerate((0.10, 0.25, 0.50, 0.75, 0.90), start=1):
         out.append(
             Cell(
                 i,
-                label,
-                (
-                    "--mask-strategy",
-                    "fixed",
-                    "--fixed-rate",
-                    str(rate),
-                    "--fixed-gap-multiplier",
-                    str(gap),
-                    "--fixed-historical-prob",
-                    str(hist),
-                ),
+                f"rate{rate:g}",
+                ("--mask-strategy", "fixed", "--fixed-rate", str(rate)),
             )
         )
     return out
@@ -122,42 +96,53 @@ def summarize(root: Path) -> None:
         imp = data.get("imputation") or {}
         ssl = data.get("ssl_masks") or {}
         theta = ssl.get("fixed_theta") or ssl.get("best_theta") or {}
+        metric_keys = [
+            k
+            for k in (
+                "base_test_csdi_crps",
+                "heldout_test_csdi_crps",
+                "ssl_test_csdi_crps",
+                "base_all_csdi_crps",
+                "heldout_all_csdi_crps",
+                "ssl_all_csdi_crps",
+            )
+            if k in imp
+        ]
+        primary = metric_keys[0] if metric_keys else None
         rows.append(
             {
                 "path": str(path.parent.name),
                 "strategy": ssl.get("strategy", data.get("mask_strategy")),
                 "rate": theta.get("rate"),
-                "gap_x": theta.get("gap_multiplier"),
-                "hist": theta.get("historical_prob"),
-                "base_test": imp.get("base_test_csdi_crps"),
-                "base_all": imp.get("base_all_csdi_crps"),
+                "primary": primary,
+                "primary_val": None if primary is None else imp[primary],
                 "ssl_test": imp.get("ssl_test_csdi_crps"),
-                "linear_test": imp.get("base_test_linear_crps"),
+                "base_test": imp.get("base_test_csdi_crps"),
+                "heldout_test": imp.get("heldout_test_csdi_crps"),
+                "linear_test": imp.get("base_test_linear_crps")
+                or imp.get("heldout_test_linear_crps")
+                or imp.get("ssl_test_linear_crps"),
             }
         )
     if not rows:
         print(f"No results.json under {root}")
         return
     header = (
-        f"{'dir':40s} {'strat':7s} {'rate':>5s} {'gapx':>5s} {'hist':>5s} "
-        f"{'base_test':>10s} {'base_all':>10s} {'ssl_test':>10s} {'vs_lin':>7s}"
+        f"{'dir':42s} {'strat':7s} {'rate':>5s} {'ssl_test':>10s} "
+        f"{'base_test':>10s} {'heldout':>10s}"
     )
     print(header)
     print("-" * len(header))
     for row in rows:
         rate = "" if row["rate"] is None else f"{row['rate']:.2f}"
-        gap = "" if row["gap_x"] is None else f"{row['gap_x']:.2f}"
-        hist = "" if row["hist"] is None else f"{row['hist']:.2f}"
-        bt = row["base_test"]
-        lin = row["linear_test"]
-        vs = "" if bt is None or lin is None else f"{bt / lin:.3f}"
+
+        def fmt(v):
+            return f"{v:10.4f}" if v is not None else f"{'':>10s}"
+
         print(
-            f"{row['path'][:40]:40s} {str(row['strategy'])[:7]:7s} "
-            f"{rate:>5s} {gap:>5s} {hist:>5s} "
-            f"{bt if bt is not None else float('nan'):10.4f} "
-            f"{row['base_all'] if row['base_all'] is not None else float('nan'):10.4f} "
-            f"{row['ssl_test'] if row['ssl_test'] is not None else float('nan'):10.4f} "
-            f"{vs:>7s}"
+            f"{row['path'][:42]:42s} {str(row['strategy'])[:7]:7s} "
+            f"{rate:>5s} {fmt(row['ssl_test'])} {fmt(row['base_test'])} "
+            f"{fmt(row['heldout_test'])}"
         )
 
 
@@ -172,8 +157,8 @@ def parse_args(argv=None):
         help="Alias for --index (Slurm arrays)",
     )
     parser.add_argument("--summarize", action="store_true")
-    parser.add_argument("--preset", default="electricity")
-    parser.add_argument("--data", type=Path, default=Path("data/electricity.npz"))
+    parser.add_argument("--preset", default="beijing_air")
+    parser.add_argument("--data", type=Path, default=Path("data/beijing_air.npz"))
     parser.add_argument(
         "--output-root", type=Path, default=Path("outputs/mask_policy_sweep")
     )
@@ -192,7 +177,7 @@ def main(argv=None) -> None:
     grid = cells()
     if args.list:
         for cell in grid:
-            print(f"{cell.index:2d}  {cell.label:24s}  {' '.join(cell.flags)}")
+            print(f"{cell.index:2d}  {cell.label:16s}  {' '.join(cell.flags)}")
         return
     if args.summarize:
         summarize(args.output_root)

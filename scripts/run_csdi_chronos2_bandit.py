@@ -1,24 +1,19 @@
-"""Self-supervised CSDI with bandit-chosen SSL masks, then Chronos-2 forecast.
+"""Self-supervised CSDI with bandit-chosen Bernoulli mask rates.
 
-Same data, model and evaluation as ``run_csdi_chronos2_selfsup.py``, but the
-SSL target masks come from ``densiffusion.bandit_masking``:
+Same data, model and evaluation as ``run_csdi_chronos2_selfsup.py``, but SSL
+targets are CSDI-style Bernoulli hides:
 
-- ``--mask-strategy bandit``: a discounted GP Thompson bandit picks the mask
-  rate, gap-length multiplier and historical probability every burst. Default
-  reward is gradient alignment (cosine between train-mask and densify-probe
-  grads); ``--reward-mode probe_loss`` uses ``-probe_loss`` instead. The probe
-  is dense GT on base-missing cells when available, else gap-shaped SSL.
-- ``--mask-strategy fixed``: one ``(rate, gap_multiplier, historical_prob)`` for
-  the whole run (for grid sweeps).
-- ``--mask-strategy uniform``: CSDI's random masks (per-window rate ~ U(0, 1)).
+- ``--mask-strategy bandit``: a 1D GP Thompson bandit picks the hide ``rate``
+  every burst (Bernoulli at that rate). Default reward is relative probe-loss
+  drop; ``--reward-mode grad_alignment`` uses train–probe gradient cosine.
+- ``--mask-strategy fixed``: one Bernoulli ``rate`` for the whole run.
+- ``--mask-strategy uniform``: CSDI baseline — per-window rate ~ U(0, 1).
 
-All flags of the self-sup runner are accepted too.
+The probe is dense GT on base-missing cells when available (synthetic), else
+Bernoulli SSL targets on observed cells (natural missingness, e.g. Beijing).
 
-    uv run --extra research --extra chronos python \
-        scripts/run_csdi_chronos2_bandit.py \
-        --data data/electricity.npz \
-        --output outputs/elec_bandit_block \
-        --missing-mode block --device cuda
+    PRESET=beijing_air sbatch scripts/cluster/csdi_impute_masking.sbatch \\
+        --bandit-masking
 """
 
 from __future__ import annotations
@@ -42,7 +37,6 @@ from densiffusion.bandit_masking import (
     MaskPolicySpace,
     MaskSampler,
     Probe,
-    scale_lengths,
     train_with_bandit,
 )
 from densiffusion.data import make_windows, split_data
@@ -55,7 +49,7 @@ from densiffusion.fx import (
 )
 from densiffusion.metrics import crps
 from densiffusion.samplers import DDPMSampler
-from densiffusion.ssl_masks import SSLMaskSampler, gap_lengths
+from densiffusion.ssl_masks import gap_lengths
 from densiffusion.training import TrainingConfig
 
 _SCRIPTS = Path(__file__).resolve().parent
@@ -156,20 +150,15 @@ def run(args) -> dict:
     )
     base_lengths = gap_lengths(train_hidden, max_length=args.ssl_max_gap)
 
-    def gap_sampler(availability):
-        return SSLMaskSampler(
-            availability,
-            rate=args.ssl_mask_rate,
-            strategy="gap",
-            lengths=base_lengths,
-            shared_channels=shared_channels,
-        )
-
-    val_ssl = gap_sampler(val_available)(
-        np.arange(len(val_available)), np.random.default_rng(args.seed + 1)
+    val_masks = MaskSampler(val_available, shared_channels=shared_channels)
+    full_masks = MaskSampler(observed, shared_channels=shared_channels)
+    val_ssl = val_masks.bernoulli(
+        np.arange(len(val_available)),
+        np.random.default_rng(args.seed + 1),
+        rate=args.ssl_mask_rate,
     )
-    ssl_eval = gap_sampler(observed)(
-        np.array([0]), np.random.default_rng(args.seed + 99)
+    ssl_eval = full_masks.bernoulli(
+        np.array([0]), np.random.default_rng(args.seed + 99), rate=args.ssl_mask_rate
     )
 
     probe, probe_kind = build_probe(
@@ -182,7 +171,6 @@ def run(args) -> dict:
         n_train=n_train,
         n_val=n_val,
         n_channels=n_channels,
-        base_lengths=base_lengths,
         natural_missing=natural_missing,
         shared_channels=shared_channels,
     )
@@ -197,8 +185,6 @@ def run(args) -> dict:
         controller = BanditMaskController(
             masks,
             probe,
-            base_lengths=base_lengths,
-            max_gap=args.ssl_max_gap,
             burst_batches=args.burst_batches,
             warmup_steps=warmup_steps,
             easiness_penalty=args.easiness_penalty,
@@ -206,6 +192,7 @@ def run(args) -> dict:
             alignment_last_params=args.alignment_last_params,
             space=MaskPolicySpace(rate_min=args.rate_min, rate_max=args.rate_max),
             policy=DiscountedGPThompson(
+                dims=1,
                 lengthscale=args.lengthscale,
                 discount=args.discount,
                 floor=args.floor,
@@ -214,25 +201,10 @@ def run(args) -> dict:
         )
         train_mask_sampler = controller.sampler
     elif args.mask_strategy == "fixed":
-        fixed_theta = {
-            "rate": float(args.fixed_rate),
-            "gap_multiplier": float(args.fixed_gap_multiplier),
-            "historical_prob": float(args.fixed_historical_prob),
-        }
-        fixed_lengths = scale_lengths(
-            base_lengths, fixed_theta["gap_multiplier"], args.ssl_max_gap
-        )
+        fixed_theta = {"rate": float(args.fixed_rate)}
 
-        def train_mask_sampler(
-            indices, rng, _theta=fixed_theta, _lengths=fixed_lengths
-        ):
-            return masks.sample(
-                indices,
-                rng,
-                rate=_theta["rate"],
-                lengths=_lengths,
-                historical_prob=_theta["historical_prob"],
-            )
+        def train_mask_sampler(indices, rng, _rate=fixed_theta["rate"]):
+            return masks.bernoulli(indices, rng, rate=_rate)
 
     LOGGER.info(
         "%s bandit-runner strategy=%s natural=%s probe=%s reward=%s: T=%d C=%d; "
@@ -333,6 +305,7 @@ def run(args) -> dict:
         )
     results["ssl_masks"] = {
         "strategy": args.mask_strategy,
+        "family": "bernoulli",
         "shared_channels": shared_channels,
         "mean_base_gap_length": float(base_lengths.mean())
         if base_lengths.size
@@ -379,31 +352,22 @@ def build_probe(
     n_train,
     n_val,
     n_channels,
-    base_lengths,
     natural_missing,
     shared_channels,
 ) -> tuple[Probe, str]:
     """Build a fixed probe that matches the imputation task.
 
     Synthetic missingness: dense ground truth with the base observation mask as
-    targets (exactly the densify-at-test objective). Natural missingness: gap
-    runs shaped like the dataset's gaps on observed cells (no historical
-    overlays).
+    targets (exactly the densify-at-test objective). Natural missingness:
+    Bernoulli SSL targets on observed cells (same family as training).
     """
     probe_rng = np.random.default_rng([args.seed, 3])
-    lengths = base_lengths if base_lengths.size else np.array([1], dtype=np.int64)
     if natural_missing:
         n = min(args.probe_windows, len(val_windows))
         idx = np.sort(probe_rng.choice(len(val_windows), size=n, replace=False))
         masks = MaskSampler(val_available[idx], shared_channels=shared_channels)
-        targets = masks.sample(
-            np.arange(n),
-            probe_rng,
-            rate=args.ssl_mask_rate,
-            lengths=lengths,
-            historical_prob=0.0,
-        )
-        return Probe(val_windows[idx], targets, val_available[idx]), "gap_ssl"
+        targets = masks.bernoulli(np.arange(n), probe_rng, rate=args.ssl_mask_rate)
+        return Probe(val_windows[idx], targets, val_available[idx]), "bernoulli_ssl"
 
     dense = make_windows(
         normalizer.transform(val_v),
@@ -552,15 +516,13 @@ def plot_history(history: list[dict], path: Path) -> None:
         return
     steps = [row["step"] for row in history]
     panels = [
-        ("rate", "mask rate"),
-        ("gap_multiplier", "gap-length multiplier"),
-        ("historical_prob", "historical probability"),
+        ("rate", "Bernoulli mask rate"),
         ("probe_loss", "probe loss"),
+        ("progress", "probe progress"),
         ("alignment", "grad alignment"),
-        ("progress", "probe progress (diagnostic)"),
         ("reward", "bandit reward"),
     ]
-    fig, axes = plt.subplots(len(panels), 1, figsize=(8, 14), sharex=True)
+    fig, axes = plt.subplots(len(panels), 1, figsize=(8, 11), sharex=True)
     explored = np.array([row["explored"] for row in history])
     for ax, (key, label) in zip(axes, panels, strict=True):
         ys = np.array([np.nan if row[key] is None else row[key] for row in history])
@@ -589,9 +551,12 @@ def parse_args(argv=None):
         choices=("bandit", "uniform", "fixed"),
         default="bandit",
     )
-    parser.add_argument("--fixed-rate", type=float, default=0.5)
-    parser.add_argument("--fixed-gap-multiplier", type=float, default=1.0)
-    parser.add_argument("--fixed-historical-prob", type=float, default=0.0)
+    parser.add_argument(
+        "--fixed-rate",
+        type=float,
+        default=0.5,
+        help="Bernoulli hide rate when --mask-strategy fixed",
+    )
     parser.add_argument(
         "--burst-batches",
         type=int,
@@ -600,9 +565,9 @@ def parse_args(argv=None):
     )
     parser.add_argument(
         "--reward-mode",
-        choices=("grad_alignment", "probe_loss"),
-        default="grad_alignment",
-        help="Bandit reward: cosine(train grad, probe grad) or -probe_loss",
+        choices=("probe_loss", "grad_alignment"),
+        default="probe_loss",
+        help="Bandit reward: relative probe-loss drop, or train–probe grad cosine",
     )
     parser.add_argument(
         "--alignment-last-params",
@@ -621,7 +586,7 @@ def parse_args(argv=None):
         "--easiness-penalty",
         type=float,
         default=0.0,
-        help="Optional subtract λ·(1−rate) from −probe_loss (off by default)",
+        help="Optional subtract λ·(1−rate) from the probe/alignment score",
     )
     parser.add_argument(
         "--impute-only",
@@ -647,10 +612,6 @@ def parse_args(argv=None):
         parser.error("--alignment-last-params must be nonnegative")
     if not 0.0 < ours.fixed_rate < 1.0:
         parser.error("--fixed-rate must be in (0, 1)")
-    if not np.isfinite(ours.fixed_gap_multiplier) or ours.fixed_gap_multiplier <= 0:
-        parser.error("--fixed-gap-multiplier must be finite and positive")
-    if not 0.0 <= ours.fixed_historical_prob <= 1.0:
-        parser.error("--fixed-historical-prob must be in [0, 1]")
     for key, value in vars(ours).items():
         setattr(args, key, value)
     return args

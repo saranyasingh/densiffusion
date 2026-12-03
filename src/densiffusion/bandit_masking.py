@@ -1,19 +1,17 @@
 """Self-supervised CSDI masks chosen online by a discounted GP Thompson bandit.
 
-Every ``burst_batches`` optimizer steps the bandit scores the current mask
-setting, then picks the next ``theta``:
+Every ``burst_batches`` optimizer steps the bandit scores the current Bernoulli
+mask rate, then picks the next ``rate`` in ``[rate_min, rate_max]``. Training
+targets are CSDI-style: each window hides available cells independently with
+probability ``rate`` (same family as the uniform baseline, which draws a fresh
+rate ~ U(0, 1) per window).
 
-- ``rate``: fraction of steps covered by gap runs,
-- ``gap_multiplier``: scale on the dataset's natural gap lengths,
-- ``historical_prob``: chance a window borrows another window's missingness.
-
-Default reward is gradient alignment: cosine similarity between the training
-loss gradient under the current mask and the probe (densify) loss gradient,
-with fixed diffusion noise/timesteps (Ren/Du-style auxiliary-task weighting).
-``reward_mode="probe_loss"`` instead uses ``-probe_loss``. An optional
-``easiness_penalty * (1 - rate)`` term can be subtracted. Rewards feed a
-Gaussian process over the unit cube with age ``discount``; with probability
-``floor`` the next setting is drawn uniformly.
+Default reward is relative probe-loss drop over the burst
+(``(L_before - L_after) / L_before``). ``reward_mode="grad_alignment"`` instead
+uses cosine similarity between the train-mask and probe gradients.
+An optional ``easiness_penalty * (1 - rate)`` term can be subtracted. Rewards
+feed a 1D GP with age ``discount``; with probability ``floor`` the next rate
+is drawn uniformly in the policy range.
 """
 
 from __future__ import annotations
@@ -36,17 +34,16 @@ from densiffusion.training import TrainingConfig
 
 logger = logging.getLogger(__name__)
 
-POLICY_DIMS = 3
+POLICY_DIMS = 1
 
 
 class MaskSampler:
-    """Draw SSL targets inside ``availability`` windows, shaped by caller settings.
+    """Draw SSL targets inside ``availability`` windows.
 
     ``availability`` is ``(N, L, C)`` with True where a value exists. Targets
     are available cells, and every window keeps at least one target and one
-    conditioning cell. Historical patterns are the missingness of a random
-    ``donors`` window (default: ``availability``), circularly shifted in time.
-    With ``shared_channels``, gap and uniform masks hide whole time steps.
+    conditioning cell. With ``shared_channels``, Bernoulli masks hide whole
+    time steps. Gap/historical helpers remain for probes and legacy callers.
     """
 
     def __init__(
@@ -72,6 +69,25 @@ class MaskSampler:
         self.donors = donors
         self.shared_channels = bool(shared_channels)
 
+    def bernoulli(
+        self, indices: np.ndarray, rng: np.random.Generator, *, rate: float
+    ) -> np.ndarray:
+        """Hide each available cell independently with fixed probability ``rate``."""
+        if not 0.0 < rate < 1.0:
+            raise ValueError("rate must be in (0, 1)")
+        indices = np.asarray(indices, dtype=np.int64)
+        pattern = rng.random(self._shape(len(indices))) < rate
+        available = self.availability[indices]
+        return _repair(available & pattern, available, rng)
+
+    def uniform(self, indices: np.ndarray, rng: np.random.Generator) -> np.ndarray:
+        """CSDI's random strategy: per-window rate ~ U(0, 1), Bernoulli cells."""
+        indices = np.asarray(indices, dtype=np.int64)
+        rates = rng.random(len(indices))[:, None, None]
+        pattern = rng.random(self._shape(len(indices))) < rates
+        available = self.availability[indices]
+        return _repair(available & pattern, available, rng)
+
     def sample(
         self,
         indices: np.ndarray,
@@ -81,19 +97,12 @@ class MaskSampler:
         lengths: np.ndarray,
         historical_prob: float,
     ) -> np.ndarray:
+        """Gap / historical hides (legacy; bandit training uses ``bernoulli``)."""
         indices = np.asarray(indices, dtype=np.int64)
         n = len(indices)
         gaps = self._gaps(n, rng, rate=rate, lengths=np.asarray(lengths))
         use_history = rng.random(n) < historical_prob
         pattern = np.where(use_history[:, None, None], self._historical(n, rng), gaps)
-        available = self.availability[indices]
-        return _repair(available & pattern, available, rng)
-
-    def uniform(self, indices: np.ndarray, rng: np.random.Generator) -> np.ndarray:
-        """CSDI's random strategy: per-window rate ~ U(0, 1), Bernoulli cells."""
-        indices = np.asarray(indices, dtype=np.int64)
-        rates = rng.random(len(indices))[:, None, None]
-        pattern = rng.random(self._shape(len(indices))) < rates
         available = self.availability[indices]
         return _repair(available & pattern, available, rng)
 
@@ -133,18 +142,14 @@ def _repair(
 
 @dataclass(frozen=True)
 class MaskPolicySpace:
-    """Map ``u`` in ``[0, 1]^3`` to mask settings (logit rate, log gap scale)."""
+    """Map ``u`` in ``[0, 1]`` to a Bernoulli mask rate (logit scale)."""
 
     rate_min: float = 0.05
     rate_max: float = 0.95
-    gap_min: float = 0.25
-    gap_max: float = 4.0
 
     def __post_init__(self) -> None:
         if not 0.0 < self.rate_min < self.rate_max < 1.0:
             raise ValueError("require 0 < rate_min < rate_max < 1")
-        if not 0.0 < self.gap_min <= self.gap_max:
-            raise ValueError("require 0 < gap_min <= gap_max")
 
     def theta(self, u: np.ndarray) -> dict[str, float]:
         u = np.clip(np.asarray(u, dtype=np.float64), 0.0, 1.0)
@@ -152,12 +157,7 @@ class MaskPolicySpace:
             raise ValueError(f"u must have shape ({POLICY_DIMS},)")
         low, high = _logit(self.rate_min), _logit(self.rate_max)
         rate = 1.0 / (1.0 + np.exp(-(low + u[0] * (high - low))))
-        gap = np.exp(np.log(self.gap_min) + u[1] * np.log(self.gap_max / self.gap_min))
-        return {
-            "rate": float(rate),
-            "gap_multiplier": float(gap),
-            "historical_prob": float(u[2]),
-        }
+        return {"rate": float(rate)}
 
 
 def _logit(p: float) -> float:
@@ -282,23 +282,22 @@ REWARD_MODES = ("grad_alignment", "probe_loss")
 
 @dataclass
 class BanditMaskController:
-    """Pick mask settings per burst from a probe-based reward.
+    """Pick a Bernoulli mask rate per burst from a probe-based reward.
 
-    ``reward_mode="grad_alignment"`` (default): cosine between train-mask and
-    probe gradients. ``reward_mode="probe_loss"``: ``-probe_loss``. Optional
-    ``easiness_penalty * (1 - rate)`` is subtracted in both cases. Bursts that
-    start before ``warmup_steps`` use uniform settings and record no reward.
-    ``sampler`` is the per-batch ``train_mask_sampler``.
+    ``reward_mode="probe_loss"`` (default): relative probe-loss drop over the
+    burst. ``reward_mode="grad_alignment"``: cosine between train-mask and
+    probe gradients. Optional ``easiness_penalty * (1 - rate)`` is subtracted
+    in both cases. Bursts that start before ``warmup_steps`` explore random
+    rates and record no reward. ``sampler`` is the per-batch
+    ``train_mask_sampler``.
     """
 
     masks: MaskSampler
     probe: Probe
-    base_lengths: np.ndarray
-    max_gap: int
     burst_batches: int = 50
     warmup_steps: int = 0
     easiness_penalty: float = 0.0
-    reward_mode: str = "grad_alignment"
+    reward_mode: str = "probe_loss"
     alignment_last_params: int = 0
     space: MaskPolicySpace = field(default_factory=MaskPolicySpace)
     policy: DiscountedGPThompson = field(default_factory=DiscountedGPThompson)
@@ -314,22 +313,15 @@ class BanditMaskController:
             raise ValueError(f"reward_mode must be one of {REWARD_MODES}")
         if self.alignment_last_params < 0:
             raise ValueError("alignment_last_params must be nonnegative")
-        self.base_lengths = np.asarray(
-            [1] if len(self.base_lengths) == 0 else self.base_lengths, dtype=np.int64
-        )
+        if self.policy.dims != POLICY_DIMS:
+            raise ValueError(f"policy.dims must be {POLICY_DIMS} for rate bandit")
         self._rng = np.random.default_rng([self.seed, 2])
         self._burst_start = 0
         self._last_loss: float | None = None
         self._set(self._rng.random(POLICY_DIMS), explored=True)
 
     def sampler(self, indices: np.ndarray, rng: np.random.Generator) -> np.ndarray:
-        return self.masks.sample(
-            indices,
-            rng,
-            rate=self.theta["rate"],
-            lengths=self._lengths,
-            historical_prob=self.theta["historical_prob"],
-        )
+        return self.masks.bernoulli(indices, rng, rate=self.theta["rate"])
 
     def begin(self, evaluate: ProbeEvaluator) -> None:
         self._last_loss = evaluate(self.probe)
@@ -353,7 +345,7 @@ class BanditMaskController:
                 raise RuntimeError("grad_alignment reward requires a finite alignment")
             score = float(alignment)
         else:
-            score = -float(loss)
+            score = float(progress)
         reward = score - self.easiness_penalty * easiness
         learned = self._burst_start >= self.warmup_steps
         if learned:
@@ -371,12 +363,9 @@ class BanditMaskController:
             }
         )
         logger.info(
-            "bandit step=%d rate=%.3f gap_x=%.2f hist=%.2f probe=%.6g "
-            "align=%s progress=%+.4f reward=%s%s",
+            "bandit step=%d rate=%.3f probe=%.6g align=%s progress=%+.4f reward=%s%s",
             step,
             self.theta["rate"],
-            self.theta["gap_multiplier"],
-            self.theta["historical_prob"],
             loss,
             f"{alignment:+.4f}" if alignment is not None else "n/a",
             progress,
@@ -397,9 +386,6 @@ class BanditMaskController:
         self.u = np.asarray(u, dtype=np.float64)
         self.explored = explored
         self.theta = self.space.theta(self.u)
-        self._lengths = scale_lengths(
-            self.base_lengths, self.theta["gap_multiplier"], self.max_gap
-        )
 
 
 def train_with_bandit[T: nn.Module](

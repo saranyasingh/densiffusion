@@ -2,28 +2,30 @@
 # Self-supervised CSDI imputation only (no forecasting), comparing how SSL
 # training targets are masked. Writes imputation CRPS to results.json.
 #
-#   --csdi-masking    CSDI's random strategy: per-window rate ~ U(0, 1)
-#   --bandit-masking  discounted GP Thompson bandit picks rate / gap length /
-#                     historical probability every burst; default reward =
-#                     cosine(train-mask grad, densify-probe grad)
+#   --csdi-masking    CSDI uniform: per-window Bernoulli rate ~ U(0, 1)
+#   --bandit-masking  1D GP Thompson bandit picks a Bernoulli hide rate;
+#                     default reward = relative probe-loss drop
 #
-# Pass one flag, or both to run the two back to back in one job. Anything
-# after the flags goes to scripts/run_csdi_chronos2_bandit.py.
+# Default preset is Beijing air (natural missingness). Pass one flag, or both
+# to run back to back. Extra args go to scripts/run_csdi_chronos2_bandit.py.
 #
 # One-time setup on a login node (needs internet):
 #   uv sync --extra research --extra chronos
 #   mkdir -p logs
+#   uv run python scripts/prepare_beijing_air.py --output data/beijing_air.npz
 #
 # Submit from the repository root:
 #   sbatch scripts/cluster/csdi_impute_masking.sbatch --csdi-masking
 #   sbatch scripts/cluster/csdi_impute_masking.sbatch --bandit-masking
-#   PRESET=aqi36 sbatch scripts/cluster/csdi_impute_masking.sbatch --bandit-masking --epochs 300
+#   sbatch scripts/cluster/csdi_impute_masking.sbatch --csdi-masking --bandit-masking
+#   PRESET=electricity DATA=data/electricity.npz sbatch \
+#       scripts/cluster/csdi_impute_masking.sbatch --bandit-masking
 #
 # Results: outputs/<preset>_impute_<csdi|bandit>_<jobid>/results.json
-#   imputation.base_*     base-missing cells vs dense truth (synthetic missingness)
-#   imputation.heldout_*  dataset eval_mask cells vs ground truth (e.g. AQI-36)
+#   imputation.base_*     base-missing cells vs dense truth (synthetic only)
+#   imputation.heldout_*  dataset eval_mask cells (e.g. AQI-36)
 #   imputation.ssl_*      held-out observed cells, re-imputed
-#   each as *_all_* (whole series) and *_test_* (test split), CSDI vs linear.
+#   each as *_all_* / *_test_*, CSDI vs linear.
 
 #SBATCH --job-name=csdi-impute-mask
 #SBATCH --gres=gpu:1
@@ -50,7 +52,7 @@ if [[ ${#STRATEGIES[@]} -eq 0 ]]; then
     exit 1
 fi
 
-PRESET="${PRESET:-electricity}"
+PRESET="${PRESET:-beijing_air}"
 DATA="${DATA:-data/${PRESET}.npz}"
 OUTPUT_ROOT="${OUTPUT_ROOT:-outputs}"
 JOB="${SLURM_JOB_ID:-local}"
