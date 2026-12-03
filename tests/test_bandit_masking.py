@@ -9,6 +9,7 @@ from densiffusion.bandit_masking import (  # noqa: E402
     DiscountedGPThompson,
     DiscreteMaskBandit,
     DiscreteRateBandit,
+    ForecastProbe,
     MaskArm,
     MaskPolicySpace,
     MaskSampler,
@@ -267,6 +268,70 @@ def test_reward_is_negative_probe_loss():
     controller.on_step(2, evaluate)
     assert controller.history[0]["reward"] == pytest.approx(-0.4)
     assert controller.history[0]["progress"] == pytest.approx(0.6)
+
+
+def test_forecast_probe_reward_mixes_impute_and_forecast():
+    rng = np.random.default_rng(0)
+    available = rng.random((12, 16, 2)) < 0.8
+    values = np.where(available, rng.standard_normal(available.shape), 0.0)
+    masks = MaskSampler(available)
+    probe = Probe(
+        values[:4],
+        masks.bernoulli(np.arange(4), rng, rate=0.3),
+        available[:4],
+    )
+    # Geometry: window=16, horizon=4, season=4 → origin=12 fits in T=20.
+    series = rng.standard_normal((1, 20, 3))
+    observed = np.ones_like(series, dtype=bool)
+    observed[:, 8:12] = False
+    forecast = ForecastProbe(
+        values=series,
+        observed=observed,
+        origins=(12,),
+        channels=(0, 1),
+        horizon=4,
+        season=4,
+        window=16,
+    )
+    controller = BanditMaskController(
+        masks,
+        probe,
+        burst_batches=2,
+        reward_mode="forecast_probe",
+        forecast_probe=forecast,
+        forecast_weight=0.25,
+        forecast_evaluate=lambda: 0.8,
+        rates=(0.25, 0.5),
+        include_uniform_arm=False,
+        policy=DiscreteRateBandit((0.25, 0.5), include_uniform=False, floor=0.0),
+        seed=0,
+    )
+    controller._set(0, explored=False)
+    controller._last_loss = 1.0
+
+    def evaluate(_probe):
+        return 0.4
+
+    controller.on_step(2, evaluate)
+    # -(0.75*0.4 + 0.25*0.8) = -0.5
+    assert controller.history[0]["reward"] == pytest.approx(-0.5)
+    assert controller.history[0]["forecast_loss"] == pytest.approx(0.8)
+    assert controller.history[0]["probe_loss"] == pytest.approx(0.4)
+
+
+def test_forecast_probe_rejects_short_window():
+    series = np.zeros((1, 30, 2))
+    observed = np.ones_like(series, dtype=bool)
+    with pytest.raises(ValueError, match="window must cover"):
+        ForecastProbe(
+            values=series,
+            observed=observed,
+            origins=(20,),
+            channels=(0,),
+            horizon=8,
+            season=8,
+            window=10,
+        )
 
 
 def test_probe_progress_reward_mode():

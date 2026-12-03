@@ -22,9 +22,13 @@
 #   sbatch scripts/cluster/csdi_impute_masking.sbatch --csdi-masking --bandit-masking
 #   PRESET=electricity DATA=data/electricity.npz sbatch \
 #       scripts/cluster/csdi_impute_masking.sbatch --bandit-masking
+#   # Artificial block+gap mix on electricity (densify GT; family bandit):
+#   PRESET=electricity_mixed DATA=data/electricity.npz sbatch \
+#       scripts/cluster/csdi_impute_masking.sbatch \
+#       --csdi-masking --bandit-masking
 #
 # Results: outputs/<preset>_impute_<csdi|bandit>_<jobid>/results.json
-#   imputation.base_*     base-missing cells vs dense truth (synthetic only)
+#   imputation.base_*     base-missing cells vs dense truth (synthetic / mixed)
 #   imputation.heldout_*  dataset eval_mask cells (e.g. AQI-36)
 #   imputation.ssl_*      held-out observed cells, re-imputed
 #   each as *_all_* / *_test_*, CSDI vs linear.
@@ -55,7 +59,11 @@ if [[ ${#STRATEGIES[@]} -eq 0 ]]; then
 fi
 
 PRESET="${PRESET:-beijing_air}"
-DATA="${DATA:-data/${PRESET}.npz}"
+case "$PRESET" in
+    electricity_mixed) DATA_DEFAULT="data/electricity.npz" ;;
+    *) DATA_DEFAULT="data/${PRESET}.npz" ;;
+esac
+DATA="${DATA:-$DATA_DEFAULT}"
 OUTPUT_ROOT="${OUTPUT_ROOT:-outputs}"
 JOB="${SLURM_JOB_ID:-local}"
 

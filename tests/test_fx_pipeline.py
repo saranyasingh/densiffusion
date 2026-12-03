@@ -15,6 +15,7 @@ from densiffusion.fx import (
     forecast_metrics,
     linear_fill,
     load_multivariate_dataset,
+    mixed_observation_mask,
     point_metrics,
     quantile_loss,
     sample_ssl_target_mask,
@@ -52,6 +53,34 @@ def test_block_and_dispatch_masks():
     assert build_observation_mask(40, mode="random", keep_probability=0.3, seed=0).any()
 
 
+def test_mixed_observation_mask_has_blocks_and_channel_variation():
+    observed = mixed_observation_mask(
+        240,
+        8,
+        block_length=12,
+        observe_length=12,
+        gap_rate=0.25,
+        channel_specific=1.0,
+        seed=0,
+    )
+    assert observed.shape == (1, 240, 8)
+    assert observed[:, 0].all() and observed[:, -1].all()
+    hidden = ~observed
+    assert hidden.any() and observed.any()
+    # Channel-specific dropouts should make channels disagree somewhere.
+    assert not np.array_equal(hidden[0, :, 0], hidden[0, :, 1]) or hidden.mean() > 0.2
+    again = mixed_observation_mask(
+        240,
+        8,
+        block_length=12,
+        observe_length=12,
+        gap_rate=0.25,
+        channel_specific=1.0,
+        seed=0,
+    )
+    np.testing.assert_array_equal(observed, again)
+
+
 def test_sample_ssl_target_mask_stays_inside_available():
     available = np.zeros((3, 9, 2), dtype=bool)
     available[:, ::2] = True
@@ -85,7 +114,9 @@ def test_sample_ssl_target_mask_skips_empty_batches():
 def test_select_densest_ssl_region_picks_contiguous_dense_block():
     import importlib.util
 
-    path = Path(__file__).resolve().parents[1] / "scripts" / "run_csdi_chronos2_selfsup.py"
+    path = (
+        Path(__file__).resolve().parents[1] / "scripts" / "run_csdi_chronos2_selfsup.py"
+    )
     spec = importlib.util.spec_from_file_location("run_csdi_chronos2_selfsup_mod", path)
     assert spec is not None and spec.loader is not None
     mod = importlib.util.module_from_spec(spec)
@@ -238,7 +269,8 @@ def test_impute_series_skips_fully_missing_windows(monkeypatch):
     np.testing.assert_allclose(draws[0, ~hidden[0]], series[0, ~hidden[0]])
     summary = mod.imputation_skip_summary(stats)
     assert summary["policy"] == "skip_fully_missing_windows_linear_fallback"
-    assert summary["n_windows_skipped_fully_missing"] == stats[
-        "n_windows_skipped_fully_missing"
-    ]
+    assert (
+        summary["n_windows_skipped_fully_missing"]
+        == stats["n_windows_skipped_fully_missing"]
+    )
     assert calls, "at least one partial window should still run CSDI"

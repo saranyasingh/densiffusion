@@ -54,13 +54,12 @@ if str(_SCRIPTS) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS))
 from run_csdi_chronos2 import (  # noqa: E402
     ENABLE_CHRONOS_FINETUNE,
-    QUANTILES,
     SPLITS,
     aggregate_imputations,
     chronos_forecast,
     finetune_chronos,
-    impute_series,
     imputation_skip_summary,
+    impute_series,
     load_chronos,
     score_forecast,
     step_delta,
@@ -77,6 +76,26 @@ PRESETS = {
         block_length=12,
         observe_length=12,
         keep_probability=0.5,
+        window_length=97,
+        stride=48,
+        impute_stride=48,
+        context=168,
+        horizon=24,
+        forecast_stride=24,
+        season=24,
+        ssl_mask_rate=0.25,
+        natural_missing=False,
+    ),
+    # Dense electricity + artificial mix of shared blocks and irregular /
+    # channel-specific gaps (bandit family probe / densify GT experiment).
+    "electricity_mixed": dict(
+        missing_mode="mixed",
+        sparse_step=4,
+        block_length=12,
+        observe_length=12,
+        keep_probability=0.5,
+        mixed_gap_rate=0.1,
+        mixed_channel_specific=0.35,
         window_length=97,
         stride=48,
         impute_stride=48,
@@ -416,7 +435,9 @@ def run_imputation_and_forecast(
             if "impute_stats_json" in payload.files:
                 impute_stats = json.loads(str(payload["impute_stats_json"]))
     else:
-        LOGGER.info("Imputing full series with %d CSDI draws (%s)", args.n_samples, protocol)
+        LOGGER.info(
+            "Imputing full series with %d CSDI draws (%s)", args.n_samples, protocol
+        )
         draws, impute_stats = impute_series(
             full_n,
             sampler,
@@ -438,9 +459,7 @@ def run_imputation_and_forecast(
         elif heldout_mask is not None:
             heldout_truth = normalizer.transform(values)
             imputation_crps = crps(draws[None], heldout_truth, mask=heldout_mask)
-            linear_crps = crps(
-                linear_norm[:, None], heldout_truth, mask=heldout_mask
-            )
+            linear_crps = crps(linear_norm[:, None], heldout_truth, mask=heldout_mask)
         ssl_crps = None
         if ssl_eval_mask is not None and np.asarray(ssl_eval_mask).any():
             ssl_targets = np.asarray(ssl_eval_mask, dtype=bool)
@@ -528,9 +547,7 @@ def run_imputation_and_forecast(
     finetuned_arms = {}
     if ENABLE_CHRONOS_FINETUNE and not args.skip_finetune:
         train_frames = {
-            "sparse": to_chronos_frame(
-                sparse_nan[:, :n_train], step=1, **frame_kwargs
-            ),
+            "sparse": to_chronos_frame(sparse_nan[:, :n_train], step=1, **frame_kwargs),
             "csdi_imputed": to_chronos_frame(
                 imputed[:, :n_train], step=1, **frame_kwargs
             ),
@@ -588,7 +605,9 @@ def run_imputation_and_forecast(
             continue
         score_mask = horizon_mask if natural_missing else None
         # Baselines use linear-filled history when values are naturally sparse.
-        history = linear_imputed[0, :origin] if natural_missing else dense_truth[0, :origin]
+        history = (
+            linear_imputed[0, :origin] if natural_missing else dense_truth[0, :origin]
+        )
         forecast_kwargs = dict(channels=channels, freq=series_freq, item_id=item_id)
         start = series_start + (origin - args.context) * delta
 
@@ -600,9 +619,7 @@ def run_imputation_and_forecast(
         )
         last_value = np.broadcast_to(history[-1][None, :], truth.shape)
         arm_scores["last_value"].append(
-            score_forecast(
-                truth, None, scale=scale, point=last_value, mask=score_mask
-            )
+            score_forecast(truth, None, scale=scale, point=last_value, mask=score_mask)
         )
 
         for name, series in context_arms.items():
@@ -666,9 +683,7 @@ def run_imputation_and_forecast(
         "seasonal_scale": scale,
         "n_origins": len(origins),
         "channels": channels,
-        "meta": {
-            k: v for k, v in meta.items() if k not in {"observed", "eval_mask"}
-        },
+        "meta": {k: v for k, v in meta.items() if k not in {"observed", "eval_mask"}},
         "enable_chronos_finetune": ENABLE_CHRONOS_FINETUNE,
         "versions": {
             "python": platform.python_version(),
@@ -713,8 +728,10 @@ def run(args) -> dict:
     if args.device == "mps" and not torch.backends.mps.is_available():
         raise ValueError("MPS unavailable")
     natural_missing = bool(getattr(args, "natural_missing", False))
-    if not natural_missing and args.missing_mode not in {"block", "random"}:
-        raise ValueError("self-sup runner supports missing-mode block or random")
+    if not natural_missing and args.missing_mode not in {"block", "random", "mixed"}:
+        raise ValueError(
+            "self-sup runner supports missing-mode block, random, or mixed"
+        )
 
     values, _times, meta = load_multivariate_dataset(args.data)
     channels = meta["channels"]
@@ -752,9 +769,7 @@ def run(args) -> dict:
     n_train, n_val = train_v.shape[1], val_v.shape[1]
 
     normalizer = fit_normalizer(train_v, observed=observed[:, :n_train])
-    train_n = np.where(
-        observed[:, :n_train], normalizer.transform(train_v), 0.0
-    )
+    train_n = np.where(observed[:, :n_train], normalizer.transform(train_v), 0.0)
     val_n = np.where(
         observed[:, n_train : n_train + n_val],
         normalizer.transform(val_v),
@@ -1006,7 +1021,9 @@ def run(args) -> dict:
         LOGGER.info("Training supervised baseline under the same base mask")
         sup_model = build_csdi(n_channels, args)
         if not train_sup_ok.any() or not val_sup_ok.any():
-            raise ValueError("No valid supervised windows under the current missing mask")
+            raise ValueError(
+                "No valid supervised windows under the current missing mask"
+            )
         # Rebuild windows aligned with filter above (already filtered).
         sup_model = fit_csdi_supervised(
             sup_model,
@@ -1064,9 +1081,21 @@ def parse_args(argv=None):
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument(
         "--missing-mode",
-        choices=("block", "random"),
+        choices=("block", "random", "mixed"),
         default=None,
         help="Synthetic base sparsity (ignored with --natural-missing presets)",
+    )
+    parser.add_argument(
+        "--mixed-gap-rate",
+        type=float,
+        default=None,
+        help="Extra irregular-gap rate for --missing-mode mixed",
+    )
+    parser.add_argument(
+        "--mixed-channel-specific",
+        type=float,
+        default=None,
+        help="Per-channel extra dropout probability for mixed masks",
     )
     parser.add_argument(
         "--natural-missing",
@@ -1178,6 +1207,8 @@ def parse_args(argv=None):
             args.data = Path("data/intel_lab.npz")
         elif args.preset == "beijing_air":
             args.data = Path("data/beijing_air.npz")
+        elif args.preset == "electricity_mixed":
+            args.data = Path("data/electricity.npz")
         elif args.preset == "bdg2":
             args.data = Path("data/bdg2.npz")
         elif args.preset == "metr_la":

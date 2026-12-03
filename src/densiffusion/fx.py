@@ -173,6 +173,74 @@ def build_observation_mask(
     raise ValueError("mode must be 'grid', 'block', or 'random'")
 
 
+def mixed_observation_mask(
+    length: int,
+    n_channels: int,
+    *,
+    block_length: int = 12,
+    observe_length: int = 12,
+    gap_rate: float = 0.2,
+    gap_lengths: np.ndarray | Sequence[int] | None = None,
+    channel_specific: float = 0.5,
+    seed: int = 0,
+) -> np.ndarray:
+    """Artificial missingness mixing shared blocks and irregular gaps.
+
+    Returns ``observed`` with shape ``(1, length, n_channels)`` (True = keep).
+    Shared block gaps match classic densify; additional gap runs are sometimes
+    shared across channels and sometimes channel-specific, approximating the
+    historical / gap families used by the SSL bandit.
+    """
+    positive_int("length", length)
+    positive_int("n_channels", n_channels)
+    positive_int("block_length", block_length)
+    positive_int("observe_length", observe_length)
+    if not 0.0 <= gap_rate < 1.0:
+        raise ValueError("gap_rate must be in [0, 1)")
+    if not 0.0 <= channel_specific <= 1.0:
+        raise ValueError("channel_specific must be in [0, 1]")
+    rng = np.random.default_rng(seed)
+    shared = block_observation_mask(
+        length, block_length=block_length, observe_length=observe_length
+    )
+    hidden = np.broadcast_to(shared[None, :, None], (1, length, n_channels)).copy()
+    lengths = (
+        np.asarray([4, 8, 12, 24], dtype=np.int64)
+        if gap_lengths is None
+        else np.asarray(gap_lengths, dtype=np.int64)
+    )
+    if lengths.size == 0 or (lengths < 1).any():
+        raise ValueError("gap_lengths must be positive")
+    mean_len = float(lengths.mean())
+    start_prob = 0.0 if gap_rate <= 0 else min(1.0, -np.log1p(-gap_rate) / mean_len)
+
+    def _paint(channels: np.ndarray) -> None:
+        starts = rng.random(length) < start_prob
+        run = rng.choice(lengths, size=length)
+        time = np.arange(length)
+        reach = np.maximum.accumulate(np.where(starts, time + run, 0))
+        gap_idx = np.flatnonzero(reach > time)
+        if gap_idx.size:
+            hidden[0, gap_idx[:, None], channels] = True
+
+    # Shared irregular gaps (historical-like outages across channels).
+    _paint(np.arange(n_channels))
+    # Extra channel-specific dropouts.
+    if channel_specific > 0:
+        for channel in range(n_channels):
+            if rng.random() < channel_specific:
+                _paint(np.array([channel]))
+
+    hidden[0, 0, :] = False
+    hidden[0, -1, :] = False
+    observed = ~hidden
+    if not observed.any() or not hidden.any():
+        raise ValueError("mixed mask must leave both observed and hidden cells")
+    if (observed.sum(axis=(1, 2)) < 2).any():
+        raise ValueError("mixed mask needs at least two observed cells")
+    return observed
+
+
 def sample_ssl_target_mask(
     available: np.ndarray,
     *,
@@ -516,9 +584,7 @@ def forecast_metrics(
             q_masked = {q: pred[mask] for q, pred in quantile_forecasts.items()}
             truth = y_true[mask]
             scores["wql"] = weighted_quantile_loss(truth, q_masked)
-            scores["sql"] = scaled_quantile_loss(
-                truth, q_masked, scale=scale
-            )
+            scores["sql"] = scaled_quantile_loss(truth, q_masked, scale=scale)
     return scores
 
 

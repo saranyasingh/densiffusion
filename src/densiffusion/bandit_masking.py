@@ -7,9 +7,11 @@ probe. A rate-only menu remains available via ``DiscreteRateBandit``.
 
 Default reward is absolute probe quality ``-probe_loss``.
 ``reward_mode="probe_progress"`` uses relative drop; ``grad_alignment`` uses
-train–probe gradient cosine. An optional ``easiness_penalty * (1 - rate)`` can
-be subtracted. Arm values are tracked with discounted means; Thompson sampling
-picks the next arm, with probability ``floor`` of uniform exploration.
+train–probe gradient cosine; ``forecast_probe`` mixes densify/SSL probe loss
+with a tiny local-impute → seasonal-naive forecast MAE. An optional
+``easiness_penalty * (1 - rate)`` can be subtracted. Arm values are tracked
+with discounted means; Thompson sampling picks the next arm, with probability
+``floor`` of uniform exploration.
 """
 
 from __future__ import annotations
@@ -17,7 +19,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable, Sequence
 from copy import deepcopy
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
@@ -27,7 +29,10 @@ from torch import Tensor, nn
 
 from densiffusion.conditioning import prepare_availability
 from densiffusion.contracts import Array, Mask, validate_array
+from densiffusion.fx import seasonal_naive_forecast
 from densiffusion.objectives import DenoisingBatch, Objective, noise_mse
+from densiffusion.pipeline import impute
+from densiffusion.samplers import DDPMSampler
 from densiffusion.training import TrainingConfig
 
 logger = logging.getLogger(__name__)
@@ -422,9 +427,101 @@ class Probe:
 
 
 type ProbeEvaluator = Callable[[Probe], float]
+type ForecastEvaluator = Callable[[], float]
 
 
-REWARD_MODES = ("probe_loss", "probe_progress", "grad_alignment")
+REWARD_MODES = (
+    "probe_loss",
+    "probe_progress",
+    "grad_alignment",
+    "forecast_probe",
+)
+
+
+@dataclass(frozen=True)
+class ForecastProbe:
+    """Fixed tiny forecast probe: local CSDI impute, then seasonal-naive.
+
+    For each origin, imputes only the length-``window`` segment ending at
+    ``origin + horizon`` (so the forecast horizon is covered), then scores
+    seasonal-naive MAE on selected channels against dense truth.
+    """
+
+    values: np.ndarray
+    observed: np.ndarray
+    origins: tuple[int, ...]
+    channels: tuple[int, ...]
+    horizon: int
+    season: int
+    window: int
+
+    def __post_init__(self) -> None:
+        values = validate_array(self.values, (1, None, None))
+        observed = np.asarray(self.observed, dtype=bool)
+        if observed.shape != values.shape:
+            raise ValueError("observed must match values shape")
+        if not self.origins:
+            raise ValueError("origins must be nonempty")
+        if not self.channels:
+            raise ValueError("channels must be nonempty")
+        if self.horizon < 1 or self.season < 1 or self.window < 1:
+            raise ValueError("horizon, season, and window must be positive")
+        if self.window < self.horizon + self.season:
+            raise ValueError("window must cover season of history plus horizon")
+        length, n_channels = values.shape[1], values.shape[2]
+        for origin in self.origins:
+            stop = int(origin) + self.horizon
+            start = stop - self.window
+            if start < 0 or stop > length:
+                raise ValueError(
+                    f"origin {origin} needs [{start}, {stop}) in [0, {length})"
+                )
+        if any(not 0 <= int(c) < n_channels for c in self.channels):
+            raise ValueError("channels out of range")
+
+
+def forecast_probe_mae(
+    model: nn.Module,
+    config: TrainingConfig,
+    probe: ForecastProbe,
+    *,
+    seed: int = 0,
+) -> float:
+    """Mean abs seasonal-naive forecast error after local single-draw imputes."""
+    sampler = DDPMSampler(model, replace(config, batch_size=1))
+    channels = np.asarray(probe.channels, dtype=np.int64)
+    errors: list[float] = []
+    for index, origin in enumerate(probe.origins):
+        stop = int(origin) + probe.horizon
+        start = stop - probe.window
+        segment = probe.values[:, start:stop]
+        hidden = ~probe.observed[:, start:stop]
+        if bool(hidden.all()) or not bool(hidden.any()):
+            continue
+        sparse = np.where(hidden, 0.0, segment)
+        draws = impute(
+            sparse,
+            sampler,
+            factor=1,
+            mask=hidden,
+            n_samples=1,
+            seed=int(seed + index),
+        )
+        imputed = draws[0, 0]
+        origin_rel = probe.window - probe.horizon
+        history = imputed[:origin_rel, :]
+        if history.shape[0] < probe.season:
+            continue
+        pred = seasonal_naive_forecast(
+            history, horizon=probe.horizon, season=probe.season
+        )
+        truth = probe.values[0, int(origin) : stop, :]
+        err = np.abs(pred[:, channels] - truth[:, channels]).mean()
+        if np.isfinite(err):
+            errors.append(float(err))
+    if not errors:
+        raise RuntimeError("forecast probe produced no finite scores")
+    return float(np.mean(errors))
 
 
 @dataclass
@@ -432,8 +529,14 @@ class BanditMaskController:
     """Pick a discrete mask arm per burst from a probe reward.
 
     Default arms are ``DEFAULT_FAMILY_ARMS`` (Bernoulli / uniform / gap /
-    historical / mix). ``reward_mode="probe_loss"`` (default): ``-probe_loss``.
-    ``probe_progress``: relative drop; ``grad_alignment``: train–probe cosine.
+    historical / mix). Reward modes (``--reward-mode``):
+
+    - ``probe_loss`` (default): ``-probe_loss``
+    - ``probe_progress``: relative drop in probe loss
+    - ``grad_alignment``: train–probe gradient cosine
+    - ``forecast_probe``: ``-((1-w)·probe_loss + w·forecast_mae)`` with a tiny
+      local-impute + seasonal-naive forecast probe
+
     Optional ``easiness_penalty * (1 - rate)`` (skipped for the uniform arm).
     """
 
@@ -444,6 +547,9 @@ class BanditMaskController:
     easiness_penalty: float = 0.0
     reward_mode: str = "probe_loss"
     alignment_last_params: int = 0
+    forecast_probe: ForecastProbe | None = None
+    forecast_weight: float = 0.5
+    forecast_evaluate: ForecastEvaluator | None = None
     arms: tuple[MaskArm, ...] = DEFAULT_FAMILY_ARMS
     rates: tuple[float, ...] = DEFAULT_DISCRETE_RATES
     include_uniform_arm: bool = True
@@ -461,6 +567,10 @@ class BanditMaskController:
             raise ValueError(f"reward_mode must be one of {REWARD_MODES}")
         if self.alignment_last_params < 0:
             raise ValueError("alignment_last_params must be nonnegative")
+        if not 0.0 <= float(self.forecast_weight) <= 1.0:
+            raise ValueError("forecast_weight must be in [0, 1]")
+        if self.reward_mode == "forecast_probe" and self.forecast_probe is None:
+            raise ValueError("forecast_probe reward requires a ForecastProbe")
         if self.lengths is None:
             self.lengths = np.array([1], dtype=np.int64)
         else:
@@ -517,12 +627,19 @@ class BanditMaskController:
         family = str(self.theta["family"])
         hist = float(self.theta["historical_prob"])
         easiness = 0.0 if self.theta["uniform"] else 1.0 - float(rate)
+        forecast_loss = None
         if self.reward_mode == "grad_alignment":
             if alignment is None or not np.isfinite(alignment):
                 raise RuntimeError("grad_alignment reward requires a finite alignment")
             score = float(alignment)
         elif self.reward_mode == "probe_progress":
             score = float(progress)
+        elif self.reward_mode == "forecast_probe":
+            if self.forecast_evaluate is None:
+                raise RuntimeError("forecast_probe reward requires forecast_evaluate")
+            forecast_loss = float(self.forecast_evaluate())
+            weight = float(self.forecast_weight)
+            score = -((1.0 - weight) * float(loss) + weight * forecast_loss)
         else:
             score = -float(loss)
         reward = score - self.easiness_penalty * easiness
@@ -538,6 +655,7 @@ class BanditMaskController:
                 "historical_prob": hist,
                 "uniform": bool(self.theta["uniform"]),
                 "probe_loss": float(loss),
+                "forecast_loss": forecast_loss,
                 "progress": float(progress),
                 "easiness": float(easiness),
                 "alignment": None if alignment is None else float(alignment),
@@ -551,11 +669,13 @@ class BanditMaskController:
             else f"{family}:rate={float(rate):.3f}:hist={hist:.2f}"
         )
         logger.info(
-            "bandit step=%d arm=%d %s probe=%.6g align=%s progress=%+.4f reward=%s%s",
+            "bandit step=%d arm=%d %s probe=%.6g forecast=%s align=%s "
+            "progress=%+.4f reward=%s%s",
             step,
             self.arm,
             arm_s,
             loss,
+            f"{forecast_loss:.6g}" if forecast_loss is not None else "n/a",
             f"{alignment:+.4f}" if alignment is not None else "n/a",
             progress,
             f"{reward:+.4f}" if learned else "warmup",
@@ -735,6 +855,17 @@ def train_with_bandit[T: nn.Module](
         optimizer.zero_grad(set_to_none=True)
         model.train(training)
         return float(_cosine(train_grad, probe_grad))
+
+    if controller is not None and controller.reward_mode == "forecast_probe":
+        if controller.forecast_probe is None:
+            raise ValueError("forecast_probe reward requires controller.forecast_probe")
+
+        def _forecast_evaluate(
+            _model=model, _config=config, _probe=controller.forecast_probe, _seed=seed
+        ) -> float:
+            return forecast_probe_mae(_model, _config, _probe, seed=_seed + 41)
+
+        controller.forecast_evaluate = _forecast_evaluate
 
     best_loss = float("inf")
     best_state = None

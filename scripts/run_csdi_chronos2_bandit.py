@@ -6,17 +6,20 @@ training targets are chosen online:
 - ``--mask-strategy bandit``: discounted Thompson over discrete mask arms.
   Default ``--arm-set family``: Bernoulli, CSDI-uniform, gap, historical, mix.
   ``--arm-set rates``: legacy Bernoulli-rate menu (+ optional uniform).
-  Default reward is absolute ``-probe_loss``.
+  Reward is selected by ``--reward-mode`` (``probe_loss``, ``probe_progress``,
+  ``grad_alignment``, or ``forecast_probe`` = mix of densify/SSL probe loss with
+  a tiny local-impute → seasonal-naive forecast MAE).
 - ``--mask-strategy fixed``: one Bernoulli ``rate`` for the whole run.
 - ``--mask-strategy uniform``: CSDI baseline — per-window rate ~ U(0, 1).
 
-The probe (bandit reward) is dense GT on base-missing cells when available
-(synthetic). On natural-missingness data (e.g. Beijing) it hides observed
-cells using historical copies of the dataset's own missingness patterns, so
-``-probe_loss`` scores gap-like imputation rather than Bernoulli speckles.
+Probes: densify base holes with dense GT for synthetic / ``electricity_mixed``;
+historical natural-hole overlays for true natural-missing data (Beijing).
 
-    PRESET=beijing_air sbatch scripts/cluster/csdi_impute_masking.sbatch \\
-        --bandit-masking
+Controlled experiment (artificial mix of blocks + irregular gaps on electricity):
+
+    PRESET=electricity_mixed DATA=data/electricity.npz sbatch \\
+        scripts/cluster/csdi_impute_masking.sbatch \\
+        --csdi-masking --bandit-masking
 """
 
 from __future__ import annotations
@@ -40,6 +43,7 @@ from densiffusion.bandit_masking import (
     BanditMaskController,
     DiscreteMaskBandit,
     DiscreteRateBandit,
+    ForecastProbe,
     MaskSampler,
     Probe,
     train_with_bandit,
@@ -51,6 +55,7 @@ from densiffusion.fx import (
     fit_normalizer,
     linear_fill,
     load_multivariate_dataset,
+    mixed_observation_mask,
 )
 from densiffusion.metrics import crps
 from densiffusion.samplers import DDPMSampler
@@ -87,16 +92,22 @@ def run(args) -> dict:
     if args.device == "mps" and not torch.backends.mps.is_available():
         raise ValueError("MPS unavailable")
     natural_missing = bool(args.natural_missing)
-    if not natural_missing and args.missing_mode not in {"block", "random"}:
-        raise ValueError("bandit runner supports missing-mode block or random")
+    if not natural_missing and args.missing_mode not in {"block", "random", "mixed"}:
+        raise ValueError("bandit runner supports missing-mode block, random, or mixed")
 
     values, _times, meta = load_multivariate_dataset(args.data)
     channels = meta["channels"]
     n_channels = values.shape[2]
     usable = values.shape[1]
-    if natural_missing or meta.get("natural_missing") or "observed" in meta:
+    artificial_mixed = (not natural_missing) and args.missing_mode == "mixed"
+    if (
+        natural_missing
+        or meta.get("natural_missing")
+        or ("observed" in meta and not artificial_mixed)
+    ):
         natural_missing = True
         args.natural_missing = True
+        artificial_mixed = False
         if "observed" not in meta:
             raise ValueError(
                 "natural-missing datasets must include an observed mask in the NPZ"
@@ -104,6 +115,17 @@ def run(args) -> dict:
         observed = np.asarray(meta["observed"], dtype=bool)[:, :usable]
         if observed.shape != values.shape:
             raise ValueError("observed mask shape mismatch")
+        hidden_time = ~observed
+    elif artificial_mixed:
+        observed = mixed_observation_mask(
+            usable,
+            n_channels,
+            block_length=args.block_length,
+            observe_length=args.observe_length,
+            gap_rate=float(getattr(args, "mixed_gap_rate", 0.2) or 0.2),
+            channel_specific=float(getattr(args, "mixed_channel_specific", 0.5) or 0.5),
+            seed=args.seed,
+        )
         hidden_time = ~observed
     else:
         hidden_time = build_observation_mask(
@@ -117,14 +139,22 @@ def run(args) -> dict:
         )
         observed = ~expand_mask(hidden_time, batch=1, channels=n_channels)
 
+    # Pattern-style SSL (historical/gap) for natural or artificial mixed masks.
+    pattern_ssl = bool(natural_missing or artificial_mixed)
+    # Densify CRPS only when base holes have true dense GT (synthetic / mixed).
+    score_base = not natural_missing
+
     train_v, val_v, _test_v = split_data(values, axis="time", **SPLITS)
     n_train, n_val = train_v.shape[1], val_v.shape[1]
     normalizer = fit_normalizer(train_v, observed=observed[:, :n_train])
-    train_n = np.where(observed[:, :n_train], normalizer.transform(train_v), 0.0)
+    dense_n = normalizer.transform(values)
+    train_n = np.where(observed[:, :n_train], dense_n[:, :n_train], 0.0)
     val_n = np.where(
-        observed[:, n_train : n_train + n_val], normalizer.transform(val_v), 0.0
+        observed[:, n_train : n_train + n_val],
+        dense_n[:, n_train : n_train + n_val],
+        0.0,
     )
-    full_n = np.where(observed, normalizer.transform(values), 0.0)
+    full_n = np.where(observed, dense_n, 0.0)
 
     def windows(series):
         return make_windows(
@@ -132,7 +162,7 @@ def run(args) -> dict:
         )
 
     def available(start, stop):
-        if natural_missing:
+        if pattern_ssl:
             return selfsup.windowed_available(
                 observed[:, start:stop], window=args.window_length, stride=args.stride
             )
@@ -149,14 +179,12 @@ def run(args) -> dict:
     val_windows, val_available = selfsup.keep_conditionable_windows(
         windows(val_n), available(n_train, n_train + n_val)
     )
-    shared_channels = not natural_missing
-    train_hidden = (
-        hidden_time[:, :n_train] if natural_missing else hidden_time[:n_train]
-    )
+    shared_channels = not pattern_ssl
+    train_hidden = hidden_time[:, :n_train] if pattern_ssl else hidden_time[:n_train]
     base_lengths = gap_lengths(train_hidden, max_length=args.ssl_max_gap)
 
     lengths = base_lengths if base_lengths.size else np.array([1], dtype=np.int64)
-    if natural_missing:
+    if pattern_ssl:
         donors = np.concatenate([train_available, val_available], axis=0)
         val_masks = MaskSampler(
             val_available, donors=donors, shared_channels=shared_channels
@@ -202,6 +230,8 @@ def run(args) -> dict:
         n_channels=n_channels,
         base_lengths=base_lengths,
         natural_missing=natural_missing,
+        artificial_mixed=artificial_mixed,
+        observed=observed,
         shared_channels=shared_channels,
     )
 
@@ -209,6 +239,16 @@ def run(args) -> dict:
     masks = MaskSampler(train_available, donors=donors, shared_channels=shared_channels)
     steps_per_epoch = math.ceil(len(train_windows) / args.batch_size)
     warmup_steps = int(args.warmup_fraction * args.epochs * steps_per_epoch)
+    forecast_probe = None
+    if args.mask_strategy == "bandit" and args.reward_mode == "forecast_probe":
+        forecast_probe = build_forecast_probe(
+            args,
+            dense_n=dense_n,
+            observed=observed,
+            n_train=n_train,
+            n_val=n_val,
+            n_channels=n_channels,
+        )
     controller = None
     fixed_theta = None
     train_mask_sampler = masks.uniform
@@ -232,6 +272,8 @@ def run(args) -> dict:
             easiness_penalty=args.easiness_penalty,
             reward_mode=args.reward_mode,
             alignment_last_params=args.alignment_last_params,
+            forecast_probe=forecast_probe,
+            forecast_weight=float(args.forecast_weight),
             arms=policy.arms,
             rates=tuple(args.discrete_rates),
             include_uniform_arm=args.include_uniform_arm,
@@ -319,6 +361,8 @@ def run(args) -> dict:
             meta=meta,
             ssl_eval=ssl_eval,
             natural_missing=natural_missing,
+            dense_n=dense_n,
+            score_base=score_base,
             test_start=n_train + n_val,
         )
     else:
@@ -351,6 +395,9 @@ def run(args) -> dict:
         if args.mask_strategy == "bandit" and args.arm_set == "family"
         else "bernoulli",
         "shared_channels": shared_channels,
+        "pattern_ssl": bool(pattern_ssl),
+        "artificial_mixed": bool(artificial_mixed),
+        "score_base": bool(score_base),
         "mean_base_gap_length": float(base_lengths.mean())
         if base_lengths.size
         else 1.0,
@@ -363,7 +410,18 @@ def run(args) -> dict:
         "include_uniform_arm": bool(args.include_uniform_arm),
         "warmup_steps": warmup_steps,
         "burst_batches": args.burst_batches,
+        "forecast_weight": float(args.forecast_weight)
+        if args.reward_mode == "forecast_probe"
+        else None,
     }
+    if forecast_probe is not None:
+        results["ssl_masks"]["forecast_probe"] = {
+            "origins": list(forecast_probe.origins),
+            "channels": list(forecast_probe.channels),
+            "horizon": int(forecast_probe.horizon),
+            "season": int(forecast_probe.season),
+            "window": int(forecast_probe.window),
+        }
     if controller is not None:
         results["ssl_masks"]["arms"] = [
             {
@@ -396,6 +454,52 @@ def run(args) -> dict:
     return results
 
 
+def build_forecast_probe(
+    args,
+    *,
+    dense_n,
+    observed,
+    n_train,
+    n_val,
+    n_channels,
+) -> ForecastProbe:
+    """Tiny fixed forecast probe on validation-time origins / few channels."""
+    horizon = int(getattr(args, "forecast_horizon", None) or args.horizon)
+    season = int(args.season)
+    window = int(args.window_length)
+    if window < horizon + season:
+        raise ValueError(
+            "window_length must be >= forecast_horizon + season for forecast_probe"
+        )
+    n_origins = int(getattr(args, "forecast_probe_origins", 3) or 3)
+    n_channels_probe = int(getattr(args, "forecast_probe_channels", 4) or 4)
+    # Origins inside validation (have dense GT ahead) with room for a window.
+    lo = max(n_train, window - horizon)
+    hi = n_train + n_val - horizon
+    if hi <= lo:
+        raise ValueError("validation split too short for forecast_probe origins")
+    rng = np.random.default_rng([args.seed, 11])
+    n_origins = min(n_origins, hi - lo)
+    origins = tuple(
+        int(x)
+        for x in np.sort(rng.choice(np.arange(lo, hi), size=n_origins, replace=False))
+    )
+    n_channels_probe = min(n_channels_probe, n_channels)
+    channels = tuple(
+        int(x)
+        for x in np.sort(rng.choice(n_channels, size=n_channels_probe, replace=False))
+    )
+    return ForecastProbe(
+        values=dense_n,
+        observed=observed,
+        origins=origins,
+        channels=channels,
+        horizon=horizon,
+        season=season,
+        window=window,
+    )
+
+
 def build_probe(
     args,
     *,
@@ -410,14 +514,15 @@ def build_probe(
     n_channels,
     base_lengths,
     natural_missing,
+    artificial_mixed,
+    observed,
     shared_channels,
 ) -> tuple[Probe, str]:
     """Build a fixed probe that matches the imputation task.
 
-    Synthetic missingness: dense ground truth with the base observation mask as
-    targets. Natural missingness: historical copies of the dataset's own
-    missingness patterns on observed cells, so ``-probe_loss`` scores
-    gap-like imputation with ground truth.
+    Synthetic / artificial-mixed: dense ground truth with the base observation
+    mask as densify targets. True natural missingness: historical copies of the
+    dataset's own holes on observed cells.
     """
     probe_rng = np.random.default_rng([args.seed, 3])
     if natural_missing:
@@ -455,12 +560,21 @@ def build_probe(
         window_length=args.window_length,
         stride=args.stride,
     )
-    targets = windowed_masks(
-        hidden_time[n_train : n_train + n_val],
-        window=args.window_length,
-        stride=args.stride,
-        channels=n_channels,
-    )
+    if artificial_mixed:
+        targets = selfsup.windowed_available(
+            (~observed)[:, n_train : n_train + n_val],
+            window=args.window_length,
+            stride=args.stride,
+        )
+        kind = "mixed_base_densify"
+    else:
+        targets = windowed_masks(
+            hidden_time[n_train : n_train + n_val],
+            window=args.window_length,
+            stride=args.stride,
+            channels=n_channels,
+        )
+        kind = "base_missing_dense"
     ok = targets.any(axis=(1, 2)) & (~targets).any(axis=(1, 2))
     if not ok.any():
         raise ValueError(
@@ -470,7 +584,7 @@ def build_probe(
     n = min(args.probe_windows, len(dense))
     idx = np.sort(probe_rng.choice(len(dense), size=n, replace=False))
     availability = np.ones_like(targets[idx], dtype=bool)
-    return Probe(dense[idx], targets[idx], availability), "base_missing_dense"
+    return Probe(dense[idx], targets[idx], availability), kind
 
 
 def score_imputation(
@@ -485,11 +599,13 @@ def score_imputation(
     meta,
     ssl_eval,
     natural_missing,
+    dense_n,
+    score_base,
     test_start,
 ) -> dict:
     """Impute the series and report CRPS (normalized units), no forecasting.
 
-    - ``base``: base-missing cells vs dense truth (synthetic missingness only),
+    - ``base``: base-missing cells vs dense truth (synthetic / mixed),
     - ``heldout``: the dataset's ``eval_mask`` cells vs ground truth (AQI-36),
     - ``ssl``: observed cells hidden by ``ssl_eval``, re-imputed and scored.
 
@@ -502,6 +618,7 @@ def score_imputation(
         if np.ndim(hidden_time) == 1
         else np.asarray(hidden_time, dtype=bool)
     )
+    truth = np.asarray(dense_n, dtype=np.float64)
     test = np.zeros(observed.shape, dtype=bool)
     test[:, test_start:] = True
     LOGGER.info("Imputing full series with %d CSDI draws", args.n_samples)
@@ -517,28 +634,28 @@ def score_imputation(
     linear = linear_fill(np.where(observed, full_n, 0.0), ~observed)
     imputation: dict[str, float | int] = {}
 
-    def score(name, csdi_draws, linear_fill_values, truth, mask):
+    def score(name, csdi_draws, linear_fill_values, truth_values, mask):
         for region, region_mask in (("all", mask), ("test", mask & test)):
             if not region_mask.any():
                 continue
             key = f"{name}_{region}"
             imputation[f"{key}_csdi_crps"] = float(
-                crps(csdi_draws[None], truth, mask=region_mask)
+                crps(csdi_draws[None], truth_values, mask=region_mask)
             )
             imputation[f"{key}_linear_crps"] = float(
-                crps(linear_fill_values[:, None], truth, mask=region_mask)
+                crps(linear_fill_values[:, None], truth_values, mask=region_mask)
             )
             imputation[f"{key}_n_cells"] = int(region_mask.sum())
 
-    if not natural_missing:
-        score("base", draws, linear, full_n, ~observed)
+    if score_base:
+        score("base", draws, linear, truth, ~observed)
     heldout = meta.get("eval_mask")
     if heldout is not None and np.asarray(heldout, dtype=bool).any():
         score(
             "heldout",
             draws,
             linear,
-            normalizer.transform(values),
+            truth,
             np.asarray(heldout, dtype=bool),
         )
 
@@ -555,14 +672,14 @@ def score_imputation(
     ssl_linear = linear_fill(
         np.where(observed & ~ssl_targets, full_n, 0.0), ~observed | ssl_targets
     )
-    score("ssl", ssl_draws, ssl_linear, full_n, ssl_targets)
+    score("ssl", ssl_draws, ssl_linear, truth, ssl_targets)
     imputation.update(imputation_skip_summary(impute_stats))
 
     np.savez_compressed(
         args.output / "imputed.npz",
         draws_norm=draws,
         ssl_draws_norm=ssl_draws,
-        target_norm=full_n,
+        target_norm=truth,
         observed=observed,
         ssl_targets=ssl_targets,
         mean=normalizer.mean,
@@ -573,6 +690,7 @@ def score_imputation(
         "mask_strategy": args.mask_strategy,
         "observed_fraction": float(observed.mean()),
         "natural_missing": bool(natural_missing),
+        "score_base": bool(score_base),
         "imputation": imputation,
         "meta": {k: v for k, v in meta.items() if k not in {"observed", "eval_mask"}},
         "versions": {
@@ -601,10 +719,11 @@ def plot_history(history: list[dict], path: Path) -> None:
         ("rate", "mask rate (NaN=uniform)"),
         ("historical_prob", "historical probability"),
         ("probe_loss", "probe loss"),
+        ("forecast_loss", "forecast probe MAE"),
         ("progress", "probe progress"),
         ("reward", "bandit reward"),
     ]
-    fig, axes = plt.subplots(len(panels), 1, figsize=(8, 13), sharex=True)
+    fig, axes = plt.subplots(len(panels), 1, figsize=(8, 15), sharex=True)
     explored = np.array([row["explored"] for row in history])
     for ax, (key, label) in zip(axes, panels, strict=True):
         ys = np.array([np.nan if row.get(key) is None else row[key] for row in history])
@@ -647,9 +766,41 @@ def parse_args(argv=None):
     )
     parser.add_argument(
         "--reward-mode",
-        choices=("probe_loss", "probe_progress", "grad_alignment"),
+        choices=(
+            "probe_loss",
+            "probe_progress",
+            "grad_alignment",
+            "forecast_probe",
+        ),
         default="probe_loss",
-        help="Bandit reward: -probe_loss (default), relative drop, or grad cosine",
+        help=(
+            "Bandit reward flag: -probe_loss (default), relative drop, "
+            "grad cosine, or mix of probe loss + tiny local-impute forecast MAE"
+        ),
+    )
+    parser.add_argument(
+        "--forecast-weight",
+        type=float,
+        default=0.5,
+        help="With --reward-mode forecast_probe: weight on forecast MAE in [0, 1]",
+    )
+    parser.add_argument(
+        "--forecast-probe-origins",
+        type=int,
+        default=3,
+        help="Number of fixed validation origins in the tiny forecast probe",
+    )
+    parser.add_argument(
+        "--forecast-probe-channels",
+        type=int,
+        default=4,
+        help="Number of channels scored in the tiny forecast probe",
+    )
+    parser.add_argument(
+        "--forecast-horizon",
+        type=int,
+        default=None,
+        help="Forecast probe horizon (defaults to preset --horizon)",
     )
     parser.add_argument(
         "--alignment-last-params",
@@ -710,6 +861,12 @@ def parse_args(argv=None):
         parser.error("--easiness-penalty must be finite and nonnegative")
     if ours.alignment_last_params < 0:
         parser.error("--alignment-last-params must be nonnegative")
+    if not 0.0 <= ours.forecast_weight <= 1.0:
+        parser.error("--forecast-weight must be in [0, 1]")
+    if ours.forecast_probe_origins < 1 or ours.forecast_probe_channels < 1:
+        parser.error("--forecast-probe-origins/channels must be positive")
+    if ours.forecast_horizon is not None and ours.forecast_horizon < 1:
+        parser.error("--forecast-horizon must be positive")
     if not 0.0 < ours.fixed_rate < 1.0:
         parser.error("--fixed-rate must be in (0, 1)")
     for key, value in vars(ours).items():
