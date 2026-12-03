@@ -1015,10 +1015,10 @@ def parse_args(argv=None):
     parser.add_argument(
         "--arm-set",
         choices=("family", "rates", "pristi"),
-        default="family",
+        default=None,
         help=(
-            "Bandit menu: CSDI-style families (default), legacy Bernoulli rates, "
-            "or PriSTI paper point/block/hybrid arms"
+            "Bandit menu: CSDI-style families (default unless --imputer pristi), "
+            "legacy Bernoulli rates, or PriSTI paper point/block/hybrid arms"
         ),
     )
     parser.add_argument(
@@ -1107,10 +1107,16 @@ def parse_args(argv=None):
         parser.error("--pristi-hybrid-historical-prob must be in [0, 1]")
     for key, value in vars(ours).items():
         setattr(args, key, value)
-    # Sensible PriSTI defaults: paper hybrid baseline + PriSTI arm menu for bandit.
-    if getattr(args, "imputer", "csdi") == "pristi" and args.arm_set == "family":
-        if args.mask_strategy in ("bandit", "replay"):
+    # Sensible PriSTI defaults: paper hybrid baseline + PriSTI arm menu for bandit,
+    # but only when --arm-set wasn't explicitly passed.
+    if args.arm_set is None:
+        if getattr(args, "imputer", "csdi") == "pristi" and args.mask_strategy in (
+            "bandit",
+            "replay",
+        ):
             args.arm_set = "pristi"
+        else:
+            args.arm_set = "family"
     return args
 
 
