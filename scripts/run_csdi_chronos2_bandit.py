@@ -509,6 +509,11 @@ def run(args) -> dict:
         if base_lengths.size
         else 1.0,
         "probe_kind": probe_kind,
+        "bandit_probe": getattr(args, "bandit_probe", "auto"),
+        "probe_ssl_style": getattr(args, "probe_ssl_style", None)
+        if getattr(args, "bandit_probe", "auto") == "ssl_heldout"
+        or str(probe_kind).startswith("ssl_heldout")
+        else None,
         "probe_windows": int(len(probe.values)),
         "easiness_penalty": float(args.easiness_penalty),
         "reward_mode": args.reward_mode,
@@ -612,6 +617,54 @@ def build_forecast_probe(
     )
 
 
+def _ssl_heldout_probe(
+    *,
+    args,
+    val_windows,
+    val_available,
+    train_available,
+    base_lengths,
+    shared_channels,
+    kind: str,
+) -> tuple[Probe, str]:
+    """Fixed SSL targets on observed cells (aligned with ``ssl_*`` CRPS)."""
+    probe_rng = np.random.default_rng([args.seed, 3])
+    donors = np.concatenate([train_available, val_available], axis=0)
+    masks = MaskSampler(val_available, donors=donors, shared_channels=shared_channels)
+    lengths = base_lengths if base_lengths.size else np.array([1], dtype=np.int64)
+    style = str(getattr(args, "probe_ssl_style", "historical") or "historical")
+    indices = np.arange(len(val_available))
+    if style == "pristi_hybrid":
+        hist = float(getattr(args, "pristi_hybrid_historical_prob", 0.0) or 0.0)
+        targets = masks.pristi_hybrid(indices, probe_rng, historical_prob=hist)
+    elif style == "point":
+        targets = masks.point(indices, probe_rng)
+    elif style == "bernoulli":
+        targets = masks.bernoulli(indices, probe_rng, rate=float(args.ssl_mask_rate))
+    else:
+        # historical (default): same family as natural-missing probes / pattern SSL eval
+        targets = masks.sample(
+            indices,
+            probe_rng,
+            rate=args.ssl_mask_rate,
+            lengths=lengths,
+            historical_prob=1.0,
+        )
+    ok = targets.any(axis=(1, 2)) & (val_available & ~targets).any(axis=(1, 2))
+    if not ok.any():
+        raise ValueError(
+            "No validation windows with SSL-heldout targets and conditioning"
+        )
+    windows, targets, available = (
+        val_windows[ok],
+        targets[ok],
+        val_available[ok],
+    )
+    n = min(args.probe_windows, len(windows))
+    idx = np.sort(probe_rng.choice(len(windows), size=n, replace=False))
+    return Probe(windows[idx], targets[idx], available[idx]), kind
+
+
 def build_probe(
     args,
     *,
@@ -630,42 +683,38 @@ def build_probe(
     observed,
     shared_channels,
 ) -> tuple[Probe, str]:
-    """Build a fixed probe that matches the imputation task.
+    """Build a fixed probe for bandit rewards.
 
-    Synthetic / artificial patterns: dense ground truth with the base observation
-    mask as densify targets. True natural missingness: historical copies of the
-    dataset's own holes on observed cells.
+    ``--bandit-probe``:
+    - ``auto``: natural → SSL historical; synthetic → densify base holes
+    - ``densify``: dense GT + base-missing targets (needs dense truth)
+    - ``ssl_heldout``: hide observed cells (aligned with ``ssl_*`` eval)
     """
-    probe_rng = np.random.default_rng([args.seed, 3])
+    probe_task = str(getattr(args, "bandit_probe", "auto") or "auto")
+    if probe_task not in {"auto", "densify", "ssl_heldout"}:
+        raise ValueError(f"unknown bandit probe {probe_task!r}")
+
+    use_ssl = probe_task == "ssl_heldout" or (
+        probe_task == "auto" and natural_missing
+    )
+    if use_ssl:
+        kind = (
+            "natural_historical"
+            if natural_missing and probe_task == "auto"
+            else f"ssl_heldout_{getattr(args, 'probe_ssl_style', 'historical')}"
+        )
+        return _ssl_heldout_probe(
+            args=args,
+            val_windows=val_windows,
+            val_available=val_available,
+            train_available=train_available,
+            base_lengths=base_lengths,
+            shared_channels=shared_channels,
+            kind=kind,
+        )
+
     if natural_missing:
-        donors = np.concatenate([train_available, val_available], axis=0)
-        masks = MaskSampler(
-            val_available, donors=donors, shared_channels=shared_channels
-        )
-        lengths = base_lengths if base_lengths.size else np.array([1], dtype=np.int64)
-        targets = masks.sample(
-            np.arange(len(val_available)),
-            probe_rng,
-            rate=args.ssl_mask_rate,
-            lengths=lengths,
-            historical_prob=1.0,
-        )
-        ok = targets.any(axis=(1, 2)) & (val_available & ~targets).any(axis=(1, 2))
-        if not ok.any():
-            raise ValueError(
-                "No validation windows with natural-pattern targets and conditioning"
-            )
-        windows, targets, available = (
-            val_windows[ok],
-            targets[ok],
-            val_available[ok],
-        )
-        n = min(args.probe_windows, len(windows))
-        idx = np.sort(probe_rng.choice(len(windows), size=n, replace=False))
-        return (
-            Probe(windows[idx], targets[idx], available[idx]),
-            "natural_historical",
-        )
+        raise ValueError("--bandit-probe densify requires dense ground truth")
 
     dense = make_windows(
         normalizer.transform(val_v),
@@ -694,6 +743,7 @@ def build_probe(
         )
     dense, targets = dense[ok], targets[ok]
     n = min(args.probe_windows, len(dense))
+    probe_rng = np.random.default_rng([args.seed, 3])
     idx = np.sort(probe_rng.choice(len(dense), size=n, replace=False))
     availability = np.ones_like(targets[idx], dtype=bool)
     return Probe(dense[idx], targets[idx], availability), kind
@@ -884,6 +934,21 @@ def parse_args(argv=None):
             "With --mask-strategy pristi_hybrid: chance the non-point half uses "
             "historical missingness (else block). 0≈traffic-block, 1≈AQI"
         ),
+    )
+    parser.add_argument(
+        "--bandit-probe",
+        choices=("auto", "densify", "ssl_heldout"),
+        default="auto",
+        help=(
+            "Bandit reward probe: auto (densify on synthetic / SSL on natural), "
+            "densify (base holes vs dense GT), or ssl_heldout (hide observed cells)"
+        ),
+    )
+    parser.add_argument(
+        "--probe-ssl-style",
+        choices=("historical", "pristi_hybrid", "point", "bernoulli"),
+        default="historical",
+        help="Target family for --bandit-probe ssl_heldout (default historical)",
     )
     parser.add_argument(
         "--fixed-rate",

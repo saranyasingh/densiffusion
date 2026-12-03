@@ -31,6 +31,10 @@
 #   PRESET=electricity_channel DATA=data/electricity.npz sbatch \
 #       scripts/cluster/csdi_impute_masking.sbatch --bandit-masking
 #   PRESET=electricity_longgap|electricity_seasonal|electricity_burst ...
+#   # SSL-heldout bandit probe (aligned with ssl_* CRPS) on electricity_mixed:
+#   PRESET=electricity_mixed DATA=data/electricity.npz sbatch \
+#       scripts/cluster/csdi_impute_masking.sbatch --csdi-masking --bandit-masking \
+#       --bandit-probe ssl_heldout --probe-ssl-style historical
 #   PRESET=intel_lab sbatch scripts/cluster/csdi_impute_masking.sbatch \
 #       --replay-masking \
 #       --replay-schedule densiffusion_results/intel_lab_impute_bandit_65880820/results.json

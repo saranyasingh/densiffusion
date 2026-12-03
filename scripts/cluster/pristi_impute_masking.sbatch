@@ -16,6 +16,11 @@
 #       scripts/cluster/pristi_impute_masking.sbatch \
 #       --pristi-masking --bandit-masking \
 #       --pristi-hybrid-historical-prob 1.0
+#   # SSL-heldout bandit probe (aligned with ssl_* CRPS):
+#   PRESET=electricity_mixed DATA=data/electricity.npz sbatch \
+#       scripts/cluster/pristi_impute_masking.sbatch \
+#       --pristi-masking --bandit-masking \
+#       --bandit-probe ssl_heldout --probe-ssl-style historical
 #
 # Results: outputs/<preset>_pristi_impute_<pristi|bandit|csdi>_<jobid>/results.json
 
