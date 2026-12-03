@@ -4,8 +4,8 @@
 #
 #   --csdi-masking    CSDI's random strategy: per-window rate ~ U(0, 1)
 #   --bandit-masking  discounted GP Thompson bandit picks rate / gap length /
-#                     historical probability every burst; reward = probe
-#                     progress − λ·(1−rate) on a test-like probe
+#                     historical probability every burst; reward = −probe_loss
+#                     on a test-like probe (default burst 250 steps)
 #
 # Pass one flag, or both to run the two back to back in one job. Anything
 # after the flags goes to scripts/run_csdi_chronos2_bandit.py.

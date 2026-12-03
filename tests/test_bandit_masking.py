@@ -218,12 +218,25 @@ def test_end_to_end_records_bursts_and_learns(tmp_path):
     for row in controller.history:
         assert row["easiness"] == pytest.approx(1.0 - row["rate"])
         assert row["reward"] == pytest.approx(
-            row["progress"] - controller.easiness_penalty * row["easiness"]
+            -row["probe_loss"] - controller.easiness_penalty * row["easiness"]
         )
 
 
-def test_easiness_penalty_penalizes_low_rates():
-    values, available, validation_mask, soft = _setup(burst=2)
+def test_reward_is_negative_probe_loss():
+    _, _, _, controller = _setup(burst=2)
+    controller._set(np.array([0.5, 0.5, 0.5]), explored=False)
+    controller._last_loss = 1.0
+
+    def evaluate(_probe):
+        return 0.4
+
+    controller.on_step(2, evaluate)
+    assert controller.history[0]["reward"] == pytest.approx(-0.4)
+    assert controller.history[0]["progress"] == pytest.approx(0.6)
+
+
+def test_easiness_penalty_still_optional():
+    _, _, _, soft = _setup(burst=2)
     _, _, _, hard = _setup(burst=2)
     soft.easiness_penalty = 0.0
     hard.easiness_penalty = 1.0
@@ -236,11 +249,11 @@ def test_easiness_penalty_penalizes_low_rates():
 
     soft.on_step(2, evaluate)
     hard.on_step(2, evaluate)
-    assert soft.history[0]["progress"] == pytest.approx(hard.history[0]["progress"])
-    assert soft.history[0]["reward"] > hard.history[0]["reward"]
+    assert soft.history[0]["reward"] == pytest.approx(-0.9)
     assert hard.history[0]["reward"] == pytest.approx(
-        hard.history[0]["progress"] - (1.0 - hard.history[0]["rate"])
+        -0.9 - (1.0 - hard.history[0]["rate"])
     )
+    assert soft.history[0]["reward"] > hard.history[0]["reward"]
 
 
 def test_warmup_records_no_rewards():

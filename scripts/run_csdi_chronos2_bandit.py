@@ -5,9 +5,8 @@ SSL target masks come from ``densiffusion.bandit_masking``:
 
 - ``--mask-strategy bandit``: a discounted GP Thompson bandit picks the mask
   rate, gap-length multiplier and historical probability every burst. Reward
-  is relative probe-loss drop minus an easiness penalty on low mask rates.
-  The probe matches the imputation task: dense GT on base-missing cells when
-  available, otherwise gap-shaped SSL targets on observed cells.
+  is absolute probe quality (``-probe_loss``) on a test-like probe: dense GT
+  on base-missing cells when available, otherwise gap-shaped SSL targets.
 - ``--mask-strategy uniform``: CSDI's random masks (per-window rate ~ U(0, 1)).
 
 All flags of the self-sup runner are accepted too.
@@ -524,8 +523,8 @@ def plot_history(history: list[dict], path: Path) -> None:
         ("gap_multiplier", "gap-length multiplier"),
         ("historical_prob", "historical probability"),
         ("probe_loss", "probe loss"),
-        ("progress", "probe progress"),
-        ("reward", "reward (progress − λ·easiness)"),
+        ("progress", "probe progress (diagnostic)"),
+        ("reward", "reward (−probe_loss)"),
     ]
     fig, axes = plt.subplots(len(panels), 1, figsize=(8, 13), sharex=True)
     explored = np.array([row["explored"] for row in history])
@@ -554,7 +553,12 @@ def parse_args(argv=None):
     parser.add_argument(
         "--mask-strategy", choices=("bandit", "uniform"), default="bandit"
     )
-    parser.add_argument("--burst-batches", type=int, default=50)
+    parser.add_argument(
+        "--burst-batches",
+        type=int,
+        default=250,
+        help="Optimizer steps per arm before scoring absolute probe loss",
+    )
     parser.add_argument("--discount", type=float, default=0.95)
     parser.add_argument("--floor", type=float, default=0.1)
     parser.add_argument("--warmup-fraction", type=float, default=0.1)
@@ -565,8 +569,8 @@ def parse_args(argv=None):
     parser.add_argument(
         "--easiness-penalty",
         type=float,
-        default=0.1,
-        help="Subtract λ·(1−rate) from probe progress when scoring bandit arms",
+        default=0.0,
+        help="Optional subtract λ·(1−rate) from −probe_loss (off by default)",
     )
     parser.add_argument(
         "--impute-only",
