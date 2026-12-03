@@ -1,0 +1,533 @@
+"""Self-supervised CSDI with bandit-chosen SSL masks, then Chronos-2 forecast.
+
+Same data, model and evaluation as ``run_csdi_chronos2_selfsup.py``, but the
+SSL target masks come from ``densiffusion.bandit_masking``:
+
+- ``--mask-strategy bandit``: a discounted GP Thompson bandit picks the mask
+  rate, gap-length multiplier and historical probability every burst, scored
+  by the relative probe-loss drop. The probe is validation windows with
+  hide patterns borrowed from the whole series' missingness.
+- ``--mask-strategy uniform``: CSDI's random masks (per-window rate ~ U(0, 1)).
+
+All flags of the self-sup runner are accepted too.
+
+    uv run --extra research --extra chronos python \
+        scripts/run_csdi_chronos2_bandit.py \
+        --data data/electricity.npz \
+        --output outputs/elec_bandit_block \
+        --missing-mode block --device cuda
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import math
+import platform
+import sys
+import time
+from dataclasses import replace
+from pathlib import Path
+
+import numpy as np
+import torch
+
+from densiffusion.bandit_masking import (
+    BanditMaskController,
+    DiscountedGPThompson,
+    MaskPolicySpace,
+    MaskSampler,
+    Probe,
+    train_with_bandit,
+)
+from densiffusion.data import make_windows, split_data
+from densiffusion.fx import (
+    build_observation_mask,
+    expand_mask,
+    fit_normalizer,
+    linear_fill,
+    load_multivariate_dataset,
+)
+from densiffusion.metrics import crps
+from densiffusion.samplers import DDPMSampler
+from densiffusion.ssl_masks import SSLMaskSampler, gap_lengths
+from densiffusion.training import TrainingConfig
+
+_SCRIPTS = Path(__file__).resolve().parent
+if str(_SCRIPTS) not in sys.path:
+    sys.path.insert(0, str(_SCRIPTS))
+import run_csdi_chronos2_selfsup as selfsup  # noqa: E402
+from run_csdi_chronos2 import (  # noqa: E402
+    SPLITS,
+    imputation_skip_summary,
+    impute_series,
+    write_json,
+)
+
+LOGGER = logging.getLogger("csdi_chronos2_bandit")
+
+
+def run(args) -> dict:
+    args.output.mkdir(parents=True, exist_ok=True)
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s %(message)s",
+        handlers=[
+            logging.FileHandler(args.output / "training.log"),
+            logging.StreamHandler(),
+        ],
+    )
+    started = time.time()
+    torch.manual_seed(args.seed)
+    if args.device == "mps" and not torch.backends.mps.is_available():
+        raise ValueError("MPS unavailable")
+    natural_missing = bool(args.natural_missing)
+    if not natural_missing and args.missing_mode not in {"block", "random"}:
+        raise ValueError("bandit runner supports missing-mode block or random")
+
+    values, _times, meta = load_multivariate_dataset(args.data)
+    channels = meta["channels"]
+    n_channels = values.shape[2]
+    usable = values.shape[1]
+    if natural_missing or meta.get("natural_missing") or "observed" in meta:
+        natural_missing = True
+        args.natural_missing = True
+        if "observed" not in meta:
+            raise ValueError(
+                "natural-missing datasets must include an observed mask in the NPZ"
+            )
+        observed = np.asarray(meta["observed"], dtype=bool)[:, :usable]
+        if observed.shape != values.shape:
+            raise ValueError("observed mask shape mismatch")
+        hidden_time = ~observed
+    else:
+        hidden_time = build_observation_mask(
+            usable,
+            mode=args.missing_mode,
+            sparse_step=args.sparse_step,
+            block_length=args.block_length,
+            observe_length=args.observe_length,
+            keep_probability=args.keep_probability,
+            seed=args.seed,
+        )
+        observed = ~expand_mask(hidden_time, batch=1, channels=n_channels)
+
+    train_v, val_v, _test_v = split_data(values, axis="time", **SPLITS)
+    n_train, n_val = train_v.shape[1], val_v.shape[1]
+    normalizer = fit_normalizer(train_v, observed=observed[:, :n_train])
+    train_n = np.where(observed[:, :n_train], normalizer.transform(train_v), 0.0)
+    val_n = np.where(
+        observed[:, n_train : n_train + n_val], normalizer.transform(val_v), 0.0
+    )
+    full_n = np.where(observed, normalizer.transform(values), 0.0)
+
+    def windows(series):
+        return make_windows(
+            series, window_length=args.window_length, stride=args.stride
+        )
+
+    def available(start, stop):
+        if natural_missing:
+            return selfsup.windowed_available(
+                observed[:, start:stop], window=args.window_length, stride=args.stride
+            )
+        return selfsup.windowed_available(
+            ~hidden_time[start:stop],
+            window=args.window_length,
+            stride=args.stride,
+            channels=n_channels,
+        )
+
+    train_windows, train_available = selfsup.keep_conditionable_windows(
+        windows(train_n), available(0, n_train)
+    )
+    val_windows, val_available = selfsup.keep_conditionable_windows(
+        windows(val_n), available(n_train, n_train + n_val)
+    )
+    donors = available(0, n_train + n_val)
+    shared_channels = not natural_missing
+    train_hidden = (
+        hidden_time[:, :n_train] if natural_missing else hidden_time[:n_train]
+    )
+    base_lengths = gap_lengths(train_hidden, max_length=args.ssl_max_gap)
+
+    def gap_sampler(availability):
+        return SSLMaskSampler(
+            availability,
+            rate=args.ssl_mask_rate,
+            strategy="gap",
+            lengths=base_lengths,
+            shared_channels=shared_channels,
+        )
+
+    val_ssl = gap_sampler(val_available)(
+        np.arange(len(val_available)), np.random.default_rng(args.seed + 1)
+    )
+    ssl_eval = gap_sampler(observed)(
+        np.array([0]), np.random.default_rng(args.seed + 99)
+    )
+
+    probe_rng = np.random.default_rng([args.seed, 3])
+    probe_idx = np.sort(
+        probe_rng.choice(
+            len(val_windows),
+            size=min(args.probe_windows, len(val_windows)),
+            replace=False,
+        )
+    )
+    probe_masks = MaskSampler(
+        val_available[probe_idx], donors=donors, shared_channels=shared_channels
+    )
+    probe = Probe(
+        val_windows[probe_idx],
+        probe_masks.sample(
+            np.arange(len(probe_idx)),
+            probe_rng,
+            rate=args.ssl_mask_rate,
+            lengths=base_lengths if base_lengths.size else np.array([1]),
+            historical_prob=1.0,
+        ),
+        val_available[probe_idx],
+    )
+
+    masks = MaskSampler(train_available, shared_channels=shared_channels)
+    steps_per_epoch = math.ceil(len(train_windows) / args.batch_size)
+    warmup_steps = int(args.warmup_fraction * args.epochs * steps_per_epoch)
+    controller = None
+    train_mask_sampler = masks.uniform
+    if args.mask_strategy == "bandit":
+        controller = BanditMaskController(
+            masks,
+            probe,
+            base_lengths=base_lengths,
+            max_gap=args.ssl_max_gap,
+            burst_batches=args.burst_batches,
+            warmup_steps=warmup_steps,
+            space=MaskPolicySpace(rate_min=args.rate_min, rate_max=args.rate_max),
+            policy=DiscountedGPThompson(
+                lengthscale=args.lengthscale,
+                discount=args.discount,
+                floor=args.floor,
+            ),
+            seed=args.seed,
+        )
+        train_mask_sampler = controller.sampler
+
+    LOGGER.info(
+        "%s bandit-runner strategy=%s natural=%s: T=%d C=%d; windows train/val/probe="
+        "%d/%d/%d; probe target fraction=%.3f; steps=%d (warmup %d, burst %d)",
+        meta.get("dataset", "series"),
+        args.mask_strategy,
+        natural_missing,
+        usable,
+        n_channels,
+        len(train_windows),
+        len(val_windows),
+        len(probe_idx),
+        float(probe.targets.sum() / probe.availability.sum()),
+        args.epochs * steps_per_epoch,
+        warmup_steps,
+        args.burst_batches,
+    )
+
+    config = TrainingConfig(
+        epochs=args.epochs,
+        batch_size=args.batch_size,
+        learning_rate=args.learning_rate,
+        diffusion_steps=args.diffusion_steps,
+        beta_start=args.beta_start,
+        beta_end=args.beta_end,
+        schedule=args.schedule,
+        weight_decay=args.weight_decay,
+        lr_decay_fractions=tuple(args.lr_decay_fractions),
+        lr_decay_factor=args.lr_decay_factor,
+        validation_steps=args.validation_steps,
+        validation_interval=args.validation_interval,
+        device=args.device,
+    )
+    model = selfsup.build_csdi(n_channels, args)
+    checkpoint = args.output / "csdi.pt"
+    if checkpoint.exists():
+        LOGGER.info("Loading CSDI checkpoint %s", checkpoint)
+        state = torch.load(checkpoint, map_location=config.device, weights_only=False)
+        model.to(config.device).load_state_dict(state["model_state_dict"])
+        model.eval()
+    else:
+        model = train_with_bandit(
+            model,
+            train_windows,
+            val_windows,
+            train_availability=train_available,
+            validation_availability=val_available,
+            validation_mask=val_ssl,
+            train_mask_sampler=train_mask_sampler,
+            controller=controller,
+            config=config,
+            seed=args.seed,
+            checkpoint=checkpoint,
+        )
+
+    sampler = DDPMSampler(model, replace(config, batch_size=args.sample_batch_size))
+    if args.impute_only:
+        results = score_imputation(
+            args,
+            sampler,
+            values=values,
+            full_n=full_n,
+            observed=observed,
+            hidden_time=hidden_time,
+            normalizer=normalizer,
+            meta=meta,
+            ssl_eval=ssl_eval,
+            natural_missing=natural_missing,
+            test_start=n_train + n_val,
+        )
+    else:
+        results = selfsup.run_imputation_and_forecast(
+            output=args.output,
+            sampler=sampler,
+            protocol="selfsup",
+            args=args,
+            values=values,
+            full_n=full_n,
+            train_v=train_v,
+            n_train=n_train,
+            n_val=n_val,
+            hidden_time=hidden_time,
+            observed=observed,
+            normalizer=normalizer,
+            channels=channels,
+            series_start=np.datetime64(meta["start"]),
+            series_freq=meta.get("freq", "D"),
+            item_id=meta.get("item_id", "series"),
+            meta=meta,
+            usable=usable,
+            ssl_eval_mask=ssl_eval,
+            natural_missing=natural_missing,
+        )
+    results["ssl_masks"] = {
+        "strategy": args.mask_strategy,
+        "shared_channels": shared_channels,
+        "mean_base_gap_length": float(base_lengths.mean())
+        if base_lengths.size
+        else 1.0,
+        "probe_windows": int(len(probe_idx)),
+        "warmup_steps": warmup_steps,
+        "burst_batches": args.burst_batches,
+    }
+    if controller is not None:
+        results["ssl_masks"].update(
+            best_theta=controller.best_theta(), history=controller.history
+        )
+        plot_history(controller.history, args.output / "bandit.png")
+    results["elapsed_sec"] = time.time() - started
+    write_json(args.output / "results.json", results)
+    if args.impute_only:
+        LOGGER.info("Imputation CRPS:\n%s", json.dumps(results["imputation"], indent=2))
+        return results
+    LOGGER.info("Bandit results:\n%s", json.dumps(results["forecast"], indent=2))
+
+    try:
+        from plot_csdi_chronos2_results import main as plot_main
+
+        plot_main(["--run", str(args.output)])
+    except Exception as exc:  # plotting is best-effort
+        LOGGER.warning("Skipping result plots (%s)", exc)
+    return results
+
+
+def score_imputation(
+    args,
+    sampler,
+    *,
+    values,
+    full_n,
+    observed,
+    hidden_time,
+    normalizer,
+    meta,
+    ssl_eval,
+    natural_missing,
+    test_start,
+) -> dict:
+    """Impute the series and report CRPS (normalized units), no forecasting.
+
+    - ``base``: base-missing cells vs dense truth (synthetic missingness only),
+    - ``heldout``: the dataset's ``eval_mask`` cells vs ground truth (AQI-36),
+    - ``ssl``: observed cells hidden by ``ssl_eval``, re-imputed and scored.
+
+    Each is reported over the whole series and over the test split only, for
+    CSDI draws and a linear-interpolation baseline.
+    """
+    n_channels = full_n.shape[2]
+    base_hidden = (
+        expand_mask(hidden_time, batch=1, channels=n_channels)
+        if np.ndim(hidden_time) == 1
+        else np.asarray(hidden_time, dtype=bool)
+    )
+    test = np.zeros(observed.shape, dtype=bool)
+    test[:, test_start:] = True
+    LOGGER.info("Imputing full series with %d CSDI draws", args.n_samples)
+    draws, impute_stats = impute_series(
+        full_n,
+        sampler,
+        hidden_time=hidden_time,
+        window=args.window_length,
+        stride=args.impute_stride,
+        n_samples=args.n_samples,
+        seed=args.seed + 17,
+    )
+    linear = linear_fill(np.where(observed, full_n, 0.0), ~observed)
+    imputation: dict[str, float | int] = {}
+
+    def score(name, csdi_draws, linear_fill_values, truth, mask):
+        for region, region_mask in (("all", mask), ("test", mask & test)):
+            if not region_mask.any():
+                continue
+            key = f"{name}_{region}"
+            imputation[f"{key}_csdi_crps"] = float(
+                crps(csdi_draws[None], truth, mask=region_mask)
+            )
+            imputation[f"{key}_linear_crps"] = float(
+                crps(linear_fill_values[:, None], truth, mask=region_mask)
+            )
+            imputation[f"{key}_n_cells"] = int(region_mask.sum())
+
+    if not natural_missing:
+        score("base", draws, linear, full_n, ~observed)
+    heldout = meta.get("eval_mask")
+    if heldout is not None and np.asarray(heldout, dtype=bool).any():
+        score(
+            "heldout",
+            draws,
+            linear,
+            normalizer.transform(values),
+            np.asarray(heldout, dtype=bool),
+        )
+
+    ssl_targets = np.asarray(ssl_eval, dtype=bool)
+    ssl_draws, _ = impute_series(
+        full_n,
+        sampler,
+        hidden_time=base_hidden | ssl_targets,
+        window=args.window_length,
+        stride=args.impute_stride,
+        n_samples=args.n_samples,
+        seed=args.seed + 31,
+    )
+    ssl_linear = linear_fill(
+        np.where(observed & ~ssl_targets, full_n, 0.0), ~observed | ssl_targets
+    )
+    score("ssl", ssl_draws, ssl_linear, full_n, ssl_targets)
+    imputation.update(imputation_skip_summary(impute_stats))
+
+    np.savez_compressed(
+        args.output / "imputed.npz",
+        draws_norm=draws,
+        ssl_draws_norm=ssl_draws,
+        target_norm=full_n,
+        observed=observed,
+        ssl_targets=ssl_targets,
+        mean=normalizer.mean,
+        std=normalizer.std,
+    )
+    return {
+        "protocol": "selfsup_impute_only",
+        "mask_strategy": args.mask_strategy,
+        "observed_fraction": float(observed.mean()),
+        "natural_missing": bool(natural_missing),
+        "imputation": imputation,
+        "meta": {k: v for k, v in meta.items() if k not in {"observed", "eval_mask"}},
+        "versions": {
+            "python": platform.python_version(),
+            "numpy": np.__version__,
+            "torch": str(torch.__version__),
+        },
+        "args": vars(args),
+    }
+
+
+def plot_history(history: list[dict], path: Path) -> None:
+    if not history:
+        return
+    try:
+        import matplotlib
+
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+    except ImportError:
+        LOGGER.warning("matplotlib unavailable; skipping %s", path)
+        return
+    steps = [row["step"] for row in history]
+    panels = [
+        ("rate", "mask rate"),
+        ("gap_multiplier", "gap-length multiplier"),
+        ("historical_prob", "historical probability"),
+        ("probe_loss", "probe loss"),
+        ("reward", "reward (relative probe drop)"),
+    ]
+    fig, axes = plt.subplots(len(panels), 1, figsize=(8, 11), sharex=True)
+    explored = np.array([row["explored"] for row in history])
+    for ax, (key, label) in zip(axes, panels, strict=True):
+        ys = np.array([np.nan if row[key] is None else row[key] for row in history])
+        ax.plot(steps, ys, color="0.7", lw=0.8)
+        ax.scatter(np.array(steps)[~explored], ys[~explored], s=8, label="Thompson")
+        ax.scatter(
+            np.array(steps)[explored],
+            ys[explored],
+            s=8,
+            label="random (warm-up / floor)",
+        )
+        ax.set_ylabel(label)
+    axes[0].legend(loc="upper right")
+    axes[-1].set_xlabel("optimizer step")
+    fig.tight_layout()
+    fig.savefig(path, dpi=120)
+    plt.close(fig)
+
+
+def parse_args(argv=None):
+    parser = argparse.ArgumentParser(
+        description=__doc__.splitlines()[0], add_help=False
+    )
+    parser.add_argument(
+        "--mask-strategy", choices=("bandit", "uniform"), default="bandit"
+    )
+    parser.add_argument("--burst-batches", type=int, default=50)
+    parser.add_argument("--discount", type=float, default=0.95)
+    parser.add_argument("--floor", type=float, default=0.1)
+    parser.add_argument("--warmup-fraction", type=float, default=0.1)
+    parser.add_argument("--probe-windows", type=int, default=256)
+    parser.add_argument("--lengthscale", type=float, default=0.25)
+    parser.add_argument("--rate-min", type=float, default=0.05)
+    parser.add_argument("--rate-max", type=float, default=0.95)
+    parser.add_argument(
+        "--impute-only",
+        action="store_true",
+        help="Skip Chronos-2; only score imputation CRPS",
+    )
+    ours, rest = parser.parse_known_args(argv)
+    if "-h" in rest or "--help" in rest:
+        parser.print_help()
+        print("\nPlus all self-sup runner flags:\n")
+    args = selfsup.parse_args(rest)
+    if ours.burst_batches < 1 or ours.probe_windows < 1:
+        parser.error("--burst-batches and --probe-windows must be positive")
+    if not 0.0 < ours.discount <= 1.0:
+        parser.error("--discount must be in (0, 1]")
+    if not 0.0 <= ours.floor <= 1.0 or not 0.0 <= ours.warmup_fraction < 1.0:
+        parser.error("--floor must be in [0, 1] and --warmup-fraction in [0, 1)")
+    if not 0.0 < ours.rate_min < ours.rate_max < 1.0:
+        parser.error("require 0 < --rate-min < --rate-max < 1")
+    for key, value in vars(ours).items():
+        setattr(args, key, value)
+    return args
+
+
+def main(argv=None) -> None:
+    run(parse_args(argv))
+
+
+if __name__ == "__main__":
+    main()

@@ -509,3 +509,84 @@ def test_availability_rejects_targets_outside_available(config):
             train_availability=availability,
             validation_availability=availability,
         )
+
+
+def test_train_mask_sampler_redraws_training_masks_only(config):
+    values = np.ones((4, 7, 1))
+    availability = np.ones_like(values, dtype=bool)
+    validation_mask = np.zeros_like(values, dtype=bool)
+    validation_mask[:, 3] = True
+    calls = []
+
+    def sampler(indices, rng):
+        calls.append(np.asarray(indices).copy())
+        mask = np.zeros((len(indices), 7, 1), dtype=bool)
+        mask[np.arange(len(indices)), rng.integers(1, 6, size=len(indices))] = True
+        return mask
+
+    seen = []
+
+    def objective(prediction, batch):
+        seen.append((torch.is_grad_enabled(), batch.loss_mask.clone()))
+        return prediction[batch.loss_mask].square().mean()
+
+    train_densifier(
+        Denoiser(),
+        values,
+        values,
+        config=replace(config, epochs=6),
+        validation_mask=validation_mask,
+        train_availability=availability,
+        validation_availability=availability,
+        train_mask_sampler=sampler,
+        objective=objective,
+    )
+    # One initial draw plus one per training batch (2 batches x 6 epochs).
+    assert len(calls) == 1 + 12
+    train_masks = [m for training, m in seen if training]
+    val_masks = [m for training, m in seen if not training]
+    assert len({tuple(m.nonzero()[:, 1].tolist()) for m in train_masks}) > 1
+    for mask in val_masks:
+        assert mask[:, 3].all() and mask.sum() == len(mask)
+
+
+def test_train_mask_sampler_rejects_bad_usage_and_bad_draws(config):
+    values = np.ones((2, 5, 1))
+    availability = np.zeros_like(values, dtype=bool)
+    availability[:, ::2] = True
+    mask = np.zeros_like(values, dtype=bool)
+    mask[:, 2] = True
+    common = dict(
+        config=config,
+        validation_mask=mask,
+        train_availability=availability,
+        validation_availability=availability,
+    )
+    with pytest.raises(ValueError, match="not both"):
+        train_densifier(
+            Denoiser(),
+            values,
+            values,
+            train_mask=mask,
+            train_mask_sampler=lambda i, rng: mask[i],
+            **common,
+        )
+    with pytest.raises(ValueError, match="requires availability"):
+        train_densifier(
+            Denoiser(),
+            values,
+            values,
+            config=config,
+            validation_mask=mask,
+            train_mask_sampler=lambda i, rng: mask[i],
+        )
+    outside = np.zeros_like(values, dtype=bool)
+    outside[:, 1] = True
+    with pytest.raises(ValueError, match="must be available"):
+        train_densifier(
+            Denoiser(),
+            values,
+            values,
+            train_mask_sampler=lambda i, rng: outside[i],
+            **common,
+        )

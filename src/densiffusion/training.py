@@ -1,4 +1,5 @@
 import logging
+from collections.abc import Callable
 from copy import deepcopy
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -91,6 +92,8 @@ def train_densifier[T: nn.Module](
     validation_mask: Mask | None = None,
     train_availability: Mask | None = None,
     validation_availability: Mask | None = None,
+    train_mask_sampler: Callable[[np.ndarray, np.random.Generator], Mask]
+    | None = None,
 ) -> T:
     """Fit masked imputation and return the best validation weights.
 
@@ -101,6 +104,9 @@ def train_densifier[T: nn.Module](
     With ``train_availability`` / ``validation_availability`` (True = value
     exists), ``train_mask`` is the SSL target set: loss only there, and
     unavailable positions never enter conditioning or the noisy target channel.
+
+    ``train_mask_sampler(indices, rng)`` replaces ``train_mask`` with a fresh
+    SSL target mask for every training batch; validation keeps its fixed mask.
     """
     train = validate_array(train, (None, None, None))
     validation = validate_array(validation, (None, *train.shape[1:]))
@@ -108,6 +114,13 @@ def train_densifier[T: nn.Module](
         raise ValueError(
             "train_availability and validation_availability must both be set or both omitted"
         )
+    mask_rng = np.random.default_rng([seed, 1])
+    if train_mask_sampler is not None:
+        if train_availability is None:
+            raise ValueError("train_mask_sampler requires availability masks")
+        if train_mask is not None:
+            raise ValueError("pass either train_mask or train_mask_sampler, not both")
+        train_mask = train_mask_sampler(np.arange(len(train)), mask_rng)
     if train_availability is not None:
         if train_mask is None or validation_mask is None:
             raise ValueError("availability masks require explicit train/validation masks")
@@ -171,10 +184,18 @@ def train_densifier[T: nn.Module](
                 else torch.Generator().manual_seed(int(seeds[2]))
             )
             total = 0.0
+            count = 0
             for start in range(0, size, config.batch_size):
                 indices = order[start : start + config.batch_size]
+                batch_mask = masks[indices]
+                if training and train_mask_sampler is not None:
+                    _, batch_mask, _ = prepare_availability(
+                        data[indices],
+                        train_mask_sampler(indices, mask_rng),
+                        availability[indices],
+                    )
                 target = torch.as_tensor(data[indices], dtype=dtype, device=device)
-                mask = torch.as_tensor(masks[indices], device=device)
+                mask = torch.as_tensor(batch_mask, device=device)
                 available = (
                     None
                     if availability is None
@@ -222,8 +243,9 @@ def train_densifier[T: nn.Module](
                         parameters, config.max_grad_norm, error_if_nonfinite=True
                     )
                     optimizer.step()
-                total += loss.item() * int(masks[indices].sum())
-            losses.append(total / int(masks.sum()))
+                total += loss.item() * int(batch_mask.sum())
+                count += int(batch_mask.sum())
+            losses.append(total / count)
 
         scheduler.step()
         if not validate:

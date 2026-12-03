@@ -1,0 +1,617 @@
+"""Self-supervised CSDI masks chosen online by a discounted GP Thompson bandit.
+
+Every ``burst_batches`` optimizer steps the bandit scores the burst by the
+relative drop in loss on a fixed probe (fixed windows, targets, diffusion
+timesteps and noise), then picks the next mask setting ``theta``:
+
+- ``rate``: fraction of steps covered by gap runs,
+- ``gap_multiplier``: scale on the dataset's natural gap lengths,
+- ``historical_prob``: chance a window borrows another window's missingness.
+
+Rewards feed a Gaussian process over the unit cube whose observations lose
+weight by ``discount`` per burst, so the policy can follow a moving optimum.
+With probability ``floor`` the next setting is drawn uniformly instead.
+"""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Callable
+from copy import deepcopy
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+
+import numpy as np
+import torch
+from torch import Tensor, nn
+
+from densiffusion.conditioning import prepare_availability
+from densiffusion.contracts import Array, Mask, validate_array
+from densiffusion.objectives import DenoisingBatch, Objective, noise_mse
+from densiffusion.training import TrainingConfig
+
+logger = logging.getLogger(__name__)
+
+POLICY_DIMS = 3
+
+
+class MaskSampler:
+    """Draw SSL targets inside ``availability`` windows, shaped by caller settings.
+
+    ``availability`` is ``(N, L, C)`` with True where a value exists. Targets
+    are available cells, and every window keeps at least one target and one
+    conditioning cell. Historical patterns are the missingness of a random
+    ``donors`` window (default: ``availability``), circularly shifted in time.
+    With ``shared_channels``, gap and uniform masks hide whole time steps.
+    """
+
+    def __init__(
+        self,
+        availability: np.ndarray,
+        *,
+        donors: np.ndarray | None = None,
+        shared_channels: bool = False,
+    ) -> None:
+        availability = np.asarray(availability, dtype=bool)
+        if availability.ndim != 3:
+            raise ValueError("availability must be (windows, time, channels)")
+        if (availability.sum(axis=(1, 2)) < 2).any():
+            raise ValueError("every window needs at least two available cells")
+        donors = availability if donors is None else np.asarray(donors, dtype=bool)
+        if (
+            donors.ndim != 3
+            or donors.shape[1:] != availability.shape[1:]
+            or not len(donors)
+        ):
+            raise ValueError("donors must be nonempty (windows, time, channels)")
+        self.availability = availability
+        self.donors = donors
+        self.shared_channels = bool(shared_channels)
+
+    def sample(
+        self,
+        indices: np.ndarray,
+        rng: np.random.Generator,
+        *,
+        rate: float,
+        lengths: np.ndarray,
+        historical_prob: float,
+    ) -> np.ndarray:
+        indices = np.asarray(indices, dtype=np.int64)
+        n = len(indices)
+        gaps = self._gaps(n, rng, rate=rate, lengths=np.asarray(lengths))
+        use_history = rng.random(n) < historical_prob
+        pattern = np.where(use_history[:, None, None], self._historical(n, rng), gaps)
+        available = self.availability[indices]
+        return _repair(available & pattern, available, rng)
+
+    def uniform(self, indices: np.ndarray, rng: np.random.Generator) -> np.ndarray:
+        """CSDI's random strategy: per-window rate ~ U(0, 1), Bernoulli cells."""
+        indices = np.asarray(indices, dtype=np.int64)
+        rates = rng.random(len(indices))[:, None, None]
+        pattern = rng.random(self._shape(len(indices))) < rates
+        available = self.availability[indices]
+        return _repair(available & pattern, available, rng)
+
+    def _shape(self, n: int) -> tuple[int, int, int]:
+        _, length, channels = self.availability.shape
+        return n, length, 1 if self.shared_channels else channels
+
+    def _gaps(
+        self, n: int, rng: np.random.Generator, *, rate: float, lengths: np.ndarray
+    ) -> np.ndarray:
+        shape = self._shape(n)
+        start_prob = min(1.0, -np.log1p(-rate) / float(lengths.mean()))
+        starts = rng.random(shape) < start_prob
+        run = rng.choice(lengths, size=shape)
+        time = np.arange(shape[1])[None, :, None]
+        reach = np.maximum.accumulate(np.where(starts, time + run, 0), axis=1)
+        return reach > time
+
+    def _historical(self, n: int, rng: np.random.Generator) -> np.ndarray:
+        windows, length, _ = self.donors.shape
+        donors = rng.integers(0, windows, size=n)
+        shifts = rng.integers(0, length, size=n)
+        time = (np.arange(length)[None, :] - shifts[:, None]) % length
+        return ~self.donors[donors[:, None], time]
+
+
+def _repair(
+    targets: np.ndarray, available: np.ndarray, rng: np.random.Generator
+) -> np.ndarray:
+    for window, avail in zip(targets, available, strict=True):
+        if not window.any():
+            window.flat[rng.choice(np.flatnonzero(avail))] = True
+        if not (avail & ~window).any():
+            window.flat[rng.choice(np.flatnonzero(window))] = False
+    return targets
+
+
+@dataclass(frozen=True)
+class MaskPolicySpace:
+    """Map ``u`` in ``[0, 1]^3`` to mask settings (logit rate, log gap scale)."""
+
+    rate_min: float = 0.05
+    rate_max: float = 0.95
+    gap_min: float = 0.25
+    gap_max: float = 4.0
+
+    def __post_init__(self) -> None:
+        if not 0.0 < self.rate_min < self.rate_max < 1.0:
+            raise ValueError("require 0 < rate_min < rate_max < 1")
+        if not 0.0 < self.gap_min <= self.gap_max:
+            raise ValueError("require 0 < gap_min <= gap_max")
+
+    def theta(self, u: np.ndarray) -> dict[str, float]:
+        u = np.clip(np.asarray(u, dtype=np.float64), 0.0, 1.0)
+        if u.shape != (POLICY_DIMS,):
+            raise ValueError(f"u must have shape ({POLICY_DIMS},)")
+        low, high = _logit(self.rate_min), _logit(self.rate_max)
+        rate = 1.0 / (1.0 + np.exp(-(low + u[0] * (high - low))))
+        gap = np.exp(np.log(self.gap_min) + u[1] * np.log(self.gap_max / self.gap_min))
+        return {
+            "rate": float(rate),
+            "gap_multiplier": float(gap),
+            "historical_prob": float(u[2]),
+        }
+
+
+def _logit(p: float) -> float:
+    return float(np.log(p / (1.0 - p)))
+
+
+def scale_lengths(lengths: np.ndarray, multiplier: float, max_gap: int) -> np.ndarray:
+    lengths = np.asarray(lengths, dtype=np.float64)
+    return np.clip(np.rint(lengths * multiplier), 1, max_gap).astype(np.int64)
+
+
+class DiscountedGPThompson:
+    """Thompson sampling with a GP whose old observations fade by ``discount``.
+
+    Observation ``i`` of age ``a`` has noise variance ``noise / discount**a``.
+    Rewards are standardized with the same age weights before fitting.
+    """
+
+    def __init__(
+        self,
+        *,
+        dims: int = POLICY_DIMS,
+        lengthscale: float = 0.25,
+        discount: float = 0.95,
+        floor: float = 0.1,
+        noise: float = 0.1,
+        n_candidates: int = 1024,
+    ) -> None:
+        if lengthscale <= 0 or noise <= 0:
+            raise ValueError("lengthscale and noise must be positive")
+        if not 0.0 < discount <= 1.0:
+            raise ValueError("discount must be in (0, 1]")
+        if not 0.0 <= floor <= 1.0:
+            raise ValueError("floor must be in [0, 1]")
+        self.dims = dims
+        self.lengthscale = float(lengthscale)
+        self.discount = float(discount)
+        self.floor = float(floor)
+        self.noise = float(noise)
+        self.n_candidates = int(n_candidates)
+        self.points = np.empty((0, dims))
+        self.rewards = np.empty(0)
+        self.ages = np.empty(0)
+
+    def update(self, u: np.ndarray, reward: float) -> None:
+        if not np.isfinite(reward):
+            raise ValueError("reward must be finite")
+        self.ages = self.ages + 1
+        self.points = np.vstack([self.points, np.asarray(u, dtype=np.float64)])
+        self.rewards = np.append(self.rewards, float(reward))
+        self.ages = np.append(self.ages, 0.0)
+
+    def propose(self, rng: np.random.Generator) -> tuple[np.ndarray, bool]:
+        """Return the next ``u`` and whether it came from the exploration floor."""
+        if not len(self.rewards) or rng.random() < self.floor:
+            return rng.random(self.dims), True
+        candidates = rng.random((self.n_candidates, self.dims))
+        mean, cov = self.posterior(candidates)
+        jitter = 1e-6 * np.eye(len(candidates))
+        try:
+            draw = mean + np.linalg.cholesky(cov + jitter) @ rng.standard_normal(
+                len(candidates)
+            )
+        except np.linalg.LinAlgError:
+            draw = mean + np.sqrt(np.clip(np.diag(cov), 0, None)) * rng.standard_normal(
+                len(candidates)
+            )
+        return candidates[int(np.argmax(draw))], False
+
+    def best(self, n_candidates: int = 4096, seed: int = 0) -> np.ndarray:
+        """Posterior-mean argmax over a fixed random candidate set."""
+        candidates = np.random.default_rng(seed).random((n_candidates, self.dims))
+        if not len(self.rewards):
+            return np.full(self.dims, 0.5)
+        mean, _ = self.posterior(candidates, full_cov=False)
+        return candidates[int(np.argmax(mean))]
+
+    def posterior(
+        self, x: np.ndarray, *, full_cov: bool = True
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """Mean and covariance (or variance) of standardized reward at ``x``."""
+        x = np.asarray(x, dtype=np.float64)
+        prior = self._kernel(x, x) if full_cov else np.ones(len(x))
+        if not len(self.rewards):
+            return np.zeros(len(x)), prior
+        weights = self.discount**self.ages
+        center = np.average(self.rewards, weights=weights)
+        spread = np.sqrt(np.average((self.rewards - center) ** 2, weights=weights))
+        y = (self.rewards - center) / (spread if spread > 1e-12 else 1.0)
+        gram = self._kernel(self.points, self.points) + np.diag(self.noise / weights)
+        chol = np.linalg.cholesky(gram + 1e-9 * np.eye(len(y)))
+        alpha = np.linalg.solve(chol.T, np.linalg.solve(chol, y))
+        cross = self._kernel(x, self.points)
+        mean = cross @ alpha
+        v = np.linalg.solve(chol, cross.T)
+        if full_cov:
+            return mean, prior - v.T @ v
+        return mean, prior - (v * v).sum(axis=0)
+
+    def _kernel(self, a: np.ndarray, b: np.ndarray) -> np.ndarray:
+        sq = ((a[:, None, :] - b[None, :, :]) ** 2).sum(axis=-1)
+        return np.exp(-0.5 * sq / self.lengthscale**2)
+
+
+@dataclass(frozen=True)
+class Probe:
+    """Fixed held-out windows and SSL targets used to score each burst."""
+
+    values: np.ndarray
+    targets: np.ndarray
+    availability: np.ndarray
+
+    def __post_init__(self) -> None:
+        prepare_availability(self.values, self.targets, self.availability)
+
+
+type ProbeEvaluator = Callable[[Probe], float]
+
+
+@dataclass
+class BanditMaskController:
+    """Pick mask settings per burst; reward = relative probe-loss drop.
+
+    Bursts starting before ``warmup_steps`` use uniform settings and record no
+    reward. ``sampler`` is the per-batch ``train_mask_sampler``.
+    """
+
+    masks: MaskSampler
+    probe: Probe
+    base_lengths: np.ndarray
+    max_gap: int
+    burst_batches: int = 50
+    warmup_steps: int = 0
+    space: MaskPolicySpace = field(default_factory=MaskPolicySpace)
+    policy: DiscountedGPThompson = field(default_factory=DiscountedGPThompson)
+    seed: int = 0
+    history: list[dict] = field(default_factory=list)
+
+    def __post_init__(self) -> None:
+        if self.burst_batches < 1:
+            raise ValueError("burst_batches must be positive")
+        self.base_lengths = np.asarray(
+            [1] if len(self.base_lengths) == 0 else self.base_lengths, dtype=np.int64
+        )
+        self._rng = np.random.default_rng([self.seed, 2])
+        self._burst_start = 0
+        self._last_loss: float | None = None
+        self._set(self._rng.random(POLICY_DIMS), explored=True)
+
+    def sampler(self, indices: np.ndarray, rng: np.random.Generator) -> np.ndarray:
+        return self.masks.sample(
+            indices,
+            rng,
+            rate=self.theta["rate"],
+            lengths=self._lengths,
+            historical_prob=self.theta["historical_prob"],
+        )
+
+    def begin(self, evaluate: ProbeEvaluator) -> None:
+        self._last_loss = evaluate(self.probe)
+
+    def on_step(self, step: int, evaluate: ProbeEvaluator) -> None:
+        if step % self.burst_batches:
+            return
+        if self._last_loss is None:
+            raise RuntimeError("call begin() before training")
+        loss = evaluate(self.probe)
+        reward = (self._last_loss - loss) / max(self._last_loss, 1e-12)
+        learned = self._burst_start >= self.warmup_steps
+        if learned:
+            self.policy.update(self.u, reward)
+        self.history.append(
+            {
+                "step": int(step),
+                **self.theta,
+                "probe_loss": float(loss),
+                "reward": float(reward) if learned else None,
+                "explored": bool(self.explored),
+            }
+        )
+        logger.info(
+            "bandit step=%d rate=%.3f gap_x=%.2f hist=%.2f probe=%.6g reward=%s%s",
+            step,
+            self.theta["rate"],
+            self.theta["gap_multiplier"],
+            self.theta["historical_prob"],
+            loss,
+            f"{reward:+.4f}" if learned else "warmup",
+            " (floor)" if self.explored and learned else "",
+        )
+        self._last_loss = loss
+        self._burst_start = step
+        if step < self.warmup_steps:
+            self._set(self._rng.random(POLICY_DIMS), explored=True)
+        else:
+            self._set(*self.policy.propose(self._rng))
+
+    def best_theta(self) -> dict[str, float]:
+        return self.space.theta(self.policy.best())
+
+    def _set(self, u: np.ndarray, explored: bool) -> None:
+        self.u = np.asarray(u, dtype=np.float64)
+        self.explored = explored
+        self.theta = self.space.theta(self.u)
+        self._lengths = scale_lengths(
+            self.base_lengths, self.theta["gap_multiplier"], self.max_gap
+        )
+
+
+def train_with_bandit[T: nn.Module](
+    model: T,
+    train: Array,
+    validation: Array,
+    *,
+    train_availability: Mask,
+    validation_availability: Mask,
+    validation_mask: Mask,
+    train_mask_sampler: Callable[[np.ndarray, np.random.Generator], Mask],
+    controller: BanditMaskController | None = None,
+    config: TrainingConfig | None = None,
+    objective: Objective = noise_mse,
+    dt: float = 1.0,
+    seed: int = 0,
+    checkpoint: Path | None = None,
+) -> T:
+    """SSL-train ``model`` with fresh per-batch targets; return best validation weights.
+
+    ``train_mask_sampler(indices, rng)`` draws each batch's targets. With a
+    ``controller``, ``controller.on_step`` runs after every optimizer step and
+    may change the sampler's settings. Validation uses the fixed
+    ``validation_mask``.
+    """
+    train = validate_array(train, (None, None, None))
+    validation = validate_array(validation, (None, *train.shape[1:]))
+    validation, validation_mask, validation_availability = prepare_availability(
+        validation, validation_mask, validation_availability
+    )
+    train_availability = np.asarray(train_availability, dtype=bool)
+    if train_availability.shape != train.shape:
+        raise ValueError("train_availability must match train")
+    if not np.isfinite(dt) or dt <= 0:
+        raise ValueError("dt must be finite and positive")
+    if type(seed) is not int or not 0 <= seed < 2**63:
+        raise ValueError("seed must be an integer in [0, 2**63)")
+    if checkpoint is not None and checkpoint.exists():
+        raise FileExistsError(f"Checkpoint already exists: {checkpoint}")
+    config = config or TrainingConfig()
+    model.to(config.device)
+    parameters = [p for p in model.parameters() if p.requires_grad]
+    if not parameters:
+        raise ValueError("Model must have trainable parameters")
+    dtype, device = parameters[0].dtype, parameters[0].device
+    optimizer = torch.optim.Adam(
+        parameters, lr=config.learning_rate, weight_decay=config.weight_decay
+    )
+    scheduler = torch.optim.lr_scheduler.MultiStepLR(
+        optimizer,
+        milestones=[max(1, int(f * config.epochs)) for f in config.lr_decay_fractions],
+        gamma=config.lr_decay_factor,
+    )
+    alpha_bar = (1 - config.betas(dtype=dtype, device=device)).cumprod(0)
+    seeds = np.random.SeedSequence(seed).generate_state(4, dtype=np.uint64)
+    order_rng = np.random.default_rng(seeds[0])
+    mask_rng = np.random.default_rng([seed, 1])
+    train_noise = torch.Generator().manual_seed(int(seeds[1]))
+    torch.manual_seed(seed)
+
+    def batch_loss(data, masks, availability, indices, rng, step=None):
+        _, batch_mask, _ = prepare_availability(
+            data[indices], masks, availability[indices]
+        )
+        loss = _loss(
+            model,
+            torch.as_tensor(data[indices], dtype=dtype, device=device),
+            torch.as_tensor(batch_mask, device=device),
+            alpha_bar,
+            rng,
+            dt,
+            objective,
+            step=step,
+            availability=torch.as_tensor(availability[indices], device=device),
+        )
+        if not isinstance(loss, Tensor) or loss.ndim != 0:
+            raise ValueError("Objective must return a scalar tensor")
+        if not torch.isfinite(loss):
+            raise FloatingPointError("Non-finite objective loss")
+        return loss, int(batch_mask.sum())
+
+    def evaluate(probe: Probe) -> float:
+        training = model.training
+        model.eval()
+        rng = torch.Generator().manual_seed(int(seeds[3]))
+        total = count = 0.0
+        with torch.no_grad():
+            for start in range(0, len(probe.values), config.batch_size):
+                indices = np.arange(
+                    start, min(start + config.batch_size, len(probe.values))
+                )
+                loss, n = batch_loss(
+                    probe.values,
+                    probe.targets[indices],
+                    probe.availability,
+                    indices,
+                    rng,
+                )
+                total += loss.item() * n
+                count += n
+        model.train(training)
+        return total / count
+
+    best_loss = float("inf")
+    best_state = None
+    global_step = 0
+    if controller is not None:
+        controller.begin(evaluate)
+
+    for epoch in range(1, config.epochs + 1):
+        learning_rate = optimizer.param_groups[0]["lr"]
+        model.train()
+        total = count = 0.0
+        order = order_rng.permutation(len(train))
+        for start in range(0, len(train), config.batch_size):
+            indices = order[start : start + config.batch_size]
+            optimizer.zero_grad(set_to_none=True)
+            loss, n = batch_loss(
+                train,
+                train_mask_sampler(indices, mask_rng),
+                train_availability,
+                indices,
+                train_noise,
+            )
+            loss.backward()
+            nn.utils.clip_grad_norm_(
+                parameters, config.max_grad_norm, error_if_nonfinite=True
+            )
+            optimizer.step()
+            global_step += 1
+            total += loss.item() * n
+            count += n
+            if controller is not None:
+                controller.on_step(global_step, evaluate)
+        train_loss = total / count
+        scheduler.step()
+
+        if epoch % config.validation_interval and epoch != config.epochs:
+            logger.info(
+                "epoch=%d train_loss=%.6g lr=%.6g", epoch, train_loss, learning_rate
+            )
+            continue
+        model.eval()
+        rng = torch.Generator().manual_seed(int(seeds[2]))
+        total = count = 0.0
+        with torch.no_grad():
+            for start in range(0, len(validation), config.batch_size):
+                indices = np.arange(
+                    start, min(start + config.batch_size, len(validation))
+                )
+                masks = validation_mask[indices]
+                if config.validation_steps == "all":
+                    losses = [
+                        batch_loss(
+                            validation, masks, validation_availability, indices, rng, s
+                        )
+                        for s in range(config.diffusion_steps)
+                    ]
+                    loss = sum(item[0] for item in losses) / config.diffusion_steps
+                    n = losses[0][1]
+                else:
+                    loss, n = batch_loss(
+                        validation, masks, validation_availability, indices, rng
+                    )
+                total += loss.item() * n
+                count += n
+        validation_loss = total / count
+        logger.info(
+            "epoch=%d train_loss=%.6g validation_loss=%.6g lr=%.6g",
+            epoch,
+            train_loss,
+            validation_loss,
+            learning_rate,
+        )
+        if validation_loss < best_loss:
+            best_loss = validation_loss
+            best_state = deepcopy(model.state_dict())
+            if checkpoint is not None:
+                _save_checkpoint(
+                    checkpoint,
+                    {
+                        "model_state_dict": best_state,
+                        "config": asdict(config),
+                        "objective": getattr(
+                            objective, "__qualname__", type(objective).__qualname__
+                        ),
+                        "stage": "densifier",
+                        "factor": None,
+                        "target_dt": dt,
+                        "seed": seed,
+                        "epoch": epoch,
+                        "train_loss": train_loss,
+                        "validation_loss": validation_loss,
+                        "learning_rate": learning_rate,
+                        "mask_policy": "bandit" if controller else "sampler",
+                    },
+                )
+    model.load_state_dict(best_state)
+    model.eval()
+    return model
+
+
+def _loss(
+    model,
+    target,
+    mask,
+    alpha_bar,
+    rng,
+    dt,
+    objective,
+    *,
+    step=None,
+    availability,
+):
+    """Denoising loss on SSL targets ``mask``; conditioning is available & ~mask."""
+    steps = (
+        torch.randint(len(alpha_bar), (len(target),), generator=rng, device="cpu")
+        if step is None
+        else torch.full((len(target),), step, dtype=torch.long)
+    )
+    noise = torch.randn(
+        target.shape, generator=rng, dtype=target.dtype, device="cpu"
+    ).to(target.device)
+    steps = steps.to(target.device)
+    alpha = alpha_bar[steps, None, None]
+    conditioning = availability & ~mask
+    observed = torch.where(conditioning, target, torch.zeros_like(target))
+    noised = alpha.sqrt() * target + (1 - alpha).sqrt() * noise
+    noisy = torch.where(mask, noised, observed)
+    prediction = model(noisy, steps, observed=observed, mask=~conditioning, dt=dt)
+    batch = DenoisingBatch(
+        clean=target,
+        noisy=noisy,
+        noise=noise,
+        observed=observed,
+        mask=~conditioning,
+        steps=steps,
+        alpha_bar=alpha,
+        dt=dt,
+        loss_mask=mask,
+    )
+    return objective(prediction, batch)
+
+
+def _save_checkpoint(path: Path, state: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with NamedTemporaryFile(dir=path.parent, delete=False) as temporary:
+        temporary_path = Path(temporary.name)
+    try:
+        torch.save(state, temporary_path)
+        temporary_path.replace(path)
+    finally:
+        temporary_path.unlink(missing_ok=True)

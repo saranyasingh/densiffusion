@@ -255,3 +255,57 @@ uv run --extra research --extra chronos python \
 
 sbatch scripts/cluster/aqi36_csdi_chronos2_selfsup.sbatch
 ```
+
+## Data-shape sweep: when does CSDI beat non-diffusion imputers?
+
+[`scripts/run_shape_sweep.py`](../scripts/run_shape_sweep.py) holds the
+forecaster fixed (zero-shot Chronos-2, 168h context → 24h) and varies one knob
+at a time on complete data that it masks itself. Unlike the runners above,
+imputation is **per origin and causal**: each test origin gets a fresh mask
+inside its context window and every imputer fills only that window, so
+nothing after the origin leaks in. Gaps are **per channel** by default, so
+cross-channel signal is available (the `shared_block` cell removes it).
+
+Imputers (all learn only from base-observed training cells):
+
+| Arm | What it is |
+|-----|-----------|
+| `csdi_median` / `csdi_mean` | self-sup CSDI (SSL `mix` masks), 32 draws, coordinate-wise median / mean |
+| `csdi_persample` | Chronos on 16 individual draws, pooled mixture quantiles |
+| `det_csdi_mae` | same CSDI backbone and SSL masks, trained with MAE as a one-shot regressor (the key control: isolates diffusion vs objective) |
+| `saits` | [PyPOTS](https://github.com/WenjieDu/PyPOTS) SAITS, MAE (ORT+MIT, 20% point MIT) |
+| `gaussian_joint` | stationary block-Toeplitz Gaussian conditional (Kalman-equivalent for linear-Gaussian SSMs) |
+| `gp_temporal` | same, per channel (no cross-channel information) |
+| `mice` | sklearn IterativeImputer over channels, ±1 lags, clock |
+| `linear` | channel-wise linear interpolation |
+| `chronos_nan` / `oracle` | Chronos on the NaN context / dense truth |
+
+Cells (`--list` prints all 24): electricity variants that change one property
+(`elec_gaussmarg` / `elec_raw` / `elec_sq` keep the copula and change marginal
+skew; `elec_surrogate` is a phase-randomized linear-Gaussian twin;
+`elec_decoupled` removes cross-channel co-movement; `train0.2` cuts data), a
+synthetic ladder (linear-Gaussian → nonlinear maps → skewed innovations →
+on/off switching), missing rate, point vs block vs shared block, gap length
+3–96h, and distance of a single 12h gap from the forecast origin.
+
+`results.json` reports imputation MAE/RMSE/CRPS per arm, CSDI posterior
+diagnostics (spread, |skew|, Sarle bimodality, 50/90% coverage, Monte Carlo
+SE of the median), forecast MAE/MSE/CRPS per arm, Diebold-Mariano tests of
+each CSDI summary vs every other arm, and `headline` (CSDI's % advantage over
+the best non-diffusion arm). Units are train-normalized z-scores.
+
+```sh
+uv sync --extra research --extra chronos --extra baselines
+uv run python scripts/run_shape_sweep.py --list
+uv run --extra research --extra chronos --extra baselines python \
+    scripts/run_shape_sweep.py --cell 0 --quick --output-root /tmp/shape_smoke
+
+sbatch scripts/cluster/shape_sweep.sbatch   # array 0–23
+
+uv run --extra research --extra baselines --with matplotlib python \
+    scripts/plot_shape_sweep.py --root outputs/shape_sweep
+```
+
+The plot script writes `shape_summary.md`, `shape_feature_ranking.json`
+(Spearman across cells between CSDI's forecast advantage and each data
+feature / posterior diagnostic), and `shape_{axes,decoupling,features,summaries}.png`.

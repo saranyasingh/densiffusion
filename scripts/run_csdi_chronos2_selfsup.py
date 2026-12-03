@@ -45,6 +45,7 @@ from densiffusion.fx import (
 from densiffusion.metrics import crps
 from densiffusion.models import ImputationModel
 from densiffusion.samplers import DDPMSampler
+from densiffusion.ssl_masks import STRATEGIES, SSLMaskSampler, gap_lengths
 from densiffusion.training import TrainingConfig, train_densifier
 
 # Reuse Chronos / impute helpers from the supervised runner.
@@ -227,6 +228,7 @@ def fit_csdi_selfsup(
     *,
     config,
     seed,
+    train_mask_sampler=None,
 ):
     if checkpoint.exists():
         LOGGER.info("Loading CSDI checkpoint %s", checkpoint)
@@ -245,6 +247,7 @@ def fit_csdi_selfsup(
         validation_mask=validation_mask,
         train_availability=train_availability,
         validation_availability=validation_availability,
+        train_mask_sampler=train_mask_sampler,
     )
 
 
@@ -291,6 +294,14 @@ def filter_ssl_windows(values, availability, targets):
             "No valid SSL windows under the current base mask / ssl-mask-rate"
         )
     return values[ok], availability[ok], targets[ok]
+
+
+def keep_conditionable_windows(values, availability):
+    """Keep windows with room for one SSL target plus one conditioning cell."""
+    ok = availability.sum(axis=(1, 2)) >= 2
+    if not ok.any():
+        raise ValueError("No windows with at least two available cells")
+    return values[ok], availability[ok]
 
 
 def select_densest_ssl_region(
@@ -808,18 +819,60 @@ def run(args) -> dict:
             val_dense_stats["mean_density_selected"],
             args.ssl_dense_keep_fraction,
         )
-    train_ssl = sample_ssl_target_mask(
-        train_available, rate=args.ssl_mask_rate, seed=args.seed
-    )
-    val_ssl = sample_ssl_target_mask(
-        val_available, rate=args.ssl_mask_rate, seed=args.seed + 1
-    )
-    train_windows, train_available, train_ssl = filter_ssl_windows(
-        train_windows, train_available, train_ssl
-    )
-    val_windows, val_available, val_ssl = filter_ssl_windows(
-        val_windows, val_available, val_ssl
-    )
+    fixed_masks = args.ssl_mask_strategy == "fixed"
+    train_mask_sampler = None
+    ssl_mask_info = {"strategy": args.ssl_mask_strategy}
+    if fixed_masks:
+        train_ssl = sample_ssl_target_mask(
+            train_available, rate=args.ssl_mask_rate, seed=args.seed
+        )
+        val_ssl = sample_ssl_target_mask(
+            val_available, rate=args.ssl_mask_rate, seed=args.seed + 1
+        )
+        train_windows, train_available, train_ssl = filter_ssl_windows(
+            train_windows, train_available, train_ssl
+        )
+        val_windows, val_available, val_ssl = filter_ssl_windows(
+            val_windows, val_available, val_ssl
+        )
+    else:
+        train_hidden = (
+            hidden_time[:, :n_train] if natural_missing else hidden_time[:n_train]
+        )
+        ssl_gap_lengths = gap_lengths(train_hidden, max_length=args.ssl_max_gap)
+
+        def ssl_sampler(available, strategy=args.ssl_mask_strategy):
+            return SSLMaskSampler(
+                available,
+                rate=args.ssl_mask_rate,
+                strategy=strategy,
+                lengths=ssl_gap_lengths,
+                historical_prob=args.ssl_historical_prob,
+                shared_channels=not natural_missing,
+            )
+
+        train_windows, train_available = keep_conditionable_windows(
+            train_windows, train_available
+        )
+        val_windows, val_available = keep_conditionable_windows(
+            val_windows, val_available
+        )
+        train_mask_sampler = ssl_sampler(train_available)
+        train_ssl = None
+        val_ssl = ssl_sampler(val_available)(
+            np.arange(len(val_available)), np.random.default_rng(args.seed + 1)
+        )
+        ssl_mask_info.update(
+            historical_prob=float(args.ssl_historical_prob),
+            max_gap=int(args.ssl_max_gap),
+            shared_channels=not natural_missing,
+            n_base_gaps=int(ssl_gap_lengths.size),
+            mean_gap_length=(
+                float(ssl_gap_lengths.mean()) if ssl_gap_lengths.size else 1.0
+            ),
+            eval_strategy="gap",
+        )
+        LOGGER.info("SSL masks redrawn per batch: %s", ssl_mask_info)
     # Supervised masks only for synthetic missingness (dense GT exists).
     train_sup_masks = train_sup_windows = val_sup_masks = val_sup_windows = None
     train_sup_ok = val_sup_ok = np.array([], dtype=bool)
@@ -882,9 +935,14 @@ def run(args) -> dict:
     )
 
     # Held-out SSL eval mask on available entries only.
-    ssl_eval = sample_ssl_target_mask(
-        observed, rate=args.ssl_mask_rate, seed=args.seed + 99
-    )
+    if fixed_masks:
+        ssl_eval = sample_ssl_target_mask(
+            observed, rate=args.ssl_mask_rate, seed=args.seed + 99
+        )
+    else:
+        ssl_eval = ssl_sampler(observed, strategy="gap")(
+            np.array([0]), np.random.default_rng(args.seed + 99)
+        )
 
     model = build_csdi(n_channels, args)
     model = fit_csdi_selfsup(
@@ -898,6 +956,7 @@ def run(args) -> dict:
         val_available,
         config=csdi_config,
         seed=args.seed,
+        train_mask_sampler=train_mask_sampler,
     )
     sampler = DDPMSampler(
         model, replace(csdi_config, batch_size=args.sample_batch_size)
@@ -928,6 +987,7 @@ def run(args) -> dict:
         protocol="selfsup",
         **shared,
     )
+    results["ssl_masks"] = ssl_mask_info
     if dense_region_stats is not None:
         results["ssl_dense_region"] = dense_region_stats
         results["ssl_dense_keep_fraction"] = float(args.ssl_dense_keep_fraction)
@@ -1025,6 +1085,28 @@ def parse_args(argv=None):
         help="Fraction of observed points held out as SSL training targets",
     )
     parser.add_argument(
+        "--ssl-mask-strategy",
+        choices=("fixed", *STRATEGIES),
+        default="fixed",
+        help=(
+            "fixed: one Bernoulli mask for all epochs (v1). Others redraw every "
+            "batch: random (Bernoulli), gap (runs matching base gap lengths), "
+            "historical (shifted missingness of another window), mix"
+        ),
+    )
+    parser.add_argument(
+        "--ssl-historical-prob",
+        type=float,
+        default=0.5,
+        help="With --ssl-mask-strategy mix, chance a window uses a historical mask",
+    )
+    parser.add_argument(
+        "--ssl-max-gap",
+        type=int,
+        default=None,
+        help="Cap on SSL gap-run length (default: half the window)",
+    )
+    parser.add_argument(
         "--ssl-dense-region",
         action=argparse.BooleanOptionalAction,
         default=False,
@@ -1115,6 +1197,8 @@ def parse_args(argv=None):
         parser.error("--ssl-mask-rate must be in (0, 1)")
     if not 0.0 < args.ssl_dense_keep_fraction <= 1.0:
         parser.error("--ssl-dense-keep-fraction must be in (0, 1]")
+    if not 0.0 <= args.ssl_historical_prob <= 1.0:
+        parser.error("--ssl-historical-prob must be in [0, 1]")
     if (
         not args.natural_missing
         and args.missing_mode == "random"
@@ -1144,6 +1228,10 @@ def parse_args(argv=None):
         args.batch_size = min(args.batch_size, 8)
         args.lr_decay_fractions = []
         args.validation_steps = "sampled"
+    if args.ssl_max_gap is None:
+        args.ssl_max_gap = max(1, args.window_length // 2)
+    if args.ssl_max_gap < 1:
+        parser.error("--ssl-max-gap must be positive")
     return args
 
 

@@ -17,6 +17,10 @@ chronos = [
     "pandas>=2.0,<3",
     "peft>=0.11",
 ]
+baselines = [
+    "pypots>=2.1",
+    "scikit-learn>=1.9.1",
+]
 
 [project.scripts]
 densiffusion = "densiffusion.cli:main"

@@ -137,12 +137,17 @@ def all_cells() -> list[Cell]:
 
 
 def run_cell(cell: Cell, args) -> Path:
-    output = Path(args.output_root) / cell.dirname
+    dirname = cell.dirname
+    runner = "run_csdi_chronos2_selfsup.py"
+    if args.v2:
+        dirname = dirname.replace("elec_selfsup_", "elec_selfsup_v2_", 1)
+        runner = "run_csdi_chronos2_selfsup_v2.py"
+    output = Path(args.output_root) / dirname
     if args.job_id:
         output = Path(f"{output}_{args.job_id}")
     cmd = [
         sys.executable,
-        str(Path(__file__).resolve().parent / "run_csdi_chronos2_selfsup.py"),
+        str(Path(__file__).resolve().parent / runner),
         "--preset",
         "electricity",
         "--data",
@@ -188,6 +193,11 @@ def parse_args(argv=None):
     parser.add_argument("--job-id", default="")
     parser.add_argument("--supervised-baseline", action="store_true")
     parser.add_argument("--quick", action="store_true")
+    parser.add_argument(
+        "--v2",
+        action="store_true",
+        help="Use the v2 runner (SSL masks redrawn per batch, gap-shaped)",
+    )
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument(
         "--extra",
