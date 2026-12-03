@@ -2,8 +2,8 @@
 
 Same data and evaluation as ``run_csdi_chronos2_selfsup.py``. Pass
 ``--imputer pristi`` for the temporal PriSTI backbone (paper hybrid baseline via
-``--mask-strategy pristi_hybrid``, or ``--arm-set pristi`` for bandit). SSL
-training targets are chosen online:
+``--mask-strategy pristi_hybrid``, or ``--arm-set combined`` / ``pristi`` /
+``family`` for bandit). SSL training targets are chosen online:
 
 - ``--mask-strategy bandit``: discounted Thompson over discrete mask arms.
   Default ``--arm-set family``: Bernoulli, CSDI-uniform, gap, historical, mix.
@@ -52,6 +52,7 @@ import numpy as np
 import torch
 
 from densiffusion.bandit_masking import (
+    DEFAULT_COMBINED_ARMS,
     DEFAULT_DISCRETE_RATES,
     DEFAULT_FAMILY_ARMS,
     DEFAULT_PRISTI_ARMS,
@@ -309,6 +310,19 @@ def run(args) -> dict:
                 uniform_prior_strength=float(args.uniform_prior_strength),
                 uniform_prior_advantage=float(args.uniform_prior_advantage),
             )
+        elif args.arm_set == "combined":
+            # Prefer paper hybrid so densify-friendly curriculum stays available
+            # alongside CSDI-style family arms (uniform/gap/historical/…).
+            preferred_family = "pristi_hybrid"
+            policy = DiscreteMaskBandit(
+                DEFAULT_COMBINED_ARMS,
+                discount=args.discount,
+                floor=args.floor,
+                prefer_uniform=prefer_uniform,
+                preferred_family=preferred_family,
+                uniform_prior_strength=float(args.uniform_prior_strength),
+                uniform_prior_advantage=float(args.uniform_prior_advantage),
+            )
         elif args.arm_set == "family":
             preferred_family = "uniform"
             policy = DiscreteMaskBandit(
@@ -487,6 +501,7 @@ def run(args) -> dict:
         family_label = {
             "family": "family_menu",
             "pristi": "pristi_menu",
+            "combined": "combined_menu",
             "rates": "bernoulli",
         }.get(args.arm_set, args.arm_set)
     elif args.mask_strategy.startswith("pristi_"):
@@ -1014,11 +1029,12 @@ def parse_args(argv=None):
     )
     parser.add_argument(
         "--arm-set",
-        choices=("family", "rates", "pristi"),
+        choices=("family", "rates", "pristi", "combined"),
         default=None,
         help=(
-            "Bandit menu: CSDI-style families (default unless --imputer pristi), "
-            "legacy Bernoulli rates, or PriSTI paper point/block/hybrid arms"
+            "Bandit menu: CSDI-style families, legacy Bernoulli rates, "
+            "PriSTI paper point/block/hybrid, or combined family∪PriSTI. "
+            "Default: combined for --imputer pristi, else family"
         ),
     )
     parser.add_argument(
@@ -1107,14 +1123,14 @@ def parse_args(argv=None):
         parser.error("--pristi-hybrid-historical-prob must be in [0, 1]")
     for key, value in vars(ours).items():
         setattr(args, key, value)
-    # Sensible PriSTI defaults: paper hybrid baseline + PriSTI arm menu for bandit,
-    # but only when --arm-set wasn't explicitly passed.
+    # Default arm menu: combined (family∪PriSTI) for PriSTI bandit, else family.
+    # Explicit --arm-set family|pristi|… is always respected (no silent override).
     if args.arm_set is None:
-        if getattr(args, "imputer", "csdi") == "pristi" and args.mask_strategy in (
-            "bandit",
-            "replay",
+        if (
+            getattr(args, "imputer", "csdi") == "pristi"
+            and args.mask_strategy in ("bandit", "replay")
         ):
-            args.arm_set = "pristi"
+            args.arm_set = "combined"
         else:
             args.arm_set = "family"
     return args

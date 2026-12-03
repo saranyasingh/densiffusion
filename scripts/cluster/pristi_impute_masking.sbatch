@@ -21,6 +21,11 @@
 #       scripts/cluster/pristi_impute_masking.sbatch \
 #       --pristi-masking --bandit-masking \
 #       --bandit-probe ssl_heldout --probe-ssl-style historical
+#   # Combined family∪PriSTI arms (default for --imputer pristi bandit):
+#   PRESET=electricity_mixed DATA=data/electricity.npz sbatch \
+#       scripts/cluster/pristi_impute_masking.sbatch \
+#       --pristi-masking --bandit-masking \
+#       --arm-set combined --prefer-uniform-prior --reward-mode forecast_probe
 #
 # Results: outputs/<preset>_pristi_impute_<pristi|bandit|csdi>_<jobid>/results.json
 
@@ -82,7 +87,8 @@ for strategy in "${STRATEGIES[@]}"; do
     echo "=== PriSTI backbone + ${name} masking -> ${output}"
     extra=()
     if [[ "$strategy" == "bandit" ]]; then
-        extra+=(--arm-set pristi --prefer-uniform-prior)
+        # Default combined menu (family∪PriSTI); override with --arm-set in extra args.
+        extra+=(--arm-set combined --prefer-uniform-prior)
     fi
     uv run --frozen --extra research --extra chronos python \
         scripts/run_csdi_chronos2_bandit.py \

@@ -6,6 +6,7 @@ import pytest
 torch = pytest.importorskip("torch")
 
 from densiffusion.bandit_masking import (  # noqa: E402
+    DEFAULT_COMBINED_ARMS,
     DEFAULT_FAMILY_ARMS,
     DEFAULT_PRISTI_ARMS,
     BanditMaskController,
@@ -99,6 +100,22 @@ def test_pristi_bandit_controller_samples_paper_arms():
     sampled = controller.sampler(np.arange(4), np.random.default_rng(0))
     assert sampled.shape == (4, 48, 3)
     assert sampled.any()
+
+
+def test_combined_arms_include_family_and_pristi():
+    families = {arm.family for arm in DEFAULT_COMBINED_ARMS}
+    assert {"bernoulli", "uniform", "gap", "historical", "mix"} <= families
+    assert {"point", "block", "pristi_hybrid"} <= families
+    assert len(DEFAULT_COMBINED_ARMS) == len(DEFAULT_FAMILY_ARMS) + len(
+        DEFAULT_PRISTI_ARMS
+    )
+    policy = DiscreteMaskBandit(
+        DEFAULT_COMBINED_ARMS,
+        prefer_uniform=True,
+        preferred_family="pristi_hybrid",
+        floor=0.0,
+    )
+    assert policy.arms[policy.best()].family == "pristi_hybrid"
 
 
 def test_gap_rate_and_run_lengths():

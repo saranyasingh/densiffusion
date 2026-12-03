@@ -88,6 +88,11 @@ DEFAULT_PRISTI_ARMS: tuple[MaskArm, ...] = (
     MaskArm("pristi_hybrid", rate=None, historical_prob=0.0),  # alt = block
     MaskArm("pristi_hybrid", rate=None, historical_prob=1.0),  # alt = historical
 )
+# CSDI-style families plus PriSTI paper arms (for PriSTI densify+SSL tradeoffs).
+DEFAULT_COMBINED_ARMS: tuple[MaskArm, ...] = (
+    *DEFAULT_FAMILY_ARMS,
+    *DEFAULT_PRISTI_ARMS,
+)
 
 
 def rate_arms(
