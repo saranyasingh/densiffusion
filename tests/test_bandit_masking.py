@@ -22,8 +22,10 @@ from densiffusion.bandit_masking import (  # noqa: E402
     _flat_grads,
     arm_menu,
     arm_theta,
+    cap_targets_to_rate,
     load_replay_schedule,
     pick_arm,
+    sample_capped_historical_ssl,
     sample_even_mix,
     sample_with_arm,
     scale_lengths,
@@ -194,6 +196,45 @@ def test_sample_with_arm_matches_controller_sampler():
     via_controller = controller.sampler(indices, np.random.default_rng(9))
     assert via_helper.shape == via_controller.shape
     np.testing.assert_array_equal(via_helper, via_controller)
+
+
+def test_cap_targets_enforces_conditioning_floor():
+    available = np.ones((1, 200, 2), dtype=bool)
+    targets = available.copy()
+    capped, info = cap_targets_to_rate(
+        targets,
+        available,
+        rate=0.25,
+        rng=0,
+        min_conditioning_frac=0.75,
+    )
+    assert info["capped"] is True
+    assert info["frac_after"] == pytest.approx(0.25, abs=0.02)
+    assert info["conditioning_frac"] >= 0.75 - 1e-6
+    assert (available & ~capped).mean() >= 0.75 - 1e-6
+
+
+def test_sample_capped_historical_ssl_respects_floor():
+    # Shared-block-like availability with dense donor holes → raw historical
+    # can over-mask; capped sampler must leave conditioning.
+    available = np.ones((8, 64, 2), dtype=bool)
+    available[:, 16:48] = False
+    donors = np.ones((8, 64, 2), dtype=bool)
+    donors[:, :32] = False
+    masks = MaskSampler(available, donors=donors)
+    targets, info = sample_capped_historical_ssl(
+        masks,
+        np.arange(8),
+        rate=0.25,
+        lengths=np.array([8], dtype=np.int64),
+        rng=np.random.default_rng(1),
+        min_conditioning_frac=0.75,
+        max_draws=8,
+    )
+    assert targets.shape == available.shape
+    assert info["frac_after"] <= 0.25 + 1e-6
+    assert info["conditioning_frac"] >= 0.75 - 1e-6
+    assert (available & ~targets).sum() > 0
 
 
 def test_mix_arm_is_csdi_random_or_historical():

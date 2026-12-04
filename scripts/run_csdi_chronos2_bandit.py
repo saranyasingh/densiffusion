@@ -67,6 +67,7 @@ from densiffusion.bandit_masking import (
     Probe,
     arm_menu,
     load_replay_schedule,
+    sample_capped_historical_ssl,
     sample_even_mix,
     train_with_bandit,
 )
@@ -229,26 +230,50 @@ def run(args) -> dict:
     base_lengths = gap_lengths(train_hidden, max_length=args.ssl_max_gap)
 
     lengths = base_lengths if base_lengths.size else np.array([1], dtype=np.int64)
+    ssl_eval_cap_info = None
+    ssl_min_cond = (
+        float(args.ssl_min_conditioning_frac)
+        if args.ssl_min_conditioning_frac is not None
+        else max(0.0, 1.0 - float(args.ssl_mask_rate))
+    )
+    ssl_max_draws = int(args.ssl_historical_draws)
     if pattern_ssl:
         donors = np.concatenate([train_available, val_available], axis=0)
         val_masks = MaskSampler(
             val_available, donors=donors, shared_channels=shared_channels
         )
-        val_ssl = val_masks.sample(
+        # Historical SSL can over-mask on unlucky donor shifts; redraw + floor.
+        val_ssl, _ = sample_capped_historical_ssl(
+            val_masks,
             np.arange(len(val_available)),
-            np.random.default_rng(args.seed + 1),
-            rate=args.ssl_mask_rate,
+            rate=float(args.ssl_mask_rate),
             lengths=lengths,
-            historical_prob=1.0,
+            rng=np.random.default_rng(args.seed + 1),
+            min_conditioning_frac=ssl_min_cond,
+            max_draws=ssl_max_draws,
         )
-        # Full-series eval: circular shifts of this series' natural holes.
-        ssl_eval = MaskSampler(observed, shared_channels=shared_channels).sample(
+        # Full-series eval: circular shifts of this series' holes, rate-capped.
+        ssl_eval, ssl_eval_cap_info = sample_capped_historical_ssl(
+            MaskSampler(observed, shared_channels=shared_channels),
             np.array([0]),
-            np.random.default_rng(args.seed + 99),
-            rate=args.ssl_mask_rate,
+            rate=float(args.ssl_mask_rate),
             lengths=lengths,
-            historical_prob=1.0,
+            rng=np.random.default_rng(args.seed + 99),
+            min_conditioning_frac=ssl_min_cond,
+            max_draws=ssl_max_draws,
         )
+        if ssl_eval_cap_info.get("capped") or float(
+            ssl_eval_cap_info.get("raw_frac_selected", 0.0)
+        ) > float(args.ssl_mask_rate) + 1e-6:
+            LOGGER.warning(
+                "Historical ssl_eval hide frac %.1f%% -> %.1f%% "
+                "(min conditioning floor %.1f%%; %d conditioning cells; draws=%d)",
+                100.0 * float(ssl_eval_cap_info["raw_frac_selected"]),
+                100.0 * float(ssl_eval_cap_info["frac_after"]),
+                100.0 * ssl_min_cond,
+                int(ssl_eval_cap_info["conditioning"]),
+                int(ssl_eval_cap_info["historical_draws"]),
+            )
     else:
         val_masks = MaskSampler(val_available, shared_channels=shared_channels)
         val_ssl = val_masks.bernoulli(
@@ -558,6 +583,9 @@ def run(args) -> dict:
         or str(probe_kind).startswith("ssl_heldout")
         else None,
         "probe_windows": int(len(probe.values)),
+        "ssl_eval_cap": ssl_eval_cap_info,
+        "ssl_min_conditioning_frac": ssl_min_cond if pattern_ssl else None,
+        "ssl_historical_draws": ssl_max_draws if pattern_ssl else None,
         "easiness_penalty": float(args.easiness_penalty),
         "reward_mode": args.reward_mode,
         "alignment_last_params": int(args.alignment_last_params),
@@ -1121,6 +1149,22 @@ def parse_args(argv=None):
         help="Optional subtract λ·(1−rate) from the probe/alignment score",
     )
     parser.add_argument(
+        "--ssl-min-conditioning-frac",
+        type=float,
+        default=None,
+        help=(
+            "Floor on fraction of observed cells kept as conditioning after "
+            "historical SSL eval (default: 1 - --ssl-mask-rate). Prevents "
+            "seed-dependent over-masking."
+        ),
+    )
+    parser.add_argument(
+        "--ssl-historical-draws",
+        type=int,
+        default=8,
+        help="Max historical donor/shift redraws before hard-capping SSL eval",
+    )
+    parser.add_argument(
         "--impute-only",
         action="store_true",
         help="Skip Chronos-2; only score imputation CRPS",
@@ -1154,6 +1198,12 @@ def parse_args(argv=None):
         parser.error("--uniform-prior-strength must be positive")
     if not 0.0 < ours.fixed_rate < 1.0:
         parser.error("--fixed-rate must be in (0, 1)")
+    if ours.ssl_min_conditioning_frac is not None and not (
+        0.0 <= float(ours.ssl_min_conditioning_frac) < 1.0
+    ):
+        parser.error("--ssl-min-conditioning-frac must be in [0, 1)")
+    if ours.ssl_historical_draws < 1:
+        parser.error("--ssl-historical-draws must be positive")
     if ours.mask_strategy == "replay":
         if ours.replay_schedule is None:
             parser.error("--mask-strategy replay requires --replay-schedule")

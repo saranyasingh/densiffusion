@@ -520,6 +520,143 @@ def _repair(
     return targets
 
 
+def cap_targets_to_rate(
+    targets: np.ndarray,
+    available: np.ndarray,
+    *,
+    rate: float,
+    rng: np.random.Generator | int,
+    min_conditioning_frac: float | None = None,
+) -> tuple[np.ndarray, dict[str, float | int | bool]]:
+    """Subsample SSL targets so masking cannot wipe out conditioning.
+
+    Enforces both:
+    - at most ``rate`` of available cells are targets, and
+    - at least ``min_conditioning_frac`` of available cells stay as
+      conditioning (default ``1 - rate``).
+
+    Historical SSL eval can otherwise cover ~all observed cells when a donor
+    shift aligns with shared block missingness (seed-dependent over-masking).
+    """
+    if not 0.0 < rate < 1.0:
+        raise ValueError("rate must be in (0, 1)")
+    if min_conditioning_frac is None:
+        min_conditioning_frac = 1.0 - float(rate)
+    if not 0.0 <= float(min_conditioning_frac) < 1.0:
+        raise ValueError("min_conditioning_frac must be in [0, 1)")
+    max_hide = min(float(rate), 1.0 - float(min_conditioning_frac))
+    if max_hide <= 0.0:
+        raise ValueError("rate and min_conditioning_frac leave no room for targets")
+
+    targets = np.asarray(targets, dtype=bool).copy()
+    available = np.asarray(available, dtype=bool)
+    if targets.shape != available.shape:
+        raise ValueError("targets and available must share a shape")
+    generator = np.random.default_rng(rng)
+    before = int((targets & available).sum())
+    avail_n = int(available.sum())
+    capped = False
+
+    def _cap_one(targ: np.ndarray, avail: np.ndarray) -> bool:
+        idx = np.flatnonzero(avail & targ)
+        n_avail = int(avail.sum())
+        if n_avail == 0:
+            return False
+        budget = int(np.floor(max_hide * n_avail))
+        # Keep ≥1 target and ≥1 conditioning cell when possible.
+        budget = max(1, min(budget, max(0, n_avail - 1)))
+        if idx.size <= budget:
+            return False
+        drop = generator.choice(idx, size=idx.size - budget, replace=False)
+        flat = targ.reshape(-1)
+        flat[drop] = False
+        return True
+
+    if avail_n:
+        if targets.ndim == 3:
+            for targ, avail in zip(targets, available, strict=True):
+                capped = _cap_one(targ, avail) or capped
+        else:
+            capped = _cap_one(targets, available) or capped
+
+    targets = _repair(targets, available, generator)
+    after = int((targets & available).sum())
+    cond = int((available & ~targets).sum())
+    info = {
+        "capped": bool(capped),
+        "targets_before": before,
+        "targets_after": after,
+        "available": avail_n,
+        "conditioning": cond,
+        "rate": float(rate),
+        "min_conditioning_frac": float(min_conditioning_frac),
+        "max_hide": float(max_hide),
+        "frac_before": float(before / avail_n) if avail_n else 0.0,
+        "frac_after": float(after / avail_n) if avail_n else 0.0,
+        "conditioning_frac": float(cond / avail_n) if avail_n else 0.0,
+    }
+    return targets, info
+
+
+def sample_capped_historical_ssl(
+    masks: MaskSampler,
+    indices: np.ndarray,
+    *,
+    rate: float,
+    lengths: np.ndarray,
+    rng: np.random.Generator,
+    min_conditioning_frac: float | None = None,
+    max_draws: int = 8,
+) -> tuple[np.ndarray, dict[str, float | int | bool]]:
+    """Historical SSL targets with redraws, then a hard rate/conditioning floor.
+
+    Tries up to ``max_draws`` historical donor/shift draws and keeps the one
+    whose hide fraction is closest to ``rate`` without exceeding the
+    conditioning floor. Always finishes with :func:`cap_targets_to_rate`.
+    """
+    if max_draws < 1:
+        raise ValueError("max_draws must be positive")
+    available = masks.availability[np.asarray(indices, dtype=np.int64)]
+    floor = 1.0 - float(rate) if min_conditioning_frac is None else float(
+        min_conditioning_frac
+    )
+    best = None
+    best_score = None
+    raw_frac = None
+    for draw in range(max_draws):
+        cand = masks.sample(
+            indices,
+            rng,
+            rate=rate,
+            lengths=lengths,
+            historical_prob=1.0,
+        )
+        avail_n = max(int(available.sum()), 1)
+        frac = float((cand & available).sum() / avail_n)
+        cond_frac = float((available & ~cand).sum() / avail_n)
+        # Prefer under the hide cap; among those, closest to target rate.
+        over = max(0.0, frac - rate) + max(0.0, floor - cond_frac)
+        score = (over, abs(frac - rate))
+        if best_score is None or score < best_score:
+            best, best_score, raw_frac = cand, score, frac
+            if over == 0.0:
+                break
+    assert best is not None and raw_frac is not None
+    capped, info = cap_targets_to_rate(
+        best,
+        available,
+        rate=rate,
+        rng=rng,
+        min_conditioning_frac=floor,
+    )
+    info = {
+        **info,
+        "historical_draws": int(draw + 1),
+        "raw_frac_selected": float(raw_frac),
+    }
+    return capped, info
+
+
 @dataclass(frozen=True)
 class MaskPolicySpace:
     """Map ``u`` in ``[0, 1]`` to a Bernoulli mask rate (logit scale)."""
