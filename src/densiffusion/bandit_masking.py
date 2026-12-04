@@ -1,8 +1,8 @@
 """Self-supervised CSDI masks chosen online by a discounted discrete bandit.
 
 Every ``burst_batches`` optimizer steps the bandit scores the current arm and
-picks the next mask setting. Default arms are mask *families* (Bernoulli,
-CSDI-uniform, gap, historical, mix) so training can match a natural-missing
+picks the next mask setting. Default arms are mask *families* (Bernoulli, CSDI-uniform, gap, historical,
+and CSDI mix = random↔historical) so training can match a natural-missing
 probe. A rate-only menu remains available via ``DiscreteRateBandit``.
 
 Default reward is absolute probe quality ``-probe_loss``.
@@ -79,6 +79,7 @@ DEFAULT_FAMILY_ARMS: tuple[MaskArm, ...] = (
     MaskArm("uniform", rate=None),
     MaskArm("gap", rate=0.5, historical_prob=0.0),
     MaskArm("historical", rate=0.5, historical_prob=1.0),
+    # CSDI mix: per window, historical_prob chance historical else random.
     MaskArm("mix", rate=0.5, historical_prob=0.5),
 )
 # PriSTI paper curriculum as discrete arms (Liu et al., ICDE 2023).
@@ -127,7 +128,7 @@ def pick_arm(
     arms: Sequence[MaskArm],
     rng: np.random.Generator | int,
 ) -> tuple[int, MaskArm]:
-    """Draw one arm uniformly; used by ``even_mix`` (pick once, stick to it)."""
+    """Draw one arm uniformly from ``arms``."""
     if len(arms) == 0:
         raise ValueError("arms must be nonempty")
     generator = np.random.default_rng(rng)
@@ -168,12 +169,17 @@ def sample_with_arm(
     rate = float(arm.rate)
     if arm.family == "bernoulli":
         return masks.bernoulli(indices, rng, rate=rate)
+    if arm.family == "mix":
+        # CSDI mix (paper §4.3): random ↔ historical, not gap ↔ historical.
+        return masks.mix(
+            indices, rng, historical_prob=float(arm.historical_prob)
+        )
     hist = float(arm.historical_prob)
     if arm.family == "gap":
         hist = 0.0
     elif arm.family == "historical":
         hist = 1.0
-    elif arm.family != "mix":
+    else:
         raise ValueError(f"unknown mask family {arm.family!r}")
     gap_lengths = (
         np.asarray(lengths, dtype=np.int64)
@@ -187,6 +193,29 @@ def sample_with_arm(
         lengths=gap_lengths,
         historical_prob=hist,
     )
+
+
+def sample_even_mix(
+    masks: MaskSampler,
+    arms: Sequence[MaskArm],
+    indices: np.ndarray,
+    rng: np.random.Generator,
+    lengths: np.ndarray | None = None,
+) -> np.ndarray:
+    """Draw SSL targets by picking a fresh arm uniformly for each window."""
+    if len(arms) == 0:
+        raise ValueError("arms must be nonempty")
+    indices = np.asarray(indices, dtype=np.int64)
+    if indices.size == 0:
+        return np.zeros((0, *masks.availability.shape[1:]), dtype=bool)
+    choices = rng.integers(0, len(arms), size=len(indices))
+    out = np.zeros((len(indices), *masks.availability.shape[1:]), dtype=bool)
+    for arm_index in np.unique(choices):
+        rows = np.flatnonzero(choices == arm_index)
+        out[rows] = sample_with_arm(
+            masks, arms[int(arm_index)], indices[rows], rng, lengths
+        )
+    return out
 
 
 def family_arm_index(arms: Sequence[MaskArm], family: str) -> int | None:
@@ -401,6 +430,41 @@ class MaskSampler:
                 out[block_idx] = self.block(indices[block_idx], rng)
         return out
 
+    def mix(
+        self,
+        indices: np.ndarray,
+        rng: np.random.Generator,
+        *,
+        historical_prob: float = 0.5,
+    ) -> np.ndarray:
+        """CSDI mix strategy: per window, historical or random (1:1 by default).
+
+        Matches Tashiro et al. §4.3 / Appendix B.2: with probability
+        ``historical_prob`` use a donor missingness pattern, otherwise CSDI
+        random (per-window rate ~ U(0, 1) Bernoulli). This is *not* gap↔historical.
+        """
+        if not 0.0 <= historical_prob <= 1.0:
+            raise ValueError("historical_prob must be in [0, 1]")
+        indices = np.asarray(indices, dtype=np.int64)
+        n = len(indices)
+        use_history = rng.random(n) < historical_prob
+        available = self.availability[indices]
+        out = np.zeros_like(available, dtype=bool)
+        hist_idx = np.flatnonzero(use_history)
+        rand_idx = np.flatnonzero(~use_history)
+        if hist_idx.size:
+            hist = self._historical(hist_idx.size, rng)
+            if hist.shape[-1] == 1 and available.shape[-1] > 1:
+                hist = np.broadcast_to(
+                    hist, (hist_idx.size, *available.shape[1:])
+                ).copy()
+            out[hist_idx] = _repair(
+                available[hist_idx] & hist, available[hist_idx], rng
+            )
+        if rand_idx.size:
+            out[rand_idx] = self.uniform(indices[rand_idx], rng)
+        return out
+
     def sample(
         self,
         indices: np.ndarray,
@@ -410,7 +474,10 @@ class MaskSampler:
         lengths: np.ndarray,
         historical_prob: float,
     ) -> np.ndarray:
-        """Gap / historical hides (legacy; bandit training uses ``bernoulli``)."""
+        """Gap / historical hides (legacy probe / gap arm path).
+
+        Bandit ``mix`` uses :meth:`mix` (CSDI random↔historical) instead.
+        """
         indices = np.asarray(indices, dtype=np.int64)
         n = len(indices)
         gaps = self._gaps(n, rng, rate=rate, lengths=np.asarray(lengths))

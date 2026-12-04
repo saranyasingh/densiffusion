@@ -11,9 +11,9 @@ Same data and evaluation as ``run_csdi_chronos2_selfsup.py``. Pass
   Reward is selected by ``--reward-mode`` (``probe_loss``, ``probe_progress``,
   ``grad_alignment``, or ``forecast_probe`` = mix of densify/SSL probe loss with
   a tiny local-impute → seasonal-naive forecast MAE).
-- ``--mask-strategy even_mix``: same arm menu as bandit, but draw one arm
-  uniformly at random at the start of the run and keep it fixed (non-adaptive
-  equal-mix control).
+- ``--mask-strategy even_mix``: same arm menu as bandit, but for every
+  training window draw one arm uniformly at random (non-adaptive equal-mix
+  control; no Thompson updates).
 - ``--mask-strategy replay``: replay ``ssl_masks.history`` from a prior bandit
   ``results.json`` (no Thompson updates). Use ``--replay-schedule PATH``.
 - ``--mask-strategy fixed``: one Bernoulli ``rate`` for the whole run.
@@ -66,10 +66,8 @@ from densiffusion.bandit_masking import (
     MaskSampler,
     Probe,
     arm_menu,
-    arm_theta,
     load_replay_schedule,
-    pick_arm,
-    sample_with_arm,
+    sample_even_mix,
     train_with_bandit,
 )
 from densiffusion.data import make_windows, split_data
@@ -394,21 +392,14 @@ def run(args) -> dict:
             rates=tuple(args.discrete_rates),
             include_uniform=args.include_uniform_arm,
         )
-        arm_index, chosen_arm = pick_arm(
-            even_mix_arms, np.random.default_rng([args.seed, 7])
-        )
-        fixed_theta = arm_theta(chosen_arm, arm_index)
         LOGGER.info(
-            "even_mix drew arm %d/%d: family=%s rate=%s historical_prob=%.3f",
-            arm_index,
+            "even_mix: per-window uniform draw over %d arms (%s)",
             len(even_mix_arms),
-            fixed_theta["family"],
-            fixed_theta["rate"],
-            fixed_theta["historical_prob"],
+            ", ".join(arm.family for arm in even_mix_arms),
         )
 
-        def train_mask_sampler(indices, rng, _arm=chosen_arm):
-            return sample_with_arm(masks, _arm, indices, rng, lengths)
+        def train_mask_sampler(indices, rng, _arms=even_mix_arms):
+            return sample_even_mix(masks, _arms, indices, rng, lengths)
 
     elif args.mask_strategy == "fixed":
         fixed_theta = {"rate": float(args.fixed_rate)}
@@ -611,8 +602,8 @@ def run(args) -> dict:
         ]
     if fixed_theta is not None:
         results["ssl_masks"]["fixed_theta"] = fixed_theta
-        if args.mask_strategy == "even_mix":
-            results["ssl_masks"]["best_theta"] = fixed_theta
+    if args.mask_strategy == "even_mix":
+        results["ssl_masks"]["per_window"] = True
     if controller is not None:
         results["ssl_masks"].update(
             best_theta=controller.best_theta(), history=controller.history
@@ -986,9 +977,9 @@ def parse_args(argv=None):
         ),
         default="bandit",
         help=(
-            "SSL target curriculum: bandit / even_mix (pick one bandit arm at "
-            "random and keep it) / CSDI-uniform / fixed Bernoulli / replay, or "
-            "PriSTI paper point/block/hybrid"
+            "SSL target curriculum: bandit / even_mix (per-window uniform draw "
+            "over the bandit arm menu) / CSDI-uniform / fixed Bernoulli / "
+            "replay, or PriSTI paper point/block/hybrid"
         ),
     )
     parser.add_argument(

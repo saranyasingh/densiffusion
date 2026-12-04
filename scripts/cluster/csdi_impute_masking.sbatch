@@ -4,7 +4,7 @@
 #
 #   --csdi-masking    CSDI uniform: per-window Bernoulli rate ~ U(0, 1)
 #   --even-mix-masking  non-adaptive control: same arm menu as bandit, draw
-#                     one arm uniformly at random and keep it for the run
+#                     one arm uniformly at random for each training window
 #   --bandit-masking  discounted Thompson over mask families
 #                     (Bernoulli / uniform / gap / historical / mix);
 #                     default reward = −probe_loss. Use

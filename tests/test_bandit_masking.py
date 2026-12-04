@@ -24,6 +24,7 @@ from densiffusion.bandit_masking import (  # noqa: E402
     arm_theta,
     load_replay_schedule,
     pick_arm,
+    sample_even_mix,
     sample_with_arm,
     scale_lengths,
     train_with_bandit,
@@ -141,6 +142,30 @@ def test_even_mix_pick_is_seeded_and_covers_menu():
     assert drawn == set(range(len(arms)))
 
 
+def test_sample_even_mix_picks_per_window():
+    available = np.ones((40, 24, 2), dtype=bool)
+    masks = MaskSampler(available)
+    arms = arm_menu("family")
+    indices = np.arange(40)
+    # Deterministic: with 5 arms and 40 windows, all arms should appear.
+    targets = sample_even_mix(
+        masks, arms, indices, np.random.default_rng(0), np.array([4])
+    )
+    assert targets.shape == (40, 24, 2)
+    assert targets.dtype == bool
+    assert not (targets & ~available[indices]).any()
+    assert targets.any()
+    # Same seed → same masks; different seed → different draw.
+    again = sample_even_mix(
+        masks, arms, indices, np.random.default_rng(0), np.array([4])
+    )
+    other = sample_even_mix(
+        masks, arms, indices, np.random.default_rng(1), np.array([4])
+    )
+    np.testing.assert_array_equal(targets, again)
+    assert not np.array_equal(targets, other)
+
+
 def test_sample_with_arm_matches_controller_sampler():
     available = _availability(windows=12, length=32, channels=2)
     masks = MaskSampler(available)
@@ -169,6 +194,42 @@ def test_sample_with_arm_matches_controller_sampler():
     via_controller = controller.sampler(indices, np.random.default_rng(9))
     assert via_helper.shape == via_controller.shape
     np.testing.assert_array_equal(via_helper, via_controller)
+
+
+def test_mix_arm_is_csdi_random_or_historical():
+    # Dense availability so historical donors are all-observed → empty hist hides
+    # get repaired to a single cell; random/uniform hides a U(0,1) fraction.
+    available = np.ones((60, 32, 2), dtype=bool)
+    donors = np.ones((60, 32, 2), dtype=bool)
+    donors[:, 8:16] = False  # structured donor holes
+    masks = MaskSampler(available, donors=donors)
+    indices = np.arange(40)
+
+    pure_hist = sample_with_arm(
+        masks,
+        MaskArm("mix", rate=0.5, historical_prob=1.0),
+        indices,
+        np.random.default_rng(0),
+    )
+    pure_rand = sample_with_arm(
+        masks,
+        MaskArm("mix", rate=0.5, historical_prob=0.0),
+        indices,
+        np.random.default_rng(0),
+    )
+    # Historical from donors with an 8-step hole → ~8 targets/channel after ∩ avail.
+    assert (pure_hist.sum(axis=(1, 2)) == 16).all()
+    # Random side should not all look like that fixed 8-step block pattern.
+    assert not (pure_rand.sum(axis=(1, 2)) == 16).all()
+
+    mixed = sample_with_arm(
+        masks,
+        MaskArm("mix", rate=0.5, historical_prob=0.5),
+        indices,
+        np.random.default_rng(1),
+    )
+    hist_like = mixed.sum(axis=(1, 2)) == 16
+    assert hist_like.any() and (~hist_like).any()
 
 
 def test_gap_rate_and_run_lengths():
