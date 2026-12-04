@@ -11,6 +11,9 @@ Same data and evaluation as ``run_csdi_chronos2_selfsup.py``. Pass
   Reward is selected by ``--reward-mode`` (``probe_loss``, ``probe_progress``,
   ``grad_alignment``, or ``forecast_probe`` = mix of densify/SSL probe loss with
   a tiny local-impute → seasonal-naive forecast MAE).
+- ``--mask-strategy even_mix``: same arm menu as bandit, but draw one arm
+  uniformly at random at the start of the run and keep it fixed (non-adaptive
+  equal-mix control).
 - ``--mask-strategy replay``: replay ``ssl_masks.history`` from a prior bandit
   ``results.json`` (no Thompson updates). Use ``--replay-schedule PATH``.
 - ``--mask-strategy fixed``: one Bernoulli ``rate`` for the whole run.
@@ -62,7 +65,11 @@ from densiffusion.bandit_masking import (
     ForecastProbe,
     MaskSampler,
     Probe,
+    arm_menu,
+    arm_theta,
     load_replay_schedule,
+    pick_arm,
+    sample_with_arm,
     train_with_bandit,
 )
 from densiffusion.data import make_windows, split_data
@@ -294,15 +301,21 @@ def run(args) -> dict:
         )
     controller = None
     fixed_theta = None
+    even_mix_arms = None
     replay_schedule = None
     replay_source = None
     train_mask_sampler = masks.uniform
     if args.mask_strategy in ("bandit", "replay"):
         prefer_uniform = bool(args.prefer_uniform_prior)
+        menu = arm_menu(
+            args.arm_set,
+            rates=tuple(args.discrete_rates),
+            include_uniform=args.include_uniform_arm,
+        )
         if args.arm_set == "pristi":
             preferred_family = "pristi_hybrid"
             policy = DiscreteMaskBandit(
-                DEFAULT_PRISTI_ARMS,
+                menu,
                 discount=args.discount,
                 floor=args.floor,
                 prefer_uniform=prefer_uniform,
@@ -315,7 +328,7 @@ def run(args) -> dict:
             # alongside CSDI-style family arms (uniform/gap/historical/…).
             preferred_family = "pristi_hybrid"
             policy = DiscreteMaskBandit(
-                DEFAULT_COMBINED_ARMS,
+                menu,
                 discount=args.discount,
                 floor=args.floor,
                 prefer_uniform=prefer_uniform,
@@ -326,7 +339,7 @@ def run(args) -> dict:
         elif args.arm_set == "family":
             preferred_family = "uniform"
             policy = DiscreteMaskBandit(
-                DEFAULT_FAMILY_ARMS,
+                menu,
                 discount=args.discount,
                 floor=args.floor,
                 prefer_uniform=prefer_uniform,
@@ -375,6 +388,28 @@ def run(args) -> dict:
             replay_schedule=replay_schedule,
         )
         train_mask_sampler = controller.sampler
+    elif args.mask_strategy == "even_mix":
+        even_mix_arms = arm_menu(
+            args.arm_set,
+            rates=tuple(args.discrete_rates),
+            include_uniform=args.include_uniform_arm,
+        )
+        arm_index, chosen_arm = pick_arm(
+            even_mix_arms, np.random.default_rng([args.seed, 7])
+        )
+        fixed_theta = arm_theta(chosen_arm, arm_index)
+        LOGGER.info(
+            "even_mix drew arm %d/%d: family=%s rate=%s historical_prob=%.3f",
+            arm_index,
+            len(even_mix_arms),
+            fixed_theta["family"],
+            fixed_theta["rate"],
+            fixed_theta["historical_prob"],
+        )
+
+        def train_mask_sampler(indices, rng, _arm=chosen_arm):
+            return sample_with_arm(masks, _arm, indices, rng, lengths)
+
     elif args.mask_strategy == "fixed":
         fixed_theta = {"rate": float(args.fixed_rate)}
 
@@ -397,7 +432,9 @@ def run(args) -> dict:
         "steps=%d (warmup %d, burst %d); easiness_penalty=%.3f%s",
         meta.get("dataset", "series"),
         args.mask_strategy,
-        args.arm_set if args.mask_strategy in ("bandit", "replay") else "n/a",
+        args.arm_set
+        if args.mask_strategy in ("bandit", "replay", "even_mix")
+        else "n/a",
         natural_missing,
         probe_kind,
         args.reward_mode if args.mask_strategy in ("bandit", "replay") else "n/a",
@@ -497,7 +534,7 @@ def run(args) -> dict:
             ssl_eval_mask=ssl_eval,
             natural_missing=natural_missing,
         )
-    if args.mask_strategy in ("bandit", "replay"):
+    if args.mask_strategy in ("bandit", "replay", "even_mix"):
         family_label = {
             "family": "family_menu",
             "pristi": "pristi_menu",
@@ -512,7 +549,7 @@ def run(args) -> dict:
     results["ssl_masks"] = {
         "strategy": args.mask_strategy,
         "arm_set": args.arm_set
-        if args.mask_strategy in ("bandit", "replay")
+        if args.mask_strategy in ("bandit", "replay", "even_mix")
         else None,
         "family": family_label,
         "shared_channels": shared_channels,
@@ -563,8 +600,19 @@ def run(args) -> dict:
             }
             for arm in controller.policy.arms
         ]
+    elif even_mix_arms is not None:
+        results["ssl_masks"]["arms"] = [
+            {
+                "family": arm.family,
+                "rate": arm.rate,
+                "historical_prob": arm.historical_prob,
+            }
+            for arm in even_mix_arms
+        ]
     if fixed_theta is not None:
         results["ssl_masks"]["fixed_theta"] = fixed_theta
+        if args.mask_strategy == "even_mix":
+            results["ssl_masks"]["best_theta"] = fixed_theta
     if controller is not None:
         results["ssl_masks"].update(
             best_theta=controller.best_theta(), history=controller.history
@@ -928,6 +976,7 @@ def parse_args(argv=None):
         "--mask-strategy",
         choices=(
             "bandit",
+            "even_mix",
             "uniform",
             "fixed",
             "replay",
@@ -937,8 +986,9 @@ def parse_args(argv=None):
         ),
         default="bandit",
         help=(
-            "SSL target curriculum: bandit / CSDI-uniform / fixed Bernoulli / "
-            "replay, or PriSTI paper point/block/hybrid"
+            "SSL target curriculum: bandit / even_mix (pick one bandit arm at "
+            "random and keep it) / CSDI-uniform / fixed Bernoulli / replay, or "
+            "PriSTI paper point/block/hybrid"
         ),
     )
     parser.add_argument(
@@ -1032,9 +1082,10 @@ def parse_args(argv=None):
         choices=("family", "rates", "pristi", "combined"),
         default=None,
         help=(
-            "Bandit menu: CSDI-style families, legacy Bernoulli rates, "
-            "PriSTI paper point/block/hybrid, or combined family∪PriSTI. "
-            "Default: combined for --imputer pristi, else family"
+            "Arm menu for bandit / even_mix / replay: CSDI-style families, "
+            "legacy Bernoulli rates, PriSTI paper point/block/hybrid, or "
+            "combined family∪PriSTI. Default: combined for --imputer pristi "
+            "on bandit/replay, else family"
         ),
     )
     parser.add_argument(
@@ -1128,7 +1179,7 @@ def parse_args(argv=None):
     if args.arm_set is None:
         if (
             getattr(args, "imputer", "csdi") == "pristi"
-            and args.mask_strategy in ("bandit", "replay")
+            and args.mask_strategy in ("bandit", "replay", "even_mix")
         ):
             args.arm_set = "combined"
         else:

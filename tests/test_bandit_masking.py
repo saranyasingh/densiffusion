@@ -20,7 +20,11 @@ from densiffusion.bandit_masking import (  # noqa: E402
     Probe,
     _cosine,
     _flat_grads,
+    arm_menu,
+    arm_theta,
     load_replay_schedule,
+    pick_arm,
+    sample_with_arm,
     scale_lengths,
     train_with_bandit,
 )
@@ -116,6 +120,55 @@ def test_combined_arms_include_family_and_pristi():
         floor=0.0,
     )
     assert policy.arms[policy.best()].family == "pristi_hybrid"
+
+
+def test_arm_menu_matches_bandit_defaults():
+    assert arm_menu("family") == DEFAULT_FAMILY_ARMS
+    assert arm_menu("pristi") == DEFAULT_PRISTI_ARMS
+    assert arm_menu("combined") == DEFAULT_COMBINED_ARMS
+    rates = arm_menu("rates", rates=(0.2, 0.8), include_uniform=True)
+    assert [arm.family for arm in rates] == ["bernoulli", "bernoulli", "uniform"]
+    assert [arm.rate for arm in rates[:2]] == [0.2, 0.8]
+
+
+def test_even_mix_pick_is_seeded_and_covers_menu():
+    arms = arm_menu("family")
+    first = pick_arm(arms, 0)
+    again = pick_arm(arms, 0)
+    assert first == again
+    assert first != pick_arm(arms, 1)
+    drawn = {pick_arm(arms, seed)[0] for seed in range(200)}
+    assert drawn == set(range(len(arms)))
+
+
+def test_sample_with_arm_matches_controller_sampler():
+    available = _availability(windows=12, length=32, channels=2)
+    masks = MaskSampler(available)
+    lengths = np.array([4], dtype=np.int64)
+    arm = MaskArm("mix", rate=0.5, historical_prob=0.5)
+    theta = arm_theta(arm, index=4)
+    controller = BanditMaskController(
+        masks,
+        Probe(
+            np.zeros((4, 32, 2)),
+            masks.bernoulli(np.arange(4), np.random.default_rng(0), rate=0.3),
+            available[:4],
+        ),
+        burst_batches=1,
+        warmup_steps=0,
+        arms=DEFAULT_FAMILY_ARMS,
+        lengths=lengths,
+        policy=DiscreteMaskBandit(DEFAULT_FAMILY_ARMS, floor=0.0),
+        seed=0,
+    )
+    controller._set_theta(theta, explored=False)
+    indices = np.arange(4)
+    via_helper = sample_with_arm(
+        masks, arm, indices, np.random.default_rng(9), lengths
+    )
+    via_controller = controller.sampler(indices, np.random.default_rng(9))
+    assert via_helper.shape == via_controller.shape
+    np.testing.assert_array_equal(via_helper, via_controller)
 
 
 def test_gap_rate_and_run_lengths():

@@ -105,6 +105,90 @@ def rate_arms(
     return arms
 
 
+def arm_menu(
+    arm_set: str = "family",
+    *,
+    rates: Sequence[float] = DEFAULT_DISCRETE_RATES,
+    include_uniform: bool = True,
+) -> tuple[MaskArm, ...]:
+    """Return the discrete arm menu used by bandit / even_mix for ``arm_set``."""
+    if arm_set == "family":
+        return DEFAULT_FAMILY_ARMS
+    if arm_set == "pristi":
+        return DEFAULT_PRISTI_ARMS
+    if arm_set == "combined":
+        return DEFAULT_COMBINED_ARMS
+    if arm_set == "rates":
+        return rate_arms(rates, include_uniform=include_uniform)
+    raise ValueError(f"unknown arm_set {arm_set!r}")
+
+
+def pick_arm(
+    arms: Sequence[MaskArm],
+    rng: np.random.Generator | int,
+) -> tuple[int, MaskArm]:
+    """Draw one arm uniformly; used by ``even_mix`` (pick once, stick to it)."""
+    if len(arms) == 0:
+        raise ValueError("arms must be nonempty")
+    generator = np.random.default_rng(rng)
+    index = int(generator.integers(0, len(arms)))
+    return index, arms[index]
+
+
+def arm_theta(arm: MaskArm, index: int = 0) -> dict:
+    """Serialize a ``MaskArm`` into the controller / results theta dict."""
+    uniform = arm.family == "uniform"
+    return {
+        "arm": int(index),
+        "family": arm.family,
+        "rate": None if uniform or arm.family in _RATELESS_FAMILIES else arm.rate,
+        "historical_prob": float(arm.historical_prob),
+        "uniform": uniform,
+    }
+
+
+def sample_with_arm(
+    masks: MaskSampler,
+    arm: MaskArm,
+    indices: np.ndarray,
+    rng: np.random.Generator,
+    lengths: np.ndarray | None = None,
+) -> np.ndarray:
+    """Draw SSL targets for ``indices`` using a single fixed ``MaskArm``."""
+    if arm.family == "uniform":
+        return masks.uniform(indices, rng)
+    if arm.family == "point":
+        return masks.point(indices, rng)
+    if arm.family == "block":
+        return masks.block(indices, rng)
+    if arm.family == "pristi_hybrid":
+        return masks.pristi_hybrid(
+            indices, rng, historical_prob=float(arm.historical_prob)
+        )
+    rate = float(arm.rate)
+    if arm.family == "bernoulli":
+        return masks.bernoulli(indices, rng, rate=rate)
+    hist = float(arm.historical_prob)
+    if arm.family == "gap":
+        hist = 0.0
+    elif arm.family == "historical":
+        hist = 1.0
+    elif arm.family != "mix":
+        raise ValueError(f"unknown mask family {arm.family!r}")
+    gap_lengths = (
+        np.asarray(lengths, dtype=np.int64)
+        if lengths is not None and np.asarray(lengths).size
+        else np.array([1], dtype=np.int64)
+    )
+    return masks.sample(
+        indices,
+        rng,
+        rate=rate,
+        lengths=gap_lengths,
+        historical_prob=hist,
+    )
+
+
 def family_arm_index(arms: Sequence[MaskArm], family: str) -> int | None:
     """First index of an arm with the given family, if present."""
     for index, arm in enumerate(arms):
@@ -842,36 +926,15 @@ class BanditMaskController:
         self._set(start, explored=True)
 
     def sampler(self, indices: np.ndarray, rng: np.random.Generator) -> np.ndarray:
-        family = str(self.theta["family"])
-        if family == "uniform" or self.theta["uniform"]:
-            return self.masks.uniform(indices, rng)
-        if family == "point":
-            return self.masks.point(indices, rng)
-        if family == "block":
-            return self.masks.block(indices, rng)
-        if family == "pristi_hybrid":
-            return self.masks.pristi_hybrid(
-                indices,
-                rng,
-                historical_prob=float(self.theta["historical_prob"]),
-            )
-        rate = float(self.theta["rate"])
-        if family == "bernoulli":
-            return self.masks.bernoulli(indices, rng, rate=rate)
-        hist = float(self.theta["historical_prob"])
-        if family == "gap":
-            hist = 0.0
-        elif family == "historical":
-            hist = 1.0
-        elif family != "mix":
-            raise ValueError(f"unknown mask family {family!r}")
-        return self.masks.sample(
-            indices,
-            rng,
-            rate=rate,
-            lengths=self.lengths,
-            historical_prob=hist,
+        arm = MaskArm(
+            family=str(self.theta["family"]),
+            rate=None
+            if self.theta["uniform"]
+            or str(self.theta["family"]) in _RATELESS_FAMILIES
+            else self.theta["rate"],
+            historical_prob=float(self.theta["historical_prob"]),
         )
+        return sample_with_arm(self.masks, arm, indices, rng, self.lengths)
 
     def begin(self, evaluate: ProbeEvaluator) -> None:
         self._last_loss = evaluate(self.probe)

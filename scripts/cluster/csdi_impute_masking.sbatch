@@ -3,6 +3,8 @@
 # training targets are masked. Writes imputation CRPS to results.json.
 #
 #   --csdi-masking    CSDI uniform: per-window Bernoulli rate ~ U(0, 1)
+#   --even-mix-masking  non-adaptive control: same arm menu as bandit, draw
+#                     one arm uniformly at random and keep it for the run
 #   --bandit-masking  discounted Thompson over mask families
 #                     (Bernoulli / uniform / gap / historical / mix);
 #                     default reward = −probe_loss. Use
@@ -27,7 +29,7 @@
 #   # Artificial patterned missingness on electricity (densify GT; family bandit):
 #   PRESET=electricity_mixed DATA=data/electricity.npz sbatch \
 #       scripts/cluster/csdi_impute_masking.sbatch \
-#       --csdi-masking --bandit-masking
+#       --csdi-masking --even-mix-masking --bandit-masking
 #   PRESET=electricity_channel DATA=data/electricity.npz sbatch \
 #       scripts/cluster/csdi_impute_masking.sbatch --bandit-masking
 #   PRESET=electricity_longgap|electricity_seasonal|electricity_burst ...
@@ -39,7 +41,7 @@
 #       --replay-masking \
 #       --replay-schedule densiffusion_results/intel_lab_impute_bandit_65880820/results.json
 #
-# Results: outputs/<preset>_impute_<csdi|bandit|replay>_<jobid>/results.json
+# Results: outputs/<preset>_impute_<csdi|evenmix|bandit|replay>_<jobid>/results.json
 #   imputation.base_*     base-missing cells vs dense truth (synthetic / mixed)
 #   imputation.heldout_*  dataset eval_mask cells (e.g. AQI-36)
 #   imputation.ssl_*      held-out observed cells, re-imputed
@@ -61,13 +63,14 @@ STRATEGIES=()
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --csdi-masking) STRATEGIES+=(uniform); shift ;;
+        --even-mix-masking) STRATEGIES+=(even_mix); shift ;;
         --bandit-masking) STRATEGIES+=(bandit); shift ;;
         --replay-masking) STRATEGIES+=(replay); shift ;;
         *) break ;;
     esac
 done
 if [[ ${#STRATEGIES[@]} -eq 0 ]]; then
-    echo "Pass --csdi-masking, --bandit-masking, and/or --replay-masking" >&2
+    echo "Pass --csdi-masking, --even-mix-masking, --bandit-masking, and/or --replay-masking" >&2
     exit 1
 fi
 
@@ -95,6 +98,7 @@ mkdir -p logs "$OUTPUT_ROOT"
 for strategy in "${STRATEGIES[@]}"; do
     case "$strategy" in
         uniform) name=csdi ;;
+        even_mix) name=evenmix ;;
         bandit) name=bandit ;;
         replay) name=replay ;;
         *) echo "Unknown strategy $strategy" >&2; exit 1 ;;
