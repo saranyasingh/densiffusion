@@ -275,3 +275,20 @@ def test_forecast_loss_without_probe_or_factory_is_rejected():
                 (0.25, 0.5), include_uniform=False, floor=0.0
             ),
         )
+
+
+def test_multiple_draws_are_averaged_and_seeded(config):
+    probe, values, observed = _probe(lambda ctx, origin: np.zeros((HORIZON, CHANNELS)))
+    model = StubDenoiser()
+    with torch.no_grad():
+        model.scale.fill_(0.5)
+    one = impute_context(model, config, probe, 26, seed=5)
+    many_probe = ChronosProbe(**{**probe.__dict__, "n_draws": 4})
+    many = impute_context(model, config, many_probe, 26, seed=5)
+    again = impute_context(model, config, many_probe, 26, seed=5)
+    hidden = ~observed[0, 26 - CONTEXT : 26]
+    np.testing.assert_array_equal(many, again)  # deterministic given the seed
+    np.testing.assert_array_equal(many[~hidden], one[~hidden])  # observed kept
+    assert np.isfinite(many).all()
+    with pytest.raises(ValueError, match="n_draws"):
+        ChronosProbe(**{**probe.__dict__, "n_draws": 0})

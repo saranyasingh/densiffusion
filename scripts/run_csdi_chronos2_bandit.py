@@ -47,10 +47,13 @@ Replay a learned intel_lab bandit schedule:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import logging
 import math
+import os
 import platform
+import subprocess
 import sys
 import time
 from dataclasses import replace
@@ -64,14 +67,16 @@ from densiffusion.bandit_masking import (
     DEFAULT_DISCRETE_RATES,
     DEFAULT_FAMILY_ARMS,
     DEFAULT_PRISTI_ARMS,
+    PRIOR_MODES,
+    REWARD_TRANSFORMS,
     BanditMaskController,
-    DiscreteMaskBandit,
     DiscreteRateBandit,
     ForecastProbe,
     MaskSampler,
     Probe,
     arm_menu,
     load_replay_schedule,
+    make_policy,
     sample_capped_historical_ssl,
     sample_even_mix,
     train_with_bandit,
@@ -102,6 +107,7 @@ if str(_SCRIPTS) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS))
 import run_csdi_chronos2_selfsup as selfsup  # noqa: E402
 from run_csdi_chronos2 import (  # noqa: E402
+    ENABLE_CHRONOS_FINETUNE,
     SPLITS,
     chronos_forecast,
     finetune_chronos,
@@ -367,49 +373,33 @@ def run(args) -> dict:
             rates=tuple(args.discrete_rates),
             include_uniform=args.include_uniform_arm,
         )
-        if args.arm_set == "pristi":
-            preferred_family = "pristi_hybrid"
-            policy = DiscreteMaskBandit(
-                menu,
-                discount=args.discount,
-                floor=args.floor,
-                prefer_uniform=prefer_uniform,
-                preferred_family=preferred_family,
-                uniform_prior_strength=float(args.uniform_prior_strength),
-                uniform_prior_advantage=float(args.uniform_prior_advantage),
-            )
-        elif args.arm_set == "combined":
-            # Prefer paper hybrid so densify-friendly curriculum stays available
-            # alongside CSDI-style family arms (uniform/gap/historical/…).
-            preferred_family = "pristi_hybrid"
-            policy = DiscreteMaskBandit(
-                menu,
-                discount=args.discount,
-                floor=args.floor,
-                prefer_uniform=prefer_uniform,
-                preferred_family=preferred_family,
-                uniform_prior_strength=float(args.uniform_prior_strength),
-                uniform_prior_advantage=float(args.uniform_prior_advantage),
-            )
-        elif args.arm_set == "family":
-            preferred_family = "uniform"
-            policy = DiscreteMaskBandit(
-                menu,
-                discount=args.discount,
-                floor=args.floor,
-                prefer_uniform=prefer_uniform,
-                preferred_family=preferred_family,
-                uniform_prior_strength=float(args.uniform_prior_strength),
-                uniform_prior_advantage=float(args.uniform_prior_advantage),
-            )
-        else:
-            preferred_family = "uniform"
+        # PriSTI menus prefer the paper hybrid under the legacy informed prior.
+        preferred_family = (
+            "pristi_hybrid" if args.arm_set in ("pristi", "combined") else "uniform"
+        )
+        if args.arm_set == "rates" and args.prior_mode == "informed":
             policy = DiscreteRateBandit(
                 tuple(args.discrete_rates),
                 include_uniform=args.include_uniform_arm,
                 discount=args.discount,
                 floor=args.floor,
+                noise=float(args.bandit_noise),
                 prefer_uniform=prefer_uniform and args.include_uniform_arm,
+                uniform_prior_strength=float(args.uniform_prior_strength),
+                uniform_prior_advantage=float(args.uniform_prior_advantage),
+                auto_noise=bool(args.auto_noise),
+            )
+        else:
+            policy = make_policy(
+                menu,
+                prior_mode=args.prior_mode,
+                flat_prior_strength=float(args.flat_prior_strength),
+                noise=float(args.bandit_noise),
+                auto_noise=bool(args.auto_noise),
+                discount=args.discount,
+                floor=args.floor,
+                prefer_uniform=prefer_uniform,
+                preferred_family=preferred_family,
                 uniform_prior_strength=float(args.uniform_prior_strength),
                 uniform_prior_advantage=float(args.uniform_prior_advantage),
             )
@@ -443,6 +433,11 @@ def run(args) -> dict:
             policy=policy,
             seed=args.seed,
             replay_schedule=replay_schedule,
+            prior_mode=args.prior_mode,
+            flat_prior_strength=float(args.flat_prior_strength),
+            noise=float(args.bandit_noise),
+            auto_noise=bool(args.auto_noise),
+            reward_transform=args.reward_transform,
         )
         train_mask_sampler = controller.sampler
     elif args.mask_strategy == "even_mix":
@@ -524,7 +519,12 @@ def run(args) -> dict:
     checkpoint = args.output / (
         "pristi.pt" if getattr(args, "imputer", "csdi") == "pristi" else "csdi.pt"
     )
-    if checkpoint.exists():
+    fingerprint = checkpoint_fingerprint(args)
+    checkpoint_reused = checkpoint.exists()
+    if checkpoint_reused:
+        check_checkpoint(
+            checkpoint, fingerprint, allow_stale=bool(args.allow_stale_checkpoint)
+        )
         LOGGER.info("Loading checkpoint %s", checkpoint)
         state = torch.load(checkpoint, map_location=config.device, weights_only=False)
         model.to(config.device).load_state_dict(state["model_state_dict"])
@@ -543,6 +543,7 @@ def run(args) -> dict:
             seed=args.seed,
             checkpoint=checkpoint,
         )
+        write_checkpoint_meta(checkpoint, fingerprint)
 
     sampler = DDPMSampler(model, replace(config, batch_size=args.sample_batch_size))
     if args.impute_only:
@@ -606,6 +607,12 @@ def run(args) -> dict:
     else:
         family_label = "bernoulli"
     results["imputer"] = getattr(args, "imputer", "csdi")
+    results["checkpoint"] = {
+        "reused": bool(checkpoint_reused),
+        "config_hash": fingerprint["config_hash"],
+        "code_hash": fingerprint["code_hash"],
+        "git_commit": fingerprint["git_commit"],
+    }
     results["ssl_masks"] = {
         "strategy": args.mask_strategy,
         "arm_set": args.arm_set
@@ -645,6 +652,11 @@ def run(args) -> dict:
         "uniform_prior_advantage": float(args.uniform_prior_advantage),
         "replay_schedule": str(replay_source) if replay_source is not None else None,
         "replay_n_bursts": len(replay_schedule) if replay_schedule is not None else None,
+        "prior_mode": args.prior_mode,
+        "flat_prior_strength": float(args.flat_prior_strength),
+        "bandit_noise": float(args.bandit_noise),
+        "auto_noise": bool(args.auto_noise),
+        "reward_transform": args.reward_transform,
     }
     if forecast_probe is not None:
         results["ssl_masks"]["forecast_probe"] = {
@@ -662,7 +674,9 @@ def run(args) -> dict:
             "horizon": int(chronos_probe.horizon),
             "window": int(chronos_probe.window),
             "sparse_baseline_mae": forecast_baseline,
-            "chronos_trained": not bool(args.skip_finetune),
+            "chronos_trained": probe_finetune_enabled(args),
+            "final_eval_finetuned": final_eval_finetuned(args),
+            "n_draws": int(chronos_probe.n_draws),
             "chronos_train_mode": "full",
             "chronos_steps": int(args.chronos_steps),
             "reward": "sparse_baseline_mae - mae(sparse + current CSDI imputations)",
@@ -710,6 +724,131 @@ def run(args) -> dict:
     return results
 
 
+# Args that change how a trained model is *used*, not how it is trained.
+CHECKPOINT_IGNORED_ARGS = frozenset(
+    {
+        "output",
+        "device",
+        "n_samples",
+        "sample_batch_size",
+        "impute_stride",
+        "impute_only",
+        "allow_stale_checkpoint",
+    }
+)
+_REPO = Path(__file__).resolve().parent.parent
+# Source that determines how CSDI is trained under this runner.
+_CODE_GLOBS = (
+    "src/densiffusion/**/*.py",
+    "scripts/run_csdi_chronos2.py",
+    "scripts/run_csdi_chronos2_selfsup.py",
+    "scripts/run_csdi_chronos2_bandit.py",
+)
+
+
+def _code_hash() -> str:
+    digest = hashlib.sha256()
+    for pattern in _CODE_GLOBS:
+        for path in sorted(_REPO.glob(pattern)):
+            digest.update(str(path.relative_to(_REPO)).encode())
+            digest.update(path.read_bytes())
+    return digest.hexdigest()[:16]
+
+
+def _git_commit() -> str | None:
+    env = os.environ.get("DENSIFFUSION_GIT_COMMIT")
+    if env:
+        return env
+    try:
+        return subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            cwd=_REPO,
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
+    except (OSError, subprocess.CalledProcessError):
+        return None
+
+
+def checkpoint_fingerprint(args) -> dict:
+    """Hash of the training-relevant args and of the training code.
+
+    Stored next to ``csdi.pt`` so a later run in the same output directory can
+    tell whether the checkpoint was trained the way it is about to be used.
+    """
+    config = {
+        key: value
+        for key, value in sorted(vars(args).items())
+        if key not in CHECKPOINT_IGNORED_ARGS
+    }
+    blob = json.dumps(config, sort_keys=True, default=str)
+    return {
+        "config_hash": hashlib.sha256(blob.encode()).hexdigest()[:16],
+        "code_hash": _code_hash(),
+        "git_commit": _git_commit(),
+        "config": json.loads(blob),
+    }
+
+
+def _meta_path(checkpoint: Path) -> Path:
+    return checkpoint.parent / f"{checkpoint.name}.meta.json"
+
+
+def write_checkpoint_meta(checkpoint: Path, fingerprint: dict) -> None:
+    _meta_path(checkpoint).write_text(json.dumps(fingerprint, indent=2))
+
+
+def check_checkpoint(checkpoint: Path, fingerprint: dict, *, allow_stale: bool) -> None:
+    """Refuse a checkpoint trained with other settings or code unless allowed."""
+    meta_path = _meta_path(checkpoint)
+    problems = []
+    if not meta_path.is_file():
+        problems.append(f"no {meta_path.name} (trained before fingerprints existed)")
+    else:
+        stored = json.loads(meta_path.read_text())
+        if stored.get("config_hash") != fingerprint["config_hash"]:
+            old, new = stored.get("config", {}), fingerprint["config"]
+            changed = sorted(k for k in set(old) | set(new) if old.get(k) != new.get(k))
+            problems.append(f"training args differ: {', '.join(changed) or '?'}")
+        if stored.get("code_hash") != fingerprint["code_hash"]:
+            problems.append(
+                f"training code differs (code hash {stored.get('code_hash')} -> "
+                f"{fingerprint['code_hash']})"
+            )
+    if not problems:
+        return
+    message = f"Checkpoint {checkpoint} does not match this run: " + "; ".join(
+        problems
+    )
+    if allow_stale:
+        LOGGER.warning("%s (loading anyway: --allow-stale-checkpoint)", message)
+        return
+    raise RuntimeError(
+        message + ". Use a fresh --output, delete the checkpoint, or pass "
+        "--allow-stale-checkpoint."
+    )
+
+
+def final_eval_finetuned(args) -> bool:
+    """Whether the final Chronos-2 evaluation fine-tunes (else zero-shot)."""
+    return bool(ENABLE_CHRONOS_FINETUNE) and not bool(args.skip_finetune)
+
+
+def probe_finetune_enabled(args) -> bool:
+    """Whether the bandit's Chronos reward probe is fine-tuned.
+
+    ``--probe-finetune auto`` (default) matches the final evaluation, so the
+    bandit is rewarded by the same kind of forecaster it is scored with.
+    """
+    choice = getattr(args, "probe_finetune", "auto") or "auto"
+    if choice == "yes":
+        return True
+    if choice == "no" or args.skip_finetune:
+        return False
+    return final_eval_finetuned(args)
+
+
 def build_chronos_probe(
     args,
     *,
@@ -752,9 +891,19 @@ def build_chronos_probe(
     )
 
     pipeline = load_chronos(args.chronos_model, args.device)
-    if args.skip_finetune:
-        LOGGER.info("Chronos probe: zero-shot (--skip-finetune)")
+    if not probe_finetune_enabled(args):
+        LOGGER.info(
+            "Chronos probe: zero-shot (--probe-finetune=%s; final eval is %s)",
+            getattr(args, "probe_finetune", "auto"),
+            "fine-tuned" if final_eval_finetuned(args) else "zero-shot",
+        )
     else:
+        if not final_eval_finetuned(args):
+            LOGGER.warning(
+                "Chronos probe is fine-tuned but the final evaluation is zero-shot: "
+                "the bandit is rewarded by a different forecaster than it is "
+                "scored with"
+            )
         sparse_train = np.where(
             observed[:, :n_train], dense_n[:, :n_train], np.nan
         )
@@ -805,6 +954,7 @@ def build_chronos_probe(
         horizon=horizon,
         window=window,
         forecaster=forecaster,
+        n_draws=int(getattr(args, "forecast_probe_draws", 1) or 1),
     )
     baseline = chronos_sparse_mae(probe)
     LOGGER.info(
@@ -1343,6 +1493,70 @@ def parse_args(argv=None):
     )
     parser.add_argument("--discount", type=float, default=0.95)
     parser.add_argument("--floor", type=float, default=0.1)
+    parser.add_argument(
+        "--prior-mode",
+        choices=PRIOR_MODES,
+        default="informed",
+        help=(
+            "Thompson prior: 'informed' (legacy; favors the preferred family) or "
+            "'flat' (no favorite; every arm's prior mean is the pooled mean of all "
+            "rewards seen so far, warmup included, with --flat-prior-strength)"
+        ),
+    )
+    parser.add_argument(
+        "--flat-prior-strength",
+        type=float,
+        default=1.0,
+        help="Pseudo-count per arm under --prior-mode flat (default 1)",
+    )
+    parser.add_argument(
+        "--bandit-noise",
+        type=float,
+        default=0.05,
+        help=(
+            "Thompson sampling variance (reward units squared). Ignored once "
+            "--auto-noise has two rewards to estimate it from"
+        ),
+    )
+    parser.add_argument(
+        "--auto-noise",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="Set the Thompson variance from the pooled variance of observed rewards",
+    )
+    parser.add_argument(
+        "--reward-transform",
+        choices=REWARD_TRANSFORMS,
+        default="none",
+        help=(
+            "'delta' credits each burst with the change in its score since the "
+            "previous burst, removing the training-progress trend"
+        ),
+    )
+    parser.add_argument(
+        "--forecast-probe-draws",
+        type=int,
+        default=1,
+        help="CSDI draws averaged per context window in the Chronos reward probe",
+    )
+    parser.add_argument(
+        "--probe-finetune",
+        choices=("auto", "yes", "no"),
+        default="auto",
+        help=(
+            "Fine-tune the Chronos reward probe? 'auto' (default) matches the "
+            "final evaluation, so the bandit optimizes the forecaster it is "
+            "scored with"
+        ),
+    )
+    parser.add_argument(
+        "--allow-stale-checkpoint",
+        action="store_true",
+        help=(
+            "Load an existing csdi.pt even if it was trained with different "
+            "settings or code (otherwise refused)"
+        ),
+    )
     parser.add_argument("--warmup-fraction", type=float, default=0.1)
     parser.add_argument("--probe-windows", type=int, default=256)
     parser.add_argument(
@@ -1399,6 +1613,15 @@ def parse_args(argv=None):
         parser.error("--forecast-horizon must be positive")
     if ours.uniform_prior_strength <= 0:
         parser.error("--uniform-prior-strength must be positive")
+    if ours.flat_prior_strength <= 0 or ours.bandit_noise <= 0:
+        parser.error("--flat-prior-strength and --bandit-noise must be positive")
+    if ours.forecast_probe_draws < 1:
+        parser.error("--forecast-probe-draws must be positive")
+    if ours.reward_transform == "delta" and ours.reward_mode in (
+        "grad_alignment",
+        "probe_progress",
+    ):
+        parser.error(f"--reward-transform delta is meaningless for {ours.reward_mode}")
     if not 0.0 < ours.fixed_rate < 1.0:
         parser.error("--fixed-rate must be in (0, 1)")
     if ours.ssl_min_conditioning_frac is not None and not (

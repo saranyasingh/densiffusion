@@ -52,8 +52,11 @@ class ChronosProbe:
     horizon: int
     window: int
     forecaster: PointForecaster
+    n_draws: int = 1
 
     def __post_init__(self) -> None:
+        if self.n_draws < 1:
+            raise ValueError("n_draws must be positive")
         values = validate_array(self.values, (1, None, None))
         observed = np.asarray(self.observed, dtype=bool)
         if observed.shape != values.shape:
@@ -124,7 +127,7 @@ def impute_context(
     *,
     seed: int = 0,
 ) -> np.ndarray:
-    """Sparse context with base holes filled by one CSDI draw per window.
+    """Sparse context with base holes filled by the mean of ``n_draws`` CSDI draws.
 
     The context is tiled with length-``window`` windows (plus a tail window).
     Windows with no observed cell are skipped; cells no window covered fall back
@@ -150,11 +153,11 @@ def impute_context(
             sampler,
             factor=1,
             mask=local_hidden[None],
-            n_samples=1,
+            n_samples=probe.n_draws,
             seed=int(seed + index),
         )
         local = local_hidden.astype(np.float64)
-        total[start : start + window] += draws[0, 0] * local
+        total[start : start + window] += draws[0].mean(axis=0) * local
         weight[start : start + window] += local
     filled = segment.copy()
     covered = hidden & (weight > 0)
