@@ -205,7 +205,7 @@ def run(args):
         "draws": args.samples,
         "threads": args.threads,
         "selection": (
-            "best all-step validation-MSE checkpoint per candidate, "
+            "final-epoch weights per candidate, "
             "then lowest validation ensemble CRPS"
         ),
         "baseline": str(args.baseline.resolve()),

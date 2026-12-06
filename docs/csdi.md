@@ -79,7 +79,7 @@ Neither finite samples nor a passing smoke test establishes useful imputation
 quality. The script reports the baseline comparison rather than assuming CSDI
 outperforms it. CPU can be faster than MPS for this tiny workload.
 
-`run_experiment` selects the best checkpoint using validation noise MSE and
+`run_experiment` trains for all epochs, keeps the final weights, and
 evaluates held-out `0.2 -> 0.1` refinement. All methods use the same hidden
 positions, original time coordinates, targets, and 16 draws:
 
@@ -171,8 +171,8 @@ validation noise are retained. These optional settings now live in the shared
 
 The fixed candidates are the original small network trained for 400 epochs
 (6,400 updates) and the reference-size network trained for 200 epochs (3,200
-updates), both at batch size 64. Each candidate restores its best validation
-noise-MSE checkpoint. The candidate with lower validation CRPS from 32 draws is
+updates), both at batch size 64. Each candidate keeps its final-epoch weights
+(reference CSDI behavior; validation loss is logged only). The candidate with lower validation CRPS from 32 draws is
 selected; `selection.json` records that choice **before any test evaluation**.
 This is a comparison of training plans, not an ablation isolating any one change.
 
@@ -224,9 +224,9 @@ the original benchmarks include:
 
 - Per-iteration random/historical/mixed masks and a separate availability mask
   to exclude genuinely missing training targets from the loss.
-- Matching the reference's resampled validation noise and final-weight saving
-  behavior, if an exact code reproduction is intended. Here validation noise is
-  fixed and the best validation checkpoint is restored.
+- Matching the reference's resampled validation noise, if an exact code
+  reproduction is intended. Here validation noise is fixed; final weights are
+  kept, as in the reference.
 - Timestamp and padding-mask propagation for irregular grids or absolute-time
   models. The current denoiser interface supplies only regular local spacing.
 - The paper's normalized, 19-quantile CRPS reporting, in addition to the

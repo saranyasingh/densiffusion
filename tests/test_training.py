@@ -103,7 +103,7 @@ def test_seeded_training_and_fixed_validation_noise(config):
         torch.testing.assert_close(noisy[:, ::2], conditions["observed"][:, ::2])
 
 
-def test_restores_best_epoch_instead_of_last(config, tmp_path):
+def test_keeps_final_epoch_weights_not_best_validation(config, tmp_path):
     class WorseningValidation(Denoiser):
         def __init__(self):
             super().__init__()
@@ -121,8 +121,11 @@ def test_restores_best_epoch_instead_of_last(config, tmp_path):
     data = np.zeros((2, 5, 1))
     train_densifier(model, data, data, config=config, checkpoint=path)
     assert not torch.equal(model.validation_states[0], model.validation_states[-1])
-    torch.testing.assert_close(model.scale, model.validation_states[0])
-    assert torch.load(path, weights_only=True)["epoch"] == 1
+    saved = torch.load(path, weights_only=True)
+    # Validation worsens every round, yet the final weights are kept and saved.
+    assert saved["epoch"] == config.epochs
+    torch.testing.assert_close(saved["model_state_dict"]["scale"], model.scale)
+    assert not torch.allclose(model.scale, model.validation_states[0])
 
 
 def test_validation_loss_weights_partial_batches(config, tmp_path):

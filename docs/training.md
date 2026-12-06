@@ -187,13 +187,14 @@ Set `validation_steps="all"` to average each validation batch over every diffusi
 step, with a fixed noise draw for each batch/step across validation rounds. The
 default `"sampled"` uses one fixed sampled step/noise per example.
 `validation_interval=10` validates every ten epochs and always on the final epoch;
-the default is every epoch. Checkpoint selection considers only validation rounds.
+the default is every epoch. Validation loss is logged only: like reference CSDI, training
+runs every epoch and the final weights are kept and checkpointed once at the end.
 
 Seed network initialization separately;
 the training seed controls shuffling and noise and resets PyTorch's RNG.
 Validation noise is fixed across epochs. Enable `densiffusion.training` at INFO
 for losses. Checkpoints save both networks, training configuration, objective name,
-seed, and best validation loss; use a new path for each run. Optimizer state is
+seed, and final-epoch validation loss; use a new path for each run. Optimizer state is
 not saved. `train_densifier` is also available for training without sampling.
 
 Forecasting retains the `Forecaster.sample` contract and stubs for

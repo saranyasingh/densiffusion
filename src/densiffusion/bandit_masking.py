@@ -1312,7 +1312,10 @@ def train_with_bandit[T: nn.Module](
     seed: int = 0,
     checkpoint: Path | None = None,
 ) -> T:
-    """SSL-train ``model`` with fresh per-batch targets; return best validation weights.
+    """SSL-train ``model`` with fresh per-batch targets; return the final-epoch weights.
+
+    Matches reference CSDI: all epochs are trained and the last weights are kept
+    (checkpointed once at the end). Validation loss is logged only.
 
     ``train_mask_sampler(indices, rng)`` draws each batch's targets. With a
     ``controller``, ``controller.on_step`` runs after every optimizer step and
@@ -1471,8 +1474,7 @@ def train_with_bandit[T: nn.Module](
 
         controller.forecast_evaluate = _forecast_evaluate
 
-    best_loss = float("inf")
-    best_state = None
+    final: dict = {}
     global_step = 0
     if controller is not None:
         controller.begin(evaluate)
@@ -1548,30 +1550,31 @@ def train_with_bandit[T: nn.Module](
             validation_loss,
             learning_rate,
         )
-        if validation_loss < best_loss:
-            best_loss = validation_loss
-            best_state = deepcopy(model.state_dict())
-            if checkpoint is not None:
-                _save_checkpoint(
-                    checkpoint,
-                    {
-                        "model_state_dict": best_state,
-                        "config": asdict(config),
-                        "objective": getattr(
-                            objective, "__qualname__", type(objective).__qualname__
-                        ),
-                        "stage": "densifier",
-                        "factor": None,
-                        "target_dt": dt,
-                        "seed": seed,
-                        "epoch": epoch,
-                        "train_loss": train_loss,
-                        "validation_loss": validation_loss,
-                        "learning_rate": learning_rate,
-                        "mask_policy": "bandit" if controller else "sampler",
-                    },
-                )
-    model.load_state_dict(best_state)
+        final = {
+            "epoch": epoch,
+            "train_loss": train_loss,
+            "validation_loss": validation_loss,
+            "learning_rate": learning_rate,
+        }
+    # Reference CSDI behaviour: train every epoch and keep the final weights.
+    # Validation loss is only logged; it never selects or restores a checkpoint.
+    if checkpoint is not None:
+        _save_checkpoint(
+            checkpoint,
+            {
+                "model_state_dict": model.state_dict(),
+                "config": asdict(config),
+                "objective": getattr(
+                    objective, "__qualname__", type(objective).__qualname__
+                ),
+                "stage": "densifier",
+                "factor": None,
+                "target_dt": dt,
+                "seed": seed,
+                **final,
+                "mask_policy": "bandit" if controller else "sampler",
+            },
+        )
     model.eval()
     return model
 

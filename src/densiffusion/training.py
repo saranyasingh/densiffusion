@@ -95,7 +95,10 @@ def train_densifier[T: nn.Module](
     train_mask_sampler: Callable[[np.ndarray, np.random.Generator], Mask]
     | None = None,
 ) -> T:
-    """Fit masked imputation and return the best validation weights.
+    """Fit masked imputation and return the final-epoch weights.
+
+    Matches reference CSDI: all epochs are trained and the last weights are kept
+    (and checkpointed once at the end). Validation loss is logged only.
 
     forward(noisy, steps, *, observed, mask, dt) returns objective predictions.
     Value tensors are (batch, time, channels); mask is True at hidden points.
@@ -161,8 +164,7 @@ def train_densifier[T: nn.Module](
     order_rng = np.random.default_rng(seeds[0])
     train_noise = torch.Generator().manual_seed(int(seeds[1]))
     torch.manual_seed(seed)
-    best_loss = float("inf")
-    best_state = None
+    final: dict = {}
 
     for epoch in range(1, config.epochs + 1):
         learning_rate = optimizer.param_groups[0]["lr"]
@@ -259,29 +261,30 @@ def train_densifier[T: nn.Module](
             *losses,
             learning_rate,
         )
-        if losses[1] < best_loss:
-            best_loss = losses[1]
-            best_state = deepcopy(model.state_dict())
-            if checkpoint is not None:
-                _save_checkpoint(
-                    checkpoint,
-                    {
-                        "model_state_dict": best_state,
-                        "config": asdict(config),
-                        "objective": getattr(
-                            objective, "__qualname__", type(objective).__qualname__
-                        ),
-                        "stage": "densifier",
-                        "factor": factor,
-                        "target_dt": dt,
-                        "seed": seed,
-                        "epoch": epoch,
-                        "train_loss": losses[0],
-                        "validation_loss": losses[1],
-                        "learning_rate": learning_rate,
-                    },
-                )
-    model.load_state_dict(best_state)
+        final = {
+            "epoch": epoch,
+            "train_loss": losses[0],
+            "validation_loss": losses[1],
+            "learning_rate": learning_rate,
+        }
+    # Reference CSDI behaviour: train every epoch and keep the final weights.
+    # Validation loss is only logged; it never selects or restores a checkpoint.
+    if checkpoint is not None:
+        _save_checkpoint(
+            checkpoint,
+            {
+                "model_state_dict": model.state_dict(),
+                "config": asdict(config),
+                "objective": getattr(
+                    objective, "__qualname__", type(objective).__qualname__
+                ),
+                "stage": "densifier",
+                "factor": factor,
+                "target_dt": dt,
+                "seed": seed,
+                **final,
+            },
+        )
     model.eval()
     return model
 
