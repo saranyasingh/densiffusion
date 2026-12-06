@@ -1,0 +1,53 @@
+2026-12-05 20:53:21,873 lstnet_electricity bandit-runner strategy=bandit arm_set=family natural=False probe=pattern_base_densify reward=forecast_loss: T=26304 C=20; windows train/val/probe=382/81/81; probe target fraction=0.551; steps=4800 (warmup 480, burst 200); easiness_penalty=0.000
+2026-12-05 20:53:22,177 Loading checkpoint outputs/electricity_mixed_forecast_bandit_seed1/csdi.pt
+2026-12-05 20:53:24,190 Imputing full series with 16 CSDI draws (selfsup)
+2026-12-05 21:01:20,788 Imputation CRPS: CSDI=0.595165 linear=0.831746 ssl=0.214349
+2026-12-05 21:02:52,293 Backtesting 158 origins on horizon=24 (selfsup, natural_missing=False)
+2026-12-05 21:03:51,314 Bandit results:
+{
+  "zeroshot_sparse": {
+    "mae": 7014.237684360133,
+    "rmse": 24480.572825239695,
+    "smape": 0.23397383244003483,
+    "mase": 1.9039932164415323,
+    "wql": 3099.382486766139,
+    "sql": 0.841317830320822
+  },
+  "zeroshot_csdi": {
+    "mae": 6813.8645696471,
+    "rmse": 22121.92948976027,
+    "smape": 0.25805926516060784,
+    "mase": 1.8496025515769041,
+    "wql": 3141.4845575852,
+    "sql": 0.8527463077755244
+  },
+  "zeroshot_linear": {
+    "mae": 6924.39272539163,
+    "rmse": 23585.99074760436,
+    "smape": 0.23467237260864587,
+    "mase": 1.8796050790408096,
+    "wql": 3114.9310513628657,
+    "sql": 0.845538440292962
+  },
+  "dense_oracle": {
+    "mae": 1543.709107071438,
+    "rmse": 4735.29136629192,
+    "smape": 0.06123906714976482,
+    "mase": 0.41903508268285294,
+    "wql": 615.9583708263707,
+    "sql": 0.16720000268579052
+  },
+  "seasonal_naive": {
+    "mae": 1969.237091244726,
+    "rmse": 6027.428753725309,
+    "smape": 0.07712232756471635,
+    "mase": 0.5345433434135257
+  },
+  "last_value": {
+    "mae": 11489.56102320675,
+    "rmse": 40445.73992148789,
+    "smape": 0.392707040572813,
+    "mase": 3.118805953333231
+  }
+}
+2026-12-05 21:03:51,321 Skipping result plots (No module named 'matplotlib')
