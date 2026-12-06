@@ -31,6 +31,7 @@ import torch
 
 from densiffusion.architectures.csdi import CSDIDenoiser
 from densiffusion.architectures.pristi import PriSTIDenoiser, PriSTIEncoder
+from densiffusion.chronos_probe import context_fill, context_linear_fill
 from densiffusion.data import make_windows, split_data
 from densiffusion.fx import (
     ARTIFICIAL_PATTERN_MODES,
@@ -504,6 +505,54 @@ def select_densest_ssl_region(
     return values[start:stop], availability[start:stop], stats
 
 
+def week_only_contexts(
+    sampler,
+    full_n: np.ndarray,
+    observed: np.ndarray,
+    origin: int,
+    *,
+    context: int,
+    history: int,
+    window: int,
+    n_samples: int,
+    seed: int,
+) -> dict[str, np.ndarray]:
+    """Normalized inputs for one forecast origin, built from the past alone.
+
+    Nothing at or after ``origin`` is read, so a fill can never use a value
+    from the forecast horizon (the whole-series fill could: a gap straddling
+    the origin was filled from recordings after it).
+
+    - ``csdi``: ``(context, C)`` median of ``n_samples`` CSDI draws made from
+      ``[origin - context, origin)`` only (``context_fill``).
+    - ``linear``: ``(context, C)`` straight lines between that context's
+      recordings, last recording held flat (``context_linear_fill``).
+    - ``history``: ``(history, C)`` the same straight-line fill over
+      ``[origin - history, origin)``, for the seasonal-naive / last-value
+      baselines.
+    """
+    origin = int(origin)
+    if origin - max(context, history) < 0:
+        raise ValueError("origin leaves too little past for context/history")
+    hidden = ~np.asarray(observed[0], dtype=bool)
+    past = np.asarray(full_n[0], dtype=np.float64)
+    span = slice(origin - context, origin)
+    return {
+        "csdi": context_fill(
+            sampler,
+            past[span],
+            hidden[span],
+            window=min(int(window), int(context)),
+            n_samples=n_samples,
+            seed=int(seed),
+        ),
+        "linear": context_linear_fill(past[span], hidden[span]),
+        "history": context_linear_fill(
+            past[origin - history : origin], hidden[origin - history : origin]
+        ),
+    }
+
+
 def run_imputation_and_forecast(
     *,
     args,
@@ -532,6 +581,13 @@ def run_imputation_and_forecast(
     ``hidden_time`` is length-T (synthetic) or ``(1, T, C)`` (natural missing).
     With ``natural_missing``, skip dense-oracle CRPS / forecast arms and score
     Chronos only on horizon cells that were actually observed.
+
+    Forecast inputs never look ahead: at each origin the CSDI and straight-line
+    contexts are filled from that context alone (``week_only_contexts``), and
+    the simple baselines use the gappy past. The whole-series fill is still
+    used for the imputation CRPS and, as ``*_peek`` arms, to measure how much
+    the old look-ahead helped. ``results["forecast_per_origin"]`` keeps each
+    origin's MAEs and how much of its recent past was recorded.
     """
     imputed_path = output / "imputed.npz"
     impute_stats: dict | None = None
@@ -576,6 +632,7 @@ def run_imputation_and_forecast(
             stride=args.impute_stride,
             n_samples=args.n_samples,
             seed=args.seed + 17,
+            combine=getattr(args, "window_combine", "central"),
         )
         imputed_norm = aggregate_imputations(draws, args.aggregate)
         sparse_full = np.where(observed, full_n, 0.0)
@@ -618,6 +675,7 @@ def run_imputation_and_forecast(
                 stride=args.impute_stride,
                 n_samples=args.n_samples,
                 seed=args.seed + 31,
+                combine=getattr(args, "window_combine", "central"),
             )
             ssl_crps = crps(ssl_draws[None], full_n, mask=ssl_score_mask)
         save_kwargs = dict(
@@ -666,14 +724,27 @@ def run_imputation_and_forecast(
     frame_kwargs = dict(
         channels=channels, start=series_start, freq=series_freq, item_id=item_id
     )
-    context_arms = {
-        "zeroshot_sparse": sparse_nan,
-        "zeroshot_csdi": imputed,
-        "zeroshot_linear": linear_imputed,
-    }
+    # Chronos inputs per origin. ``zeroshot_csdi`` / ``zeroshot_linear`` are
+    # filled from each context alone (``week_only_contexts``). The ``_peek``
+    # arms slice the whole-series fills, which can use recordings from the
+    # forecast horizon; they are kept only to measure that look-ahead.
+    context_names = [
+        "zeroshot_sparse",
+        "zeroshot_csdi",
+        "zeroshot_linear",
+        "zeroshot_csdi_peek",
+        "zeroshot_linear_peek",
+    ]
     if not natural_missing:
-        context_arms["dense_oracle"] = dense_truth
+        context_names.append("dense_oracle")
+    baseline_names = ["seasonal_naive", "last_value"]
+    if not natural_missing:
+        baseline_names += ["oracle_seasonal_naive", "oracle_last_value"]
+    history_length = max(args.context, args.season)
+    recent_length = max(1, min(args.season, args.context))
 
+    # NOTE: the (disabled) fine-tuned arms below still slice whole-series fills,
+    # so they would peek like the ``_peek`` arms if ENABLE_CHRONOS_FINETUNE is on.
     finetuned_arms = {}
     if ENABLE_CHRONOS_FINETUNE and not args.skip_finetune:
         train_frames = {
@@ -721,12 +792,12 @@ def run_imputation_and_forecast(
         natural_missing,
     )
     score_names = [
-        *context_arms,
-        "seasonal_naive",
-        "last_value",
+        *context_names,
+        *baseline_names,
         *{f"finetuned_{name}" for name in finetuned_arms},
     ]
     arm_scores = {name: [] for name in score_names}
+    per_origin: list[dict] = []
 
     for origin in origins:
         truth = dense_truth[0, origin : origin + args.horizon]
@@ -734,26 +805,64 @@ def run_imputation_and_forecast(
         if natural_missing and not horizon_mask.any():
             continue
         score_mask = horizon_mask if natural_missing else None
-        # Baselines use linear-filled history when values are naturally sparse.
-        history = (
-            linear_imputed[0, :origin] if natural_missing else dense_truth[0, :origin]
-        )
         forecast_kwargs = dict(channels=channels, freq=series_freq, item_id=item_id)
         start = series_start + (origin - args.context) * delta
+        span = slice(origin - args.context, origin)
+        week = week_only_contexts(
+            sampler,
+            full_n,
+            observed,
+            origin,
+            context=args.context,
+            history=history_length,
+            window=args.window_length,
+            n_samples=args.n_samples,
+            seed=args.seed + 53 + int(origin),
+        )
+        contexts = {
+            "zeroshot_sparse": sparse_nan[:, span],
+            "zeroshot_csdi": normalizer.inverse(week["csdi"][None]),
+            "zeroshot_linear": normalizer.inverse(week["linear"][None]),
+            "zeroshot_csdi_peek": imputed[:, span],
+            "zeroshot_linear_peek": linear_imputed[:, span],
+        }
+        if not natural_missing:
+            contexts["dense_oracle"] = dense_truth[:, span]
+        # Simple baselines see the gappy past (straight-line filled, no
+        # look-ahead); the oracle versions see the complete past.
+        histories = {"": normalizer.inverse(week["history"][None])[0]}
+        if not natural_missing:
+            histories["oracle_"] = dense_truth[0, :origin]
+        row = {
+            "origin": int(origin),
+            "context_observed_share": float(observed[0, span].mean()),
+            "last_season_observed_share": float(
+                observed[0, origin - recent_length : origin].mean()
+            ),
+            "mae": {},
+        }
 
-        naive = seasonal_naive_forecast(
-            history, horizon=args.horizon, season=args.season
-        )
-        arm_scores["seasonal_naive"].append(
-            score_forecast(truth, None, scale=scale, point=naive, mask=score_mask)
-        )
-        last_value = np.broadcast_to(history[-1][None, :], truth.shape)
-        arm_scores["last_value"].append(
-            score_forecast(truth, None, scale=scale, point=last_value, mask=score_mask)
-        )
+        def record(name, scores, _row=row):
+            arm_scores[name].append(scores)
+            _row["mae"][name] = float(scores["mae"])
 
-        for name, series in context_arms.items():
-            context_vals = series[:, origin - args.context : origin]
+        for prefix, history in histories.items():
+            naive = seasonal_naive_forecast(
+                history, horizon=args.horizon, season=args.season
+            )
+            record(
+                f"{prefix}seasonal_naive",
+                score_forecast(truth, None, scale=scale, point=naive, mask=score_mask),
+            )
+            last_value = np.broadcast_to(history[-1][None, :], truth.shape)
+            record(
+                f"{prefix}last_value",
+                score_forecast(
+                    truth, None, scale=scale, point=last_value, mask=score_mask
+                ),
+            )
+
+        for name, context_vals in contexts.items():
             allow_nan = name == "zeroshot_sparse"
             quantiles = chronos_forecast(
                 pipeline,
@@ -764,12 +873,10 @@ def run_imputation_and_forecast(
                 validate_inputs=not allow_nan,
                 **forecast_kwargs,
             )
-            arm_scores[name].append(
-                score_forecast(truth, quantiles, scale=scale, mask=score_mask)
-            )
+            record(name, score_forecast(truth, quantiles, scale=scale, mask=score_mask))
 
         for name, arm in finetuned_arms.items():
-            context_vals = arm["series"][:, origin - args.context : origin]
+            context_vals = arm["series"][:, span]
             quantiles = chronos_forecast(
                 arm["pipeline"],
                 context_vals,
@@ -778,9 +885,11 @@ def run_imputation_and_forecast(
                 start=start,
                 **forecast_kwargs,
             )
-            arm_scores[f"finetuned_{name}"].append(
-                score_forecast(truth, quantiles, scale=scale, mask=score_mask)
+            record(
+                f"finetuned_{name}",
+                score_forecast(truth, quantiles, scale=scale, mask=score_mask),
             )
+        per_origin.append(row)
 
     def summarize(scores: list[dict]) -> dict[str, float]:
         if not scores:
@@ -812,6 +921,17 @@ def run_imputation_and_forecast(
         },
         "seasonal_scale": scale,
         "n_origins": len(origins),
+        "forecast_per_origin": per_origin,
+        "forecast_protocol": {
+            "fill": "week_only",
+            "window_combine": getattr(args, "window_combine", "central"),
+            "context_fill_samples": int(args.n_samples),
+            "peek_arms": ["zeroshot_csdi_peek", "zeroshot_linear_peek"],
+            "note": (
+                "zeroshot_csdi/zeroshot_linear fill each context from the past "
+                "alone; *_peek slice whole-series fills (look-ahead, diagnostic)"
+            ),
+        },
         "channels": channels,
         "meta": {k: v for k, v in meta.items() if k not in {"observed", "eval_mask"}},
         "enable_chronos_finetune": ENABLE_CHRONOS_FINETUNE,
@@ -1420,6 +1540,16 @@ def parse_args(argv=None):
     parser.add_argument("--impute-stride", type=int, default=None)
     parser.add_argument("--n-samples", type=int, default=16)
     parser.add_argument("--aggregate", choices=("mean", "median"), default="median")
+    parser.add_argument(
+        "--window-combine",
+        choices=("central", "average"),
+        default="central",
+        help=(
+            "Overlapping imputation windows: take each hidden cell from the "
+            "window whose centre is nearest (default), or average draws across "
+            "windows (old behaviour; shrinks the spread of the draws)"
+        ),
+    )
     parser.add_argument("--context", type=int, default=None)
     parser.add_argument("--horizon", type=int, default=None)
     parser.add_argument("--forecast-stride", type=int, default=None)

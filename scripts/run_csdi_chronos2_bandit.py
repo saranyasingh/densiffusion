@@ -677,6 +677,9 @@ def run(args) -> dict:
             "chronos_trained": probe_finetune_enabled(args),
             "final_eval_finetuned": final_eval_finetuned(args),
             "n_draws": int(chronos_probe.n_draws),
+            # Each probe context is the median of n_draws CSDI draws from that
+            # week alone; each hour comes from its nearest-centred window.
+            "fill": "context_only_median",
             "chronos_train_mode": "full",
             "chronos_steps": int(args.chronos_steps),
             "reward": "sparse_baseline_mae - mae(sparse + current CSDI imputations)",
@@ -1222,6 +1225,7 @@ def score_imputation(
         stride=args.impute_stride,
         n_samples=args.n_samples,
         seed=args.seed + 17,
+        combine=getattr(args, "window_combine", "central"),
     )
     linear = linear_fill(np.where(observed, full_n, 0.0), ~observed)
     imputation: dict[str, float | int] = {}
@@ -1260,6 +1264,7 @@ def score_imputation(
         stride=args.impute_stride,
         n_samples=args.n_samples,
         seed=args.seed + 31,
+        combine=getattr(args, "window_combine", "central"),
     )
     ssl_linear = linear_fill(
         np.where(observed & ~ssl_targets, full_n, 0.0), ~observed | ssl_targets
@@ -1537,7 +1542,10 @@ def parse_args(argv=None):
         "--forecast-probe-draws",
         type=int,
         default=1,
-        help="CSDI draws averaged per context window in the Chronos reward probe",
+        help=(
+            "CSDI draws per context in the Chronos reward probe; the probe "
+            "forecasts from their median (filled from the context alone)"
+        ),
     )
     parser.add_argument(
         "--probe-finetune",

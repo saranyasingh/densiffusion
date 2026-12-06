@@ -37,6 +37,7 @@ import numpy as np
 import torch
 
 from densiffusion.architectures.csdi import CSDIDenoiser
+from densiffusion.chronos_probe import nearest_covering_window
 from densiffusion.data import make_windows, split_data
 from densiffusion.fx import (
     build_observation_mask,
@@ -156,6 +157,7 @@ def impute_series(
     stride: int,
     n_samples: int,
     seed: int,
+    combine: str = "central",
 ) -> tuple[np.ndarray, dict]:
     """Fill hidden entries of (1, T, C) with overlapping-window CSDI draws.
 
@@ -163,7 +165,11 @@ def impute_series(
     ``(1, T, C)`` / ``(T, C)`` boolean mask for per-channel missingness.
 
     Returns ``((n_samples, T, C), stats)``. Observed positions are preserved
-    exactly. Overlapping hidden predictions are averaged across windows.
+    exactly. Where windows overlap, ``combine="central"`` (default) takes each
+    hidden cell's draws from the imputed covering window whose centre is
+    nearest, so every draw is one real CSDI draw. ``combine="average"`` is the
+    old behaviour: it averages draw ``k`` across the overlapping windows, which
+    shrinks the spread of the draws and flatters their CRPS.
 
     Windows that are 100% hidden (no observed cell to condition on) are
     **skipped** — CSDI cannot impute them meaningfully. Hidden cells never
@@ -195,16 +201,22 @@ def impute_series(
         full_hidden = hidden_arr
     else:
         raise ValueError("hidden_time must be 1-D, 2-D, or (1, T, C)")
+    if combine not in ("central", "average"):
+        raise ValueError("combine must be 'central' or 'average'")
     masked = np.where(full_hidden, 0.0, series)
+    hidden = full_hidden[0]
+    # No conditioning signal in a window → skip CSDI there (linear fallback
+    # covers cells that no imputed window reaches).
+    usable = np.array([not bool(full_hidden[:, s : s + window].all()) for s in starts])
+    owner = nearest_covering_window(length, window, starts, usable)
+    result = np.repeat(series, n_samples, axis=0)
     total = np.zeros((n_samples, length, channels), dtype=np.float64)
     weight = np.zeros((length, channels), dtype=np.float64)
-    skipped_starts: list[int] = []
+    skipped_starts = [int(s) for s, ok in zip(starts, usable, strict=True) if not ok]
     for index, start in enumerate(starts):
-        local_mask = full_hidden[:, start : start + window]
-        # No conditioning signal → skip CSDI (linear fallback covers leftovers).
-        if bool(local_mask.all()):
-            skipped_starts.append(int(start))
+        if not usable[index]:
             continue
+        local_mask = full_hidden[:, start : start + window]
         draws = impute(
             masked[:, start : start + window],
             sampler,
@@ -215,16 +227,19 @@ def impute_series(
             seed=seed + index,
         )[0]
         stop = start + window
-        # Average only at positions that were hidden in this window.
-        total[:, start:stop] += draws * local_mask.astype(np.float64)
-        weight[start:stop] += local_mask[0].astype(np.float64)
-    # Observed entries: copy through exactly. Hidden entries: CSDI average,
+        if combine == "average":
+            total[:, start:stop] += draws * local_mask.astype(np.float64)
+            weight[start:stop] += local_mask[0].astype(np.float64)
+            continue
+        owned = start + np.flatnonzero(owner[start:stop] == index)
+        result[:, owned] = np.where(
+            hidden[owned][None], draws[:, owned - start], result[:, owned]
+        )
+    # Observed entries: copied through exactly. Hidden entries: CSDI draws,
     # with linear fill where no usable window covered the cell.
-    result = np.repeat(series, n_samples, axis=0)
-    hidden = full_hidden[0]
-    covered = hidden & (weight > 0)
-    uncovered = hidden & (weight == 0)
-    if covered.any():
+    covered = hidden & (owner >= 0)[:, None]
+    uncovered = hidden & (owner < 0)[:, None]
+    if combine == "average" and covered.any():
         result[:, covered] = total[:, covered] / weight[covered][None, :]
     if uncovered.any():
         linear = linear_fill(masked, full_hidden)
@@ -236,6 +251,7 @@ def impute_series(
     n_skipped = len(skipped_starts)
     stats = {
         "policy": "skip_fully_missing_windows_linear_fallback",
+        "combine": combine,
         "n_windows": n_windows,
         "n_windows_skipped_fully_missing": n_skipped,
         "windows_skipped_fraction": float(n_skipped / n_windows) if n_windows else 0.0,

@@ -1,6 +1,7 @@
 """Chronos forecast probe for the bandit ``forecast_loss`` reward.
 
-A frozen forecaster (Chronos-2, fine-tuned once on the sparse training split)
+A frozen forecaster (Chronos-2; zero-shot unless the final evaluation is
+fine-tuned, see ``--probe-finetune``)
 forecasts held-out validation origins from two contexts:
 
 * **sparse** — observed values with ``NaN`` at the base-missing cells; and
@@ -10,8 +11,12 @@ forecasts held-out validation origins from two contexts:
 ``chronos_sparse_mae`` scores the sparse context once (constant baseline) and
 ``chronos_probe_mae`` re-scores the imputed context at every reward step. The
 gap is how much the extra imputed information improves the forecasts. No SSL
-mask is ever applied: holes are exactly the base-missing cells, and the scored
-future is real dense data the forecaster never trained on.
+mask is ever applied: holes are exactly the base-missing cells.
+
+The probe steers training, so it only ever grades forecasts on future hours
+that were **recorded** (``observed``). Hidden future values (known only
+because the data set was sparsified artificially) are never used; they belong
+to the final test alone.
 
 The forecaster is injected (``ChronosProbe.forecaster``) so this module has no
 Chronos dependency; the runner script supplies the real pipeline.
@@ -39,9 +44,12 @@ class ChronosProbe:
     """Fixed validation origins scored with a frozen point forecaster.
 
     ``values`` / ``observed`` are ``(1, T, C)``; ``observed`` False marks base
-    holes. Origin ``o`` uses context ``[o - context, o)`` and is scored against
-    dense ``values[0, o : o + horizon]`` on ``channels``. ``window`` is the CSDI
-    imputation window used to tile the context.
+    holes, whose ``values`` are never read. Origin ``o`` uses context
+    ``[o - context, o)`` and is scored against the recorded cells of
+    ``values[0, o : o + horizon]`` on ``channels``; an origin with no recorded
+    future cell on those channels is skipped. ``window`` is the CSDI
+    imputation window used to tile the context, and the imputed context is the
+    median of ``n_draws`` draws made from the context alone.
     """
 
     values: np.ndarray
@@ -88,7 +96,20 @@ def _context(probe: ChronosProbe, origin: int) -> tuple[np.ndarray, np.ndarray]:
     return segment, hidden
 
 
+def _future_recorded(probe: ChronosProbe, origin: int) -> np.ndarray:
+    """``(horizon, len(channels))`` mask of the future cells that were recorded."""
+    channels = np.asarray(probe.channels, dtype=np.int64)
+    future = slice(int(origin), int(origin) + probe.horizon)
+    return np.asarray(probe.observed, dtype=bool)[0, future][:, channels]
+
+
+def _scoreable(probe: ChronosProbe, origin: int, hidden: np.ndarray) -> bool:
+    """Context has something recorded and the future has a recorded cell."""
+    return not bool(hidden.all()) and bool(_future_recorded(probe, origin).any())
+
+
 def _score(probe: ChronosProbe, origin: int, context_values: np.ndarray) -> float:
+    """MAE on the recorded future cells of the probe channels only."""
     prediction = np.asarray(probe.forecaster(context_values, int(origin)), dtype=float)
     channels = np.asarray(probe.channels, dtype=np.int64)
     n_channels = probe.values.shape[2]
@@ -98,7 +119,8 @@ def _score(probe: ChronosProbe, origin: int, context_values: np.ndarray) -> floa
             f"got {prediction.shape}"
         )
     truth = probe.values[0, int(origin) : int(origin) + probe.horizon]
-    return float(np.abs(prediction[:, channels] - truth[:, channels]).mean())
+    error = np.abs(prediction[:, channels] - truth[:, channels])
+    return float(error[_future_recorded(probe, origin)].mean())
 
 
 def _mean_finite(errors: list[float]) -> float:
@@ -113,10 +135,139 @@ def chronos_sparse_mae(probe: ChronosProbe) -> float:
     errors = []
     for origin in probe.origins:
         segment, hidden = _context(probe, origin)
-        if bool(hidden.all()):
+        if not _scoreable(probe, origin, hidden):
             continue
         errors.append(_score(probe, origin, np.where(hidden, np.nan, segment)))
     return _mean_finite(errors)
+
+
+def window_owners(length: int, window: int) -> tuple[list[int], np.ndarray]:
+    """Window starts tiling ``[0, length)`` and each hour's owning window.
+
+    Starts step by ``window`` plus a tail window ending at ``length``. An hour is
+    owned by the covering window whose centre is nearest (ties go to the earlier
+    window), so overlapping windows are never averaged.
+    """
+    if not 1 <= window <= length:
+        raise ValueError("window must be in [1, length]")
+    starts = list(range(0, length - window + 1, window))
+    if starts[-1] + window < length:
+        starts.append(length - window)
+    owner = nearest_covering_window(length, window, starts, np.ones(len(starts), bool))
+    return starts, owner
+
+
+def nearest_covering_window(
+    length: int, window: int, starts: list[int], usable: np.ndarray
+) -> np.ndarray:
+    """Per hour, the usable covering window with the nearest centre (-1 if none)."""
+    hours = np.arange(length, dtype=np.float64)[:, None] + 0.5
+    lo = np.asarray(starts, dtype=np.float64)[None, :]
+    covers = (hours >= lo) & (hours < lo + window) & usable[None, :]
+    distance = np.where(covers, np.abs(hours - (lo + window / 2)), np.inf)
+    owner = np.argmin(distance, axis=1)
+    owner[~covers.any(axis=1)] = -1
+    return owner
+
+
+def context_linear_fill(segment: np.ndarray, hidden: np.ndarray) -> np.ndarray:
+    """Straight lines between the recorded hours of one context, nothing else.
+
+    Hidden hours before the first or after the last recording hold that
+    recording flat, so the fill never uses a value from outside the context
+    (in particular, never one from the forecast horizon). A channel with no
+    recording in the context is filled with 0 (the training mean when
+    normalized).
+    """
+    segment = np.asarray(segment, dtype=np.float64)
+    hidden = np.asarray(hidden, dtype=bool)
+    if hidden.shape != segment.shape or segment.ndim != 2:
+        raise ValueError("segment and hidden must both be (length, channels)")
+    filled = segment.copy()
+    times = np.arange(len(segment), dtype=np.float64)
+    for channel in range(segment.shape[1]):
+        holes = hidden[:, channel]
+        if not holes.any():
+            continue
+        known = ~holes
+        filled[holes, channel] = (
+            np.interp(times[holes], times[known], segment[known, channel])
+            if known.any()
+            else 0.0
+        )
+    return filled
+
+
+def fill_context_draws(
+    sampler,
+    segment: np.ndarray,
+    hidden: np.ndarray,
+    *,
+    window: int,
+    n_samples: int,
+    seed: int = 0,
+) -> np.ndarray:
+    """``(n_samples, length, channels)`` CSDI draws for one context, no look-ahead.
+
+    Only ``segment`` (the context itself) is shown to the imputer, with hidden
+    cells zeroed. The context is tiled with ``window_owners`` windows; windows
+    that are fully hidden or have nothing hidden are not imputed. Each hidden
+    cell takes its draws from the imputed covering window with the nearest
+    centre (draws are never averaged across windows, which would shrink their
+    spread). Cells no imputed window covers get ``context_linear_fill``.
+    Recorded cells are copied through unchanged.
+    """
+    segment = np.asarray(segment, dtype=np.float64)
+    hidden = np.asarray(hidden, dtype=bool)
+    if hidden.shape != segment.shape or segment.ndim != 2:
+        raise ValueError("segment and hidden must both be (length, channels)")
+    length = segment.shape[0]
+    starts, _ = window_owners(length, window)
+    masked = np.where(hidden, 0.0, segment)
+    # Impute a window only if it has holes and something to condition on.
+    usable = np.array(
+        [
+            bool(hidden[s : s + window].any())
+            and not bool(hidden[s : s + window].all())
+            for s in starts
+        ]
+    )
+    result = np.repeat(masked[None], n_samples, axis=0)
+    owner = nearest_covering_window(length, window, starts, usable)
+    chosen = [index for index, ok in enumerate(usable) if ok]
+    if chosen:
+        draws = impute(
+            np.stack([masked[starts[i] : starts[i] + window] for i in chosen]),
+            sampler,
+            factor=1,
+            mask=np.stack([hidden[starts[i] : starts[i] + window] for i in chosen]),
+            n_samples=n_samples,
+            seed=int(seed),
+        )
+        for row, index in enumerate(chosen):
+            hours = np.flatnonzero(owner == index)
+            local = draws[row][:, hours - starts[index]]
+            result[:, hours] = np.where(hidden[hours][None], local, result[:, hours])
+    uncovered = hidden & (owner < 0)[:, None]
+    if uncovered.any():
+        result[:, uncovered] = context_linear_fill(segment, hidden)[uncovered]
+    return result
+
+
+def context_fill(
+    sampler,
+    segment: np.ndarray,
+    hidden: np.ndarray,
+    *,
+    window: int,
+    n_samples: int,
+    seed: int = 0,
+) -> np.ndarray:
+    """Median over ``fill_context_draws``: one filled context, no look-ahead."""
+    draws = fill_context_draws(
+        sampler, segment, hidden, window=window, n_samples=n_samples, seed=seed
+    )
+    return np.median(draws, axis=0)
 
 
 def impute_context(
@@ -127,53 +278,21 @@ def impute_context(
     *,
     seed: int = 0,
 ) -> np.ndarray:
-    """Sparse context with base holes filled by the mean of ``n_draws`` CSDI draws.
+    """Context of ``origin`` with base holes filled from that context alone.
 
-    The context is tiled with length-``window`` windows (plus a tail window).
-    Windows with no observed cell are skipped; cells no window covered fall back
-    to channel-wise linear interpolation (0 if a channel has no observation).
-    Observed values are copied through unchanged.
+    The median of ``probe.n_draws`` CSDI draws (see ``fill_context_draws``);
+    nothing at or after ``origin`` is used.
     """
     segment, hidden = _context(probe, origin)
-    length, n_channels = segment.shape
-    window = probe.window
-    starts = list(range(0, length - window + 1, window))
-    if starts[-1] + window < length:
-        starts.append(length - window)
-    sampler = DDPMSampler(model, replace(config, batch_size=1))
-    masked = np.where(hidden, 0.0, segment)
-    total = np.zeros((length, n_channels))
-    weight = np.zeros((length, n_channels))
-    for index, start in enumerate(starts):
-        local_hidden = hidden[start : start + window]
-        if bool(local_hidden.all()) or not bool(local_hidden.any()):
-            continue
-        draws = impute(
-            masked[None, start : start + window],
-            sampler,
-            factor=1,
-            mask=local_hidden[None],
-            n_samples=probe.n_draws,
-            seed=int(seed + index),
-        )
-        local = local_hidden.astype(np.float64)
-        total[start : start + window] += draws[0].mean(axis=0) * local
-        weight[start : start + window] += local
-    filled = segment.copy()
-    covered = hidden & (weight > 0)
-    filled[covered] = total[covered] / weight[covered]
-    times = np.arange(length, dtype=np.float64)
-    for channel in range(n_channels):
-        uncovered = hidden[:, channel] & (weight[:, channel] == 0)
-        if not uncovered.any():
-            continue
-        known = ~hidden[:, channel]
-        filled[uncovered, channel] = (
-            np.interp(times[uncovered], times[known], segment[known, channel])
-            if known.any()
-            else 0.0
-        )
-    return filled
+    sampler = DDPMSampler(model, replace(config, batch_size=max(1, config.batch_size)))
+    return context_fill(
+        sampler,
+        segment,
+        hidden,
+        window=probe.window,
+        n_samples=probe.n_draws,
+        seed=int(seed),
+    )
 
 
 def chronos_probe_mae(
@@ -187,7 +306,7 @@ def chronos_probe_mae(
     errors = []
     for index, origin in enumerate(probe.origins):
         _, hidden = _context(probe, origin)
-        if bool(hidden.all()):
+        if not _scoreable(probe, origin, hidden):
             continue
         filled = impute_context(model, config, probe, origin, seed=seed + 100 * index)
         errors.append(_score(probe, origin, filled))

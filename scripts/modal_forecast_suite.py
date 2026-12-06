@@ -3,38 +3,50 @@
 Jobs (see ``forecast_suite.py``), seeds 0-5 for each of two arms on the
 ``electricity_mixed`` preset:
 
-- ``bandit_forecast``: bandit with the forecast-only reward
-  (``--mask-strategy bandit --reward-mode forecast_loss``)
+- ``bandit_forecast``: bandit rewarded by the change in forecast gain over each
+  burst (``--mask-strategy bandit --reward-mode forecast_loss
+  --reward-transform delta``, flat prior, auto noise), with a zero-shot
+  Chronos-2 coach like the final judge: 10 probe start points x 20 channels,
+  median of 4 CSDI draws per context, graded on recorded future hours only
 - ``csdi_even_mix``: no bandit, even mix over the same mask-family menu
   (``--mask-strategy even_mix``)
 
-Each job reports base CRPS and Chronos-2 forecast MAE. One GPU container is
-launched per job; all 12 run in parallel and persist to a Modal Volume.
+Each job reports base CRPS and Chronos-2 forecast MAE (contexts filled from
+their own week only). One GPU container runs per job, at most
+``MAX_CONTAINERS`` (4) at a time, each capped at ``JOB_TIMEOUT_SEC`` (90 min);
+results persist to a Modal Volume.
+
+Course rules: every Function sets ``max_containers`` and a timeout; L4 is the
+default GPU, and anything bigger needs a line on Ed before the team's first run.
 
 One-time setup (the local env only needs the ``modal`` client):
 
     uv run --with modal modal setup
 
-Run everything, wait for it, download results, and write the analysis:
+Order of runs: commit first (a dirty working tree is refused), then a quick
+smoke test, a 1-seed pilot to time and price one job, then the remaining seeds.
 
-    uv run --with modal modal run scripts/modal_forecast_suite.py
+    uv run --with modal modal run --env Densiffusion \\
+        scripts/modal_forecast_suite.py --run-name smoke --seeds 0 --quick
+    uv run --with modal modal run --env Densiffusion \\
+        scripts/modal_forecast_suite.py --seeds 0
+    uv run --with modal modal run --env Densiffusion \\
+        scripts/modal_forecast_suite.py --seeds 1-5
 
-Fire-and-forget (safe to close the laptop), then fetch + analyze later:
+The full run reuses seed 0 from the pilot (same ``--run-name``). Fire-and-forget
+(safe to close the laptop), then fetch + analyze later:
 
-    uv run --with modal modal run --detach scripts/modal_forecast_suite.py \\
-        --run-name forecast_suite_v1
-    uv run --with modal modal run scripts/modal_forecast_suite.py::collect \\
-        --run-name forecast_suite_v1
+    uv run --with modal modal run --detach --env Densiffusion \\
+        scripts/modal_forecast_suite.py --seeds 1-5
+    uv run --with modal modal run --env Densiffusion \\
+        scripts/modal_forecast_suite.py::collect
 
-Cheap end-to-end smoke test (tiny model, ~minutes) before the real run:
-
-    uv run --with modal modal run scripts/modal_forecast_suite.py \\
-        --run-name smoke --seeds 0 --quick
-
-Options: ``--seeds 0-5`` (also ``0,2,4``),
-``--arms bandit_forecast,csdi_even_mix,csdi_uniform``, ``--force`` (recompute
-jobs already stored on the Volume), ``--out-dir``, ``--no-analyze``,
-``--allow-dirty``. GPU type: ``DENSIFFUSION_MODAL_GPU`` (default ``A100``).
+Options: ``--seeds 0-5`` (also ``0,2,4``), ``--arms bandit_forecast,csdi_even_mix``,
+``--force`` (recompute jobs already stored on the Volume), ``--out-dir``,
+``--no-analyze``, ``--allow-dirty``, ``--run-name`` (default
+``forecast_suite_v2``; do not reuse a name from before the look-ahead fix).
+GPU type: ``DENSIFFUSION_MODAL_GPU`` (default ``L4``); per-job limit:
+``DENSIFFUSION_MODAL_TIMEOUT_MIN`` (default 90).
 
 The image mounts the *working tree* (``src/``, ``scripts/``,
 ``data/electricity.npz``), so uncommitted changes would be what runs. Launching
@@ -62,8 +74,10 @@ REPO = Path(__file__).resolve().parents[1]
 REMOTE_ROOT = "/root/densiffusion"
 RESULTS_DIR = "/results"
 VOLUME_NAME = "densiffusion-forecast-suite"
-GPU = os.environ.get("DENSIFFUSION_MODAL_GPU", "A100")
-JOB_TIMEOUT_SEC = 6 * 3600
+GPU = os.environ.get("DENSIFFUSION_MODAL_GPU", "L4")
+JOB_TIMEOUT_SEC = int(os.environ.get("DENSIFFUSION_MODAL_TIMEOUT_MIN", "90")) * 60
+MAX_CONTAINERS = 4
+RUN_NAME = "forecast_suite_v2"
 # Files worth downloading per run (imputed.npz / checkpoints stay on the Volume).
 FETCH = ("results.json", "training.log", "bandit.png")
 
@@ -126,6 +140,7 @@ def _tail(path: Path, lines: int = 60) -> str:
     cpu=4,
     memory=32 * 1024,
     timeout=JOB_TIMEOUT_SEC,
+    max_containers=MAX_CONTAINERS,
     volumes={RESULTS_DIR: results_volume},
     retries=modal.Retries(max_retries=1, initial_delay=15.0),
 )
@@ -222,7 +237,7 @@ def _analyze(root: Path) -> None:
 
 @app.local_entrypoint()
 def main(
-    run_name: str = "forecast_suite",
+    run_name: str = RUN_NAME,
     seeds: str = ",".join(map(str, SEEDS)),
     arms: str = ",".join(ARMS),
     quick: bool = False,
@@ -249,6 +264,8 @@ def main(
         "run_name": run_name,
         "volume": VOLUME_NAME,
         "gpu": GPU,
+        "max_containers": MAX_CONTAINERS,
+        "timeout_min": JOB_TIMEOUT_SEC / 60,
         "quick": quick,
         "launched_utc": datetime.now(UTC).isoformat(timespec="seconds"),
         "git": git_state,
@@ -256,7 +273,15 @@ def main(
         "jobs": [job.run_id for job in jobs],
     }
     (root / "manifest.json").write_text(json.dumps(manifest, indent=2))
-    print(f"Launching {len(jobs)} jobs on {GPU} -> volume {VOLUME_NAME}:/{run_name}")
+    if GPU.upper() != "L4":
+        print(
+            f"NOTE: GPU is {GPU}, not L4. Course rule: post one line on Ed before "
+            "the team's first run on anything bigger than an L4."
+        )
+    print(
+        f"Launching {len(jobs)} jobs on {GPU} (at most {MAX_CONTAINERS} at a time, "
+        f"{JOB_TIMEOUT_SEC // 60} min each) -> volume {VOLUME_NAME}:/{run_name}"
+    )
 
     calls = {
         job.run_id: run_job.spawn(
@@ -304,7 +329,7 @@ def main(
 
 @app.local_entrypoint()
 def collect(
-    run_name: str = "forecast_suite",
+    run_name: str = RUN_NAME,
     out_dir: str = "outputs/modal_suite",
     analyze: bool = True,
 ):

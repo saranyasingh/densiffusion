@@ -1,18 +1,23 @@
 """Shared definition of the bandit-vs-even-mix forecast suite (no Modal imports).
 
-The suite is 3 arms x 6 seeds = 18 jobs, all on the ``electricity_mixed`` preset
+The suite is 2 arms x 6 seeds = 12 jobs, all on the ``electricity_mixed`` preset
 (dense electricity + artificial mixed block / channel-gap missingness):
 
 - ``bandit_forecast``: discounted-Thompson bandit over the mask-family menu whose
   reward is the *forecast-only* loss (``--reward-mode forecast_loss``: Chronos-2
   forecast gain from adding the current CSDI imputations to the sparse context;
-  no SSL / probe-loss term). Flat empirical prior, reward-scaled Thompson noise,
-  and a delta reward (change in gain over each burst) so arm credit is not
-  confounded with training progress. See ``BANDIT_FLAGS``.
+  no SSL / probe-loss term), taken as a delta (``--reward-transform delta``):
+  how much the coach's forecast error dropped over the burst that mask family
+  was trained on, so arm credit is not confounded with training progress. Flat
+  empirical prior and reward-scaled Thompson noise. The coach is zero-shot
+  Chronos-2, like the final judge (``--probe-finetune auto``), and scores 10
+  validation start points x all 20 channels, each context the median of 4 CSDI
+  draws from that week alone, graded only on recorded future hours. See
+  ``BANDIT_FLAGS``.
 - ``csdi_even_mix``: no bandit. Every training window draws one arm of the same
-  menu uniformly at random (``--mask-strategy even_mix``). Primary control.
-- ``csdi_uniform``: plain CSDI masking (``--mask-strategy uniform``), the
-  standard reference. Shows whether either curriculum beats ordinary CSDI.
+  menu uniformly at random (``--mask-strategy even_mix``). The only control:
+  the question is whether the bandit's choices beat picking at random from
+  the same menu.
 
 Each job trains CSDI, imputes the series, backtests zero-shot Chronos-2, and
 writes ``results.json``. Headline metrics, compared per seed (lower is better):
@@ -23,6 +28,13 @@ writes ``results.json``. Headline metrics, compared per seed (lower is better):
   (``forecast.zeroshot_csdi.mase``; scale-free, so high-load channels do not
   dominate),
 - **forecast MAE**: the same in original units (``forecast.zeroshot_csdi.mae``).
+
+Each forecast context is filled from its own week only
+(``forecast_protocol.fill == "week_only"``); results from before that fix
+filled contexts using the future and are refused.
+
+Win rule (the team's): an arm wins only if it is at least 2% better in every
+paired seed; at least 2% worse in every seed is a loss; anything else a tie.
 
 For a given seed both arms see the same data, mask and train/val/test split, so
 the comparison is paired by seed.
@@ -35,7 +47,7 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 PRESET = "electricity_mixed"
@@ -46,8 +58,6 @@ SEEDS: tuple[int, ...] = (0, 1, 2, 3, 4, 5)
 # Treatment first, control second: paired differences are treatment - control.
 TREATMENT = "bandit_forecast"
 CONTROL = "csdi_even_mix"
-# Secondary comparison: standard CSDI masking.
-REFERENCE = "csdi_uniform"
 
 # Bandit settings for the suite (see docs/forecast_suite.md, "Bandit settings").
 BANDIT_FLAGS: tuple[str, ...] = (
@@ -66,6 +76,9 @@ BANDIT_FLAGS: tuple[str, ...] = (
     "4",
 )
 
+# The team's win rule: at least this much better in every paired seed.
+WIN_MARGIN = 0.02
+
 
 @dataclass(frozen=True)
 class Arm:
@@ -73,7 +86,7 @@ class Arm:
     label: str
     flags: tuple[str, ...]
     # Keys of results["args"] that must match, so a mislabeled run is caught.
-    expect: tuple[tuple[str, str], ...]
+    expect: tuple[tuple[str, object], ...]
 
 
 ARMS: dict[str, Arm] = {
@@ -99,12 +112,6 @@ ARMS: dict[str, Arm] = {
         label="CSDI even-mix (no bandit)",
         flags=("--mask-strategy", "even_mix"),
         expect=(("mask_strategy", "even_mix"),),
-    ),
-    REFERENCE: Arm(
-        name=REFERENCE,
-        label="CSDI uniform (standard)",
-        flags=("--mask-strategy", "uniform"),
-        expect=(("mask_strategy", "uniform"),),
     ),
 }
 
@@ -205,6 +212,8 @@ def extract_metrics(results: dict) -> dict[str, float]:
 
     ``base_crps`` / ``forecast_mae`` are required; everything else is optional
     context (reference forecasters, SSL CRPS, runtime) and omitted when absent.
+    Results whose forecast contexts were not filled week-only are refused:
+    those fills used values from after each start point.
     """
     # NOTE: ``imputation.csdi_crps`` is deliberately not used. The full-pipeline
     # runner scores it against the zero-filled series, not dense ground truth;
@@ -220,24 +229,45 @@ def extract_metrics(results: dict) -> dict[str, float]:
             "natural-missing dataset, or produced before add_base_crps existed "
             "(only the zero-truth `imputation.csdi_crps`)?"
         ) from exc
+    fill = results.get("forecast_protocol", {}).get("fill")
+    if fill != "week_only":
+        raise ValueError(
+            f"forecast contexts were filled with fill={fill!r}, not 'week_only'; "
+            "runs from before the look-ahead fix used the future and are not "
+            "comparable"
+        )
 
     imputation = results.get("imputation", {})
     forecast = results.get("forecast", {})
+
+    def mae(name: str):
+        return forecast.get(name, {}).get("mae")
+
     optional = {
         "base_crps_test": imputation.get("base_test_csdi_crps"),
         "linear_crps": imputation.get("base_all_linear_crps"),
         "ssl_crps": imputation.get("ssl_crps"),
         "forecast_mase": forecast.get("zeroshot_csdi", {}).get("mase"),
         "forecast_wql": forecast.get("zeroshot_csdi", {}).get("wql"),
-        "sparse_mae": forecast.get("zeroshot_sparse", {}).get("mae"),
-        "linear_mae": forecast.get("zeroshot_linear", {}).get("mae"),
-        "oracle_mae": forecast.get("dense_oracle", {}).get("mae"),
-        "seasonal_naive_mae": forecast.get("seasonal_naive", {}).get("mae"),
+        "sparse_mae": mae("zeroshot_sparse"),
+        "linear_mae": mae("zeroshot_linear"),
+        "peek_mae": mae("zeroshot_csdi_peek"),
+        "linear_peek_mae": mae("zeroshot_linear_peek"),
+        "oracle_mae": mae("dense_oracle"),
+        "seasonal_naive_mae": mae("seasonal_naive"),
+        "last_value_mae": mae("last_value"),
+        "oracle_seasonal_naive_mae": mae("oracle_seasonal_naive"),
+        "oracle_last_value_mae": mae("oracle_last_value"),
         "observed_fraction": results.get("observed_fraction"),
         "n_origins": results.get("n_origins"),
         "elapsed_sec": results.get("elapsed_sec"),
     }
     metrics.update({k: float(v) for k, v in optional.items() if v is not None})
+    if "sparse_mae" in metrics:
+        sparse = metrics["sparse_mae"]
+        metrics["gain_vs_sparse_pct"] = (
+            (metrics["forecast_mae"] - sparse) / sparse * 100
+        )
     return metrics
 
 
@@ -262,6 +292,8 @@ class Run:
     path: Path
     metrics: dict[str, float]
     history: list[dict]
+    # One row per forecast start point (``results["forecast_per_origin"]``).
+    per_origin: list[dict] = field(default_factory=list)
 
     @property
     def run_id(self) -> str:
@@ -287,6 +319,7 @@ def load_runs(root: str | Path, *, validate: bool = True) -> list[Run]:
                 path=results_path,
                 metrics=extract_metrics(results),
                 history=list(results.get("ssl_masks", {}).get("history") or []),
+                per_origin=list(results.get("forecast_per_origin") or []),
             )
         )
     runs.sort(key=lambda r: (r.seed, list(ARMS).index(r.arm)))

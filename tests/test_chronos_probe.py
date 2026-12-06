@@ -116,6 +116,39 @@ def test_mae_scores_actual_future_on_probe_channels(config):
     assert chronos_probe_mae(StubDenoiser(), config, probe) == pytest.approx(expected)
 
 
+def test_reward_never_scores_future_hours_that_were_not_recorded(config):
+    # The probe steers training, so it may only grade forecasts on future hours
+    # that were actually recorded; the complete series is for final tests only.
+    probe, values, observed = _probe(lambda c, o: np.zeros((HORIZON, CHANNELS)))
+    observed[0, 27:29, 0] = False  # unrecorded future hours of origin 26
+    observed[0, 35, 2] = False  # and one of origin 34
+    values[0, 27:29, 0] = 1e6  # their true values would dominate if scored
+    values[0, 35, 2] = 1e6
+    probe = ChronosProbe(**{**probe.__dict__, "values": values, "observed": observed})
+    expected = np.mean(
+        [
+            np.abs(values[0, o : o + HORIZON][:, [0, 2]])[
+                observed[0, o : o + HORIZON][:, [0, 2]]
+            ].mean()
+            for o in probe.origins
+        ]
+    )
+    assert expected < 10
+    assert chronos_sparse_mae(probe) == pytest.approx(expected)
+    assert chronos_probe_mae(StubDenoiser(), config, probe) == pytest.approx(expected)
+
+
+def test_origin_with_no_recorded_future_is_skipped(config):
+    probe, values, observed = _probe(lambda c, o: np.zeros((HORIZON, CHANNELS)))
+    observed[0, 34 : 34 + HORIZON, :] = False  # nothing to grade at origin 34
+    probe = ChronosProbe(**{**probe.__dict__, "observed": observed})
+    only_first = ChronosProbe(**{**probe.__dict__, "origins": (26,)})
+    assert chronos_sparse_mae(probe) == pytest.approx(chronos_sparse_mae(only_first))
+    assert chronos_probe_mae(StubDenoiser(), config, probe) == pytest.approx(
+        chronos_probe_mae(StubDenoiser(), config, only_first)
+    )
+
+
 def test_imputed_context_makes_nan_sensitive_forecaster_scoreable(config):
     # A last-value forecaster propagates NaN from a sparse context but is
     # finite once holes are filled, so only the imputed score is usable here.
@@ -131,7 +164,10 @@ def test_fully_hidden_context_is_skipped_consistently(config):
         lambda context, origin: np.zeros((HORIZON, CHANNELS)),
         fully_hidden_origin=True,
     )
-    only_first = ChronosProbe(**{**probe.__dict__, "origins": (26,)})
+    # Hiding origin 34's whole context also hides origin 26's future, which
+    # leaves 26 nothing recorded to grade; origin 14's future stays recorded.
+    probe = ChronosProbe(**{**probe.__dict__, "origins": (14, 34)})
+    only_first = ChronosProbe(**{**probe.__dict__, "origins": (14,)})
     assert chronos_sparse_mae(probe) == pytest.approx(chronos_sparse_mae(only_first))
     assert chronos_probe_mae(StubDenoiser(), config, probe) == pytest.approx(
         chronos_probe_mae(StubDenoiser(), config, only_first)
@@ -277,7 +313,7 @@ def test_forecast_loss_without_probe_or_factory_is_rejected():
         )
 
 
-def test_multiple_draws_are_averaged_and_seeded(config):
+def test_multiple_draws_are_combined_and_seeded(config):
     probe, values, observed = _probe(lambda ctx, origin: np.zeros((HORIZON, CHANNELS)))
     model = StubDenoiser()
     with torch.no_grad():

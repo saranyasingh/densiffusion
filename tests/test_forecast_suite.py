@@ -25,6 +25,26 @@ pytest.importorskip("matplotlib")
 analysis = _load("analyze_forecast_suite")
 
 
+def fake_per_origin(mae: float) -> list[dict]:
+    """Four origins: two with a gappy last day (big errors), two well recorded."""
+    rows = []
+    for i, share in enumerate((0.0, 0.1, 0.9, 1.0)):
+        scale = 4.0 if share < 0.5 else 1.0
+        rows.append(
+            {
+                "origin": 100 + 24 * i,
+                "context_observed_share": 0.4 + 0.1 * i,
+                "last_season_observed_share": share,
+                "mae": {
+                    "zeroshot_csdi": mae * scale / 2.5,
+                    "zeroshot_sparse": 7000.0 * scale / 2.5,
+                    "dense_oracle": 1500.0,
+                },
+            }
+        )
+    return rows
+
+
 def fake_results(arm: str, seed: int, *, crps: float, mae: float, history=True) -> dict:
     args = {"seed": seed, "preset": suite.PRESET}
     args.update(dict(suite.ARMS[arm].expect))
@@ -36,6 +56,8 @@ def fake_results(arm: str, seed: int, *, crps: float, mae: float, history=True) 
                 "step": 200 * (i + 1),
                 "family": families[i % 5],
                 "forecast_loss": 1.0 - i / 100,
+                "score": 1.0 - i / 100,
+                "reward": 0.01,
             }
             for i in range(20)
         ]
@@ -55,9 +77,16 @@ def fake_results(arm: str, seed: int, *, crps: float, mae: float, history=True) 
             "zeroshot_csdi": {"mae": mae, "mase": 2.0},
             "zeroshot_sparse": {"mae": 7000.0},
             "zeroshot_linear": {"mae": 6700.0},
+            "zeroshot_csdi_peek": {"mae": mae * 0.5},
+            "zeroshot_linear_peek": {"mae": 3000.0},
             "dense_oracle": {"mae": 1500.0},
             "seasonal_naive": {"mae": 1900.0},
+            "last_value": {"mae": 2500.0},
+            "oracle_seasonal_naive": {"mae": 1800.0},
+            "oracle_last_value": {"mae": 2400.0},
         },
+        "forecast_protocol": {"fill": "week_only", "window_combine": "central"},
+        "forecast_per_origin": fake_per_origin(mae),
         "ssl_masks": {"history": rows},
     }
 
@@ -72,11 +101,12 @@ def write_suite(root: Path, values: dict[tuple[str, int], tuple[float, float]], 
 
 
 # ------------------------------------------------------------------ job matrix
-def test_default_suite_is_eighteen_unique_jobs_six_seeds_per_arm():
+def test_default_suite_is_twelve_unique_jobs_six_seeds_per_arm():
     jobs = suite.build_jobs()
-    assert set(suite.ARMS) == {suite.TREATMENT, suite.CONTROL, suite.REFERENCE}
-    assert len(jobs) == 18
-    assert len({j.run_id for j in jobs}) == 18
+    # Bandit vs even mix only; no standard-CSDI arm.
+    assert set(suite.ARMS) == {suite.TREATMENT, suite.CONTROL}
+    assert len(jobs) == 12
+    assert len({j.run_id for j in jobs}) == 12
     for arm in suite.ARMS:
         assert sorted(j.seed for j in jobs if j.arm == arm) == [0, 1, 2, 3, 4, 5]
 
@@ -89,14 +119,19 @@ def test_arms_use_the_requested_masking_and_reward():
         return argv[argv.index(name) + 1]
 
     assert flag(bandit, "--mask-strategy") == "bandit"
+    # Reward = change in the coach's forecast gain over each burst, flat prior.
     assert flag(bandit, "--reward-mode") == "forecast_loss"
     assert flag(bandit, "--prior-mode") == "flat"
     assert flag(bandit, "--reward-transform") == "delta"
     assert "--auto-noise" in bandit
+    assert flag(bandit, "--burst-batches") == "100"
+    assert flag(bandit, "--forecast-probe-origins") == "10"
+    assert flag(bandit, "--forecast-probe-channels") == "20"
+    assert flag(bandit, "--forecast-probe-draws") == "4"
+    # The coach follows the final judge (zero-shot) without a flag.
+    assert "--skip-finetune" not in bandit
     assert flag(even, "--mask-strategy") == "even_mix"
     assert "--reward-mode" not in even
-    uniform = suite.Job(suite.REFERENCE, 3).argv("out")
-    assert flag(uniform, "--mask-strategy") == "uniform"
     for argv in (bandit, even):
         assert flag(argv, "--seed") == "3"
         assert flag(argv, "--preset") == "electricity_mixed"
@@ -139,6 +174,19 @@ def test_extract_metrics_pulls_headline_and_references():
     assert metrics["forecast_mae"] == 6000.0
     assert metrics["sparse_mae"] == 7000.0
     assert metrics["oracle_mae"] == 1500.0
+    assert metrics["peek_mae"] == 3000.0  # CSDI fill of the whole series
+    assert metrics["linear_peek_mae"] == 3000.0
+    assert metrics["last_value_mae"] == 2500.0
+    assert metrics["oracle_seasonal_naive_mae"] == 1800.0
+    # Week-only CSDI context vs the gappy context: (6000 - 7000) / 7000.
+    assert metrics["gain_vs_sparse_pct"] == pytest.approx(-100 / 7)
+
+
+def test_extract_metrics_rejects_results_whose_forecasts_peeked():
+    old = fake_results(suite.CONTROL, 0, crps=0.5, mae=6000.0)
+    del old["forecast_protocol"]  # pre-fix runs filled contexts from the future
+    with pytest.raises(ValueError, match="week_only"):
+        suite.extract_metrics(old)
 
 
 def test_extract_metrics_rejects_impute_only_results():
@@ -232,6 +280,74 @@ def test_paired_stats_validates_shapes():
         analysis.paired_stats([1, 2], [1])
 
 
+def test_team_rule_needs_two_percent_in_every_seed():
+    control = np.array([100.0, 200.0, 50.0])
+    assert analysis.team_rule(control * 0.97, control) == "win"
+    assert analysis.team_rule(control * 1.03, control) == "loss"
+    # One seed only 1% better: the average is fine but the rule says tie.
+    mixed = control * np.array([0.97, 0.97, 0.99])
+    assert analysis.team_rule(mixed, control) == "tie"
+    assert analysis.team_rule(control * 0.98, control) == "win"  # exactly 2%
+
+
+def _history(rng, effect: dict[str, float], n=200, warmup=20):
+    families = ["bernoulli", "gap", "historical", "mix"]
+    rows = []
+    for i in range(n):
+        family = families[i % 4]
+        trend = 1.0 - i / n  # rewards shrink as training goes on
+        reward = 0.1 * trend + effect.get(family, 0.0) + 0.01 * rng.standard_normal()
+        # Warm-up bursts are not credited to an arm but still earn a reward.
+        warm = i < warmup
+        rows.append(
+            {
+                "step": 10 * i,
+                "family": family,
+                "score": -float(i),  # the raw level; must not be what is tested
+                "reward": None if warm else reward,
+                "warmup_reward": reward if warm else None,
+            }
+        )
+    return rows
+
+
+def test_reward_separability_finds_a_family_that_really_pays_more():
+    rng = np.random.default_rng(0)
+    runs = [
+        suite.Run(suite.TREATMENT, s, Path("."), {}, _history(rng, {"gap": 0.05}))
+        for s in range(2)
+    ]
+    sep = analysis.reward_separability(runs)
+    assert sep["p_value"] < 0.001
+    assert max(sep["families"], key=lambda f: sep["families"][f]["mean"]) == "gap"
+
+
+def test_reward_separability_sees_no_difference_when_there_is_none():
+    rng = np.random.default_rng(1)
+    runs = [
+        suite.Run(suite.TREATMENT, s, Path("."), {}, _history(rng, {}))
+        for s in range(2)
+    ]
+    sep = analysis.reward_separability(runs)
+    assert sep["p_value"] > 0.05  # the time trend alone must not look like a signal
+    assert sep["n_rounds"] == 400  # warm-up rounds included
+
+
+def test_error_by_recent_coverage_splits_origins_by_how_recorded_the_last_day_was(
+    tmp_path,
+):
+    write_suite(
+        tmp_path,
+        {(suite.CONTROL, 0): (0.6, 5000.0), (suite.TREATMENT, 0): (0.5, 5000.0)},
+    )
+    table = analysis.error_by_recent_coverage(suite.load_runs(tmp_path), suite.CONTROL)
+    low, high = table[0], table[-1]
+    assert low["n_origins"] == 2 and high["n_origins"] == 2
+    assert low["mae"]["zeroshot_csdi"] == pytest.approx(8000.0)
+    assert high["mae"]["zeroshot_csdi"] == pytest.approx(2000.0)
+    assert low["mae"]["dense_oracle"] == pytest.approx(1500.0)
+
+
 def test_unpaired_seeds_are_excluded_from_paired_arrays(tmp_path):
     write_suite(
         tmp_path,
@@ -256,7 +372,11 @@ def test_analyze_writes_report_tables_and_figures(tmp_path):
         base = 0.6 + 0.02 * rng.standard_normal()
         mae = 6800 + 200 * rng.standard_normal()
         values[(suite.CONTROL, seed)] = (base, mae)
-        values[(suite.TREATMENT, seed)] = (base * 0.97, mae - 150)
+        # Forecast 3% better in five seeds but only 1% in seed 5.
+        values[(suite.TREATMENT, seed)] = (
+            base * 0.97,
+            mae * (0.99 if seed == 5 else 0.97),
+        )
     write_suite(tmp_path, values)
 
     stats = analysis.analyze(tmp_path)
@@ -273,9 +393,21 @@ def test_analyze_writes_report_tables_and_figures(tmp_path):
     ):
         assert (out / name).stat().st_size > 0, name
     assert stats["metrics"]["forecast_mae"]["wins"] == 6
+    # Better in all six seeds, but not by 2% in seed 5, so the team rule says tie.
+    assert stats["metrics"]["forecast_mae"]["team_rule"] == "tie"
+    assert stats["metrics"]["base_crps"]["team_rule"] == "win"  # 3% every seed
+    assert "forecast_mase" in stats["metrics"]
     assert stats["data_check"]["sparse_mae_max_abs_gap"] == 0.0
     report = (out / "report.md").read_text()
     assert "Base CRPS" in report and "Forecast MAE" in report
+    for section in (
+        "Team rule",
+        "Do fills help without the peek?",
+        "How big was the peek?",
+        "Error by how recorded the last day was",
+        "Can the reward tell mask families apart?",
+    ):
+        assert section in report, section
     assert len((out / "per_run.csv").read_text().splitlines()) == 13
 
 
@@ -288,20 +420,3 @@ def test_analyze_handles_partial_results_without_bandit_history(tmp_path):
     analysis.analyze(tmp_path)
     assert (tmp_path / "analysis/report.md").is_file()
     assert not (tmp_path / "analysis/fig_bandit.png").exists()
-
-
-def test_reference_arm_gets_its_own_paired_comparison(tmp_path):
-    values = {}
-    for seed in range(3):
-        values[(suite.REFERENCE, seed)] = (0.7, 7200.0)
-        values[(suite.CONTROL, seed)] = (0.6, 7000.0)
-        values[(suite.TREATMENT, seed)] = (0.5, 6500.0)
-    write_suite(tmp_path, values)
-    stats = analysis.compute_stats(suite.load_runs(tmp_path))
-    vs_ref = stats["vs_reference"][suite.TREATMENT]["base_crps"]
-    assert vs_ref["n"] == 3
-    assert vs_ref["mean_diff"] == pytest.approx(-0.2)
-    assert stats["metrics"]["base_crps"]["mean_diff"] == pytest.approx(-0.1)
-    assert "forecast_mase" in stats["metrics"]
-    report = analysis.build_report(suite.load_runs(tmp_path), stats)
-    assert "Against standard CSDI" in report

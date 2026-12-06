@@ -469,3 +469,52 @@ def test_impute_series_skips_fully_missing_windows(monkeypatch):
         == stats["n_windows_skipped_fully_missing"]
     )
     assert calls, "at least one partial window should still run CSDI"
+
+
+def _window_id_impute(values, sampler, **kwargs):
+    """Fake pipeline.impute: fill every hidden cell with the window's seed."""
+    mask = np.asarray(kwargs["mask"], dtype=bool)
+    filled = np.where(mask, float(kwargs["seed"]), values)
+    return np.repeat(filled[:, None], int(kwargs["n_samples"]), axis=1)
+
+
+def test_impute_series_takes_each_hidden_cell_from_its_most_central_window(
+    monkeypatch,
+):
+    mod = _load_csdi_chronos2_runner()
+    monkeypatch.setattr(mod, "impute", _window_id_impute)
+    length, window, stride = 12, 8, 4
+    series = np.ones((1, length, 1))
+    hidden = np.zeros((1, length, 1), dtype=bool)
+    hidden[0, [1, 5, 6, 9], 0] = True
+    draws, _ = mod.impute_series(
+        series,
+        sampler=object(),
+        hidden_time=hidden,
+        window=window,
+        stride=stride,
+        n_samples=2,
+        seed=0,
+    )
+    # Windows start at 0 and 4 (seeds 0 and 1), centres 4 and 8: hours 1 and 5
+    # come from window 0, hours 6 and 9 from window 1; never an average (0.5).
+    np.testing.assert_array_equal(draws[:, [1, 5, 6, 9], 0], [[0, 0, 1, 1]] * 2)
+
+
+def test_impute_series_average_combine_keeps_the_old_behaviour(monkeypatch):
+    mod = _load_csdi_chronos2_runner()
+    monkeypatch.setattr(mod, "impute", _window_id_impute)
+    series = np.ones((1, 12, 1))
+    hidden = np.zeros((1, 12, 1), dtype=bool)
+    hidden[0, [1, 5, 6, 9], 0] = True
+    draws, _ = mod.impute_series(
+        series,
+        sampler=object(),
+        hidden_time=hidden,
+        window=8,
+        stride=4,
+        n_samples=1,
+        seed=0,
+        combine="average",
+    )
+    np.testing.assert_array_equal(draws[0, [1, 5, 6, 9], 0], [0, 0.5, 0.5, 1])

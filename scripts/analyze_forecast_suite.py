@@ -14,9 +14,17 @@ Reads ``<root>/<arm>_seed<k>/results.json`` (written by
 - ``fig_bandit.png``  what the bandit did: arm usage and its probe reward signal
 
 Comparison: for every seed with both arms, ``diff = bandit - even_mix`` (negative
-is better for both metrics). With only a handful of seeds, treat the p-value as a
-coarse guide: the exact sign-flip test cannot go below ``2 / 2**n`` (0.031 at
-n=6), and the t-interval assumes roughly normal seed-to-seed differences.
+is better for both metrics). The headline verdict is the team's rule: a win needs
+at least 2% better in every paired seed, a loss at least 2% worse in every seed,
+and anything else is a tie. The p-values are a coarse extra guide: the exact
+sign-flip test cannot go below ``2 / 2**n`` (0.031 at n=6), and the t-interval
+assumes roughly normal seed-to-seed differences.
+
+The report also checks the predictions in ``docs/forecast_suite_predictions.md``:
+whether week-only fills beat the gappy context, how much the old whole-series
+fill (``*_peek``) flattered the forecasts, how the error depends on how much of
+the last day before each start point was recorded, and whether the bandit's
+reward can tell the mask families apart at all.
 
     uv run --extra research python scripts/analyze_forecast_suite.py \\
         outputs/modal_suite/forecast_suite
@@ -48,18 +56,14 @@ from forecast_suite import (  # noqa: E402
     ARMS,
     CONTROL,
     HEADLINE,
-    REFERENCE,
     TREATMENT,
+    WIN_MARGIN,
     Run,
     load_runs,
 )
 
-COLORS = {TREATMENT: "#d95f02", CONTROL: "#1b9e77", REFERENCE: "#7570b3"}
-SHORT = {
-    TREATMENT: "Bandit\n(forecast-only)",
-    CONTROL: "Even-mix\n(no bandit)",
-    REFERENCE: "CSDI uniform\n(standard)",
-}
+COLORS = {TREATMENT: "#d95f02", CONTROL: "#1b9e77"}
+SHORT = {TREATMENT: "Bandit\n(forecast delta)", CONTROL: "Even-mix\n(no bandit)"}
 FAMILIES = ("bernoulli", "uniform", "gap", "historical", "mix")
 FAMILY_COLORS = {
     "bernoulli": "#8da0cb",
@@ -130,45 +134,184 @@ def paired_stats(
     }
 
 
-def paired_arrays(
-    runs: list[Run], key: str, treatment: str = TREATMENT, control: str = CONTROL
-):
+def team_rule(treatment, control, *, margin: float = WIN_MARGIN) -> str:
+    """The team's verdict: ``win`` only if at least ``margin`` better in every seed.
+
+    ``loss`` if at least ``margin`` worse in every seed, otherwise ``tie``.
+    Lower is better, so "better" means ``treatment < control``.
+    """
+    treatment = np.asarray(treatment, dtype=float)
+    control = np.asarray(control, dtype=float)
+    if treatment.shape != control.shape or treatment.ndim != 1 or not treatment.size:
+        raise ValueError("need equal-length, non-empty 1-D arrays")
+    rel = (treatment - control) / control
+    tol = 1e-9
+    if np.all(rel <= -margin + tol):
+        return "win"
+    if np.all(rel >= margin - tol):
+        return "loss"
+    return "tie"
+
+
+def _seed_values(runs: list[Run], arm: str | None, key: str) -> dict[int, float]:
+    """Per-seed value of ``key`` for ``arm`` (``None``: first arm that has it)."""
+    arms = [arm] if arm is not None else [CONTROL, TREATMENT]
+    values: dict[int, float] = {}
+    for a in arms:
+        for run in runs:
+            if run.arm == a and key in run.metrics and run.seed not in values:
+                values[run.seed] = run.metrics[key]
+    return values
+
+
+def compare_within_arm(
+    runs: list[Run], arm: str | None, new_key: str, base_key: str
+) -> dict | None:
+    """Team rule for ``new_key`` vs ``base_key`` on the same runs, paired by seed."""
+    new = _seed_values(runs, arm, new_key)
+    base = _seed_values(runs, arm, base_key)
+    seeds = sorted(set(new) & set(base))
+    if not seeds:
+        return None
+    t = np.array([new[s] for s in seeds])
+    c = np.array([base[s] for s in seeds])
+    return {
+        "seeds": seeds,
+        "rel_change_pct": ((t - c) / c * 100.0).tolist(),
+        "mean_new": float(t.mean()),
+        "mean_base": float(c.mean()),
+        "rule": team_rule(t, c),
+    }
+
+
+COVERAGE_EDGES = (0.0, 0.25, 0.5, 0.75, 1.0)
+
+
+def error_by_recent_coverage(
+    runs: list[Run], arm: str, edges: tuple[float, ...] = COVERAGE_EDGES
+) -> list[dict]:
+    """Mean per-origin MAE grouped by how much of the last day was recorded.
+
+    Pools every start point of every seed of ``arm``. Bins are ``[lo, hi)``
+    except the last, which includes 1.0. Empty bins are left out.
+    """
+    rows = [row for run in runs if run.arm == arm for row in run.per_origin]
+    table = []
+    for i, (lo, hi) in enumerate(itertools.pairwise(edges)):
+        last = i == len(edges) - 2
+        chosen = [
+            row
+            for row in rows
+            if lo <= row["last_season_observed_share"]
+            and (row["last_season_observed_share"] < hi or last)
+        ]
+        if not chosen:
+            continue
+        names = sorted({name for row in chosen for name in row["mae"]})
+        table.append(
+            {
+                "label": f"{lo:.0%}-{hi:.0%}",
+                "n_origins": len(chosen),
+                "mae": {
+                    name: float(
+                        np.mean([r["mae"][name] for r in chosen if name in r["mae"]])
+                    )
+                    for name in names
+                },
+            }
+        )
+    return table
+
+
+def _detrend(scores: np.ndarray, steps: np.ndarray, degree: int = 3) -> np.ndarray:
+    """Scores minus a smooth trend over training (a cubic in the step)."""
+    if scores.size <= degree + 1:
+        return scores - scores.mean()
+    x = (steps - steps.min()) / max(float(np.ptp(steps)), 1.0)
+    return scores - np.polyval(np.polyfit(x, scores, degree), x)
+
+
+def _burst_reward(row: dict) -> float | None:
+    """The reward a burst earned, whether or not it was credited to an arm."""
+    reward = row.get("reward")
+    return reward if reward is not None else row.get("warmup_reward")
+
+
+def reward_separability(runs: list[Run]) -> dict | None:
+    """Do mask families earn different rewards once the training trend is removed?
+
+    Uses each burst's reward (``history[*]["reward"]``, or ``warmup_reward``
+    during warm-up): with ``--reward-transform delta`` that is how much the
+    forecast error dropped over the burst. Rewards shrink as training goes on,
+    and the bandit picks families at different times, so raw means mix the
+    family effect with *when* a family was tried. Each run's rewards are
+    detrended with a cubic in the step, then a Kruskal-Wallis test asks whether
+    the families differ more than noise would explain. A large p-value means
+    the reward cannot tell the families apart.
+    """
+    from scipy.stats import kruskal
+
+    by_family: dict[str, list[float]] = {}
+    for run in runs:
+        if run.arm != TREATMENT:
+            continue
+        rows = [r for r in run.history if _burst_reward(r) is not None]
+        if not rows:
+            continue
+        rows.sort(key=lambda r: r["step"])
+        resid = _detrend(
+            np.array([_burst_reward(r) for r in rows], dtype=float),
+            np.array([r["step"] for r in rows], dtype=float),
+        )
+        for row, value in zip(rows, resid, strict=True):
+            by_family.setdefault(str(row["family"]), []).append(float(value))
+    groups = {f: v for f, v in by_family.items() if len(v) >= 2}
+    if len(groups) < 2:
+        return None
+    p_value = float(kruskal(*groups.values()).pvalue)
+    return {
+        "n_rounds": sum(len(v) for v in by_family.values()),
+        "p_value": p_value,
+        "families": {
+            f: {
+                "n": len(v),
+                "mean": float(np.mean(v)),
+                "se": float(np.std(v, ddof=1) / math.sqrt(len(v))),
+            }
+            for f, v in sorted(groups.items())
+        },
+    }
+
+
+def paired_arrays(runs: list[Run], key: str):
     """(seeds, treatment values, control values) over seeds with both arms."""
     by_seed: dict[int, dict[str, float]] = {}
     for run in runs:
         if key in run.metrics:
             by_seed.setdefault(run.seed, {})[run.arm] = run.metrics[key]
     seeds = sorted(
-        s for s, arms in by_seed.items() if treatment in arms and control in arms
+        s for s, arms in by_seed.items() if TREATMENT in arms and CONTROL in arms
     )
     return (
         seeds,
-        np.array([by_seed[s][treatment] for s in seeds]),
-        np.array([by_seed[s][control] for s in seeds]),
+        np.array([by_seed[s][TREATMENT] for s in seeds]),
+        np.array([by_seed[s][CONTROL] for s in seeds]),
     )
 
 
-def _comparison(runs: list[Run], treatment: str, control: str) -> dict:
-    out: dict = {}
+def compute_stats(runs: list[Run]) -> dict:
+    out: dict = {"metrics": {}}
     for metric in HEADLINE:
-        seeds, treat, ctrl = paired_arrays(runs, metric.key, treatment, control)
+        seeds, treat, control = paired_arrays(runs, metric.key)
         if not seeds:
             continue
-        out[metric.key] = {
+        out["metrics"][metric.key] = {
             "seeds": seeds,
             "treatment": treat.tolist(),
-            "control": ctrl.tolist(),
-            **paired_stats(treat, ctrl),
+            "control": control.tolist(),
+            "team_rule": team_rule(treat, control),
+            **paired_stats(treat, control),
         }
-    return out
-
-
-def compute_stats(runs: list[Run]) -> dict:
-    # Primary: bandit vs even-mix. Secondary: each arm vs standard CSDI.
-    out: dict = {"metrics": _comparison(runs, TREATMENT, CONTROL)}
-    out["vs_reference"] = {
-        arm: _comparison(runs, arm, REFERENCE) for arm in (TREATMENT, CONTROL)
-    }
     out["arms"] = {
         arm: {
             "seeds": sorted(r.seed for r in runs if r.arm == arm),
@@ -187,12 +330,29 @@ def compute_stats(runs: list[Run]) -> dict:
     }
     # Sparse-context Chronos MAE does not depend on the imputer, so for a given
     # seed both arms must agree. A gap means the arms did not see the same data.
-    gaps = []
-    for other in (CONTROL, REFERENCE):
-        seeds, sparse_t, sparse_o = paired_arrays(runs, "sparse_mae", TREATMENT, other)
-        if seeds:
-            gaps.append(float(np.abs(sparse_t - sparse_o).max()))
-    out["data_check"] = {"sparse_mae_max_abs_gap": max(gaps) if gaps else None}
+    seeds, sparse_t, sparse_c = paired_arrays(runs, "sparse_mae")
+    out["data_check"] = {
+        "sparse_mae_max_abs_gap": float(np.abs(sparse_t - sparse_c).max())
+        if seeds
+        else None,
+    }
+    # Prediction checks (docs/forecast_suite_predictions.md).
+    out["fills_help"] = {
+        **{
+            f"csdi_{arm}": compare_within_arm(runs, arm, "forecast_mae", "sparse_mae")
+            for arm in ARMS
+        },
+        "linear": compare_within_arm(runs, None, "linear_mae", "sparse_mae"),
+    }
+    out["peek"] = {
+        **{
+            f"csdi_{arm}": compare_within_arm(runs, arm, "peek_mae", "forecast_mae")
+            for arm in ARMS
+        },
+        "linear": compare_within_arm(runs, None, "linear_peek_mae", "linear_mae"),
+    }
+    out["coverage"] = {arm: error_by_recent_coverage(runs, arm) for arm in ARMS}
+    out["reward_separability"] = reward_separability(runs)
     return out
 
 
@@ -248,7 +408,7 @@ def bandit_arm_shares(runs: list[Run]) -> dict[int, dict[str, float]]:
 
 
 def build_report(runs: list[Run], stats: dict) -> str:
-    lines = ["# Bandit (forecast-only) vs CSDI even-mix", ""]
+    lines = ["# Bandit (forecast delta reward) vs CSDI even-mix", ""]
     seeds_by_arm = {a: sorted(r.seed for r in runs if r.arm == a) for a in ARMS}
     lines += [
         f"Runs: {len(runs)} "
@@ -256,6 +416,29 @@ def build_report(runs: list[Run], stats: dict) -> str:
         "",
         "Both metrics are lower-is-better. Differences are `bandit - even-mix` "
         "within a seed (same data, mask and split), so negative favors the bandit.",
+        "",
+        "## Team rule",
+        "",
+        f"A win needs at least {WIN_MARGIN:.0%} better in every paired seed; at "
+        f"least {WIN_MARGIN:.0%} worse in every seed is a loss; anything else is a tie.",
+        "",
+        "| Metric | Per-seed % change (bandit vs even-mix) | Verdict for the bandit |",
+        "|---|---|---|",
+    ]
+    for metric in HEADLINE:
+        s = stats["metrics"].get(metric.key)
+        if s is None:
+            continue
+        rel = (
+            (np.array(s["treatment"]) - np.array(s["control"]))
+            / np.array(s["control"])
+            * 100
+        )
+        lines.append(
+            f"| {metric.label} | {', '.join(f'{r:+.1f}' for r in rel)} | "
+            f"**{s['team_rule']}** |"
+        )
+    lines += [
         "",
         "## Paired comparison",
         "",
@@ -278,7 +461,10 @@ def build_report(runs: list[Run], stats: dict) -> str:
     for metric in HEADLINE:
         s = stats["metrics"].get(metric.key)
         if s is not None:
-            lines.append(f"- **{metric.label}**: {verdict(s)}.")
+            lines.append(
+                f"- **{metric.label}**: team rule says **{s['team_rule']}**; "
+                f"{verdict(s)}."
+            )
     n_pairs = max((s["n"] for s in stats["metrics"].values()), default=0)
     if n_pairs and n_pairs < 6:
         lines.append(f"- Only {n_pairs} paired seeds so far; expect wide intervals.")
@@ -299,30 +485,7 @@ def build_report(runs: list[Run], stats: dict) -> str:
             f"MAE between arms = {gap:.3g} (should be ~0)."
         )
 
-    secondary = stats.get("vs_reference", {})
-    if any(secondary.get(arm) for arm in (TREATMENT, CONTROL)):
-        lines += [
-            "",
-            f"## Against standard CSDI ({ARMS[REFERENCE].label})",
-            "",
-            "Differences are `arm - CSDI uniform` within a seed; negative means the "
-            "arm beats ordinary CSDI masking.",
-            "",
-            "| Arm | Metric | Mean diff | % change | 95% t-CI | Wins | Sign-flip p |",
-            "|---|---|---|---|---|---|---|",
-        ]
-        for arm in (TREATMENT, CONTROL):
-            for metric in HEADLINE:
-                c = secondary.get(arm, {}).get(metric.key)
-                if c is None:
-                    continue
-                lines.append(
-                    f"| {ARMS[arm].label} | {metric.label} | {_fmt(c['mean_diff'], '+.4g')} "
-                    f"| {_fmt(c['mean_rel_change_pct'], '+.1f')}% "
-                    f"| [{_fmt(c['t_ci_low'], '+.3g')}, {_fmt(c['t_ci_high'], '+.3g')}] "
-                    f"| {c['wins']}/{c['n']} | {_fmt(c['p_signflip'], '.3f')} |"
-                )
-
+    lines += _prediction_sections(stats)
     lines += [
         "",
         "## Per-arm summary",
@@ -344,10 +507,9 @@ def build_report(runs: list[Run], stats: dict) -> str:
         "",
         "## Per-seed values",
         "",
-        "| Seed | Base CRPS uniform | Base CRPS even-mix | Base CRPS bandit "
-        "| MASE uniform | MASE even-mix | MASE bandit "
-        "| MAE uniform | MAE even-mix | MAE bandit |",
-        "|---|---|---|---|---|---|---|---|---|---|",
+        "| Seed | Base CRPS even-mix | Base CRPS bandit | MASE even-mix | MASE bandit "
+        "| MAE even-mix | MAE bandit |",
+        "|---|---|---|---|---|---|---|",
     ]
     table = {(r.seed, r.arm): r.metrics for r in runs}
     for seed in sorted({r.seed for r in runs}):
@@ -356,7 +518,7 @@ def build_report(runs: list[Run], stats: dict) -> str:
             if (seed, arm) in table and key in table[(seed, arm)]
             else "-"
             for key in ("base_crps", "forecast_mase", "forecast_mae")
-            for arm in (REFERENCE, CONTROL, TREATMENT)
+            for arm in (CONTROL, TREATMENT)
         ]
         lines.append(f"| {seed} | " + " | ".join(cells) + " |")
 
@@ -390,6 +552,118 @@ def build_report(runs: list[Run], stats: dict) -> str:
         "",
     ]
     return "\n".join(lines)
+
+
+def _within_rows(
+    entries: list[tuple[str, dict | None]], verdict_word: dict
+) -> list[str]:
+    lines = []
+    for label, entry in entries:
+        if entry is None:
+            continue
+        lines.append(
+            f"| {label} | {_fmt(entry['mean_base'], '.5g')} | "
+            f"{_fmt(entry['mean_new'], '.5g')} | "
+            f"{', '.join(f'{r:+.1f}' for r in entry['rel_change_pct'])} | "
+            f"{verdict_word[entry['rule']]} |"
+        )
+    return lines
+
+
+def _prediction_sections(stats: dict) -> list[str]:
+    lines: list[str] = []
+    help_word = {"win": "fill helps", "loss": "fill hurts", "tie": "tie"}
+    fills = stats.get("fills_help", {})
+    rows = _within_rows(
+        [(f"CSDI fill, {ARMS[a].label}", fills.get(f"csdi_{a}")) for a in ARMS]
+        + [("Straight-line fill", fills.get("linear"))],
+        help_word,
+    )
+    if rows:
+        lines += [
+            "",
+            "## Do fills help without the peek?",
+            "",
+            "Chronos-2 forecasting from a context filled from its own week only, "
+            "against forecasting from the gappy context (MAE, original units). "
+            "Same team rule, per seed.",
+            "",
+            "| Fill | Gappy context | Filled context | Per-seed % change | Verdict |",
+            "|---|---|---|---|---|",
+            *rows,
+        ]
+    peek_word = {"win": "peek flatters", "loss": "peek hurts", "tie": "tie"}
+    peek = stats.get("peek", {})
+    rows = _within_rows(
+        [(f"CSDI fill, {ARMS[a].label}", peek.get(f"csdi_{a}")) for a in ARMS]
+        + [("Straight-line fill", peek.get("linear"))],
+        peek_word,
+    )
+    if rows:
+        lines += [
+            "",
+            "## How big was the peek?",
+            "",
+            "The old evaluation filled each context from the whole series, so it "
+            "could use values from after the start point. Here the same model's "
+            "forecasts with that fill (`*_peek`) against the week-only fill. "
+            "Negative % means the peeking fill looked better.",
+            "",
+            "| Fill | Week-only | Whole-series (peek) | Per-seed % change | Verdict |",
+            "|---|---|---|---|---|",
+            *rows,
+        ]
+    coverage = stats.get("coverage", {})
+    for arm in ARMS:
+        table = coverage.get(arm) or []
+        if not table:
+            continue
+        lines += [
+            "",
+            f"## Error by how recorded the last day was: {ARMS[arm].label}",
+            "",
+            "Start points grouped by the share of the last day before them that "
+            "was recorded, pooled over seeds. Forecast MAE, original units.",
+            "",
+            "| Last day recorded | Start points | Gappy context | CSDI fill | "
+            "Complete history | CSDI / complete |",
+            "|---|---|---|---|---|---|",
+        ]
+        for row in table:
+            mae = row["mae"]
+            csdi, oracle = mae.get("zeroshot_csdi"), mae.get("dense_oracle")
+            ratio = csdi / oracle if csdi is not None and oracle else None
+            lines.append(
+                f"| {row['label']} | {row['n_origins']} | "
+                f"{_fmt(mae.get('zeroshot_sparse'), '.5g')} | {_fmt(csdi, '.5g')} | "
+                f"{_fmt(oracle, '.5g')} | {_fmt(ratio, '.2f')} |"
+            )
+    sep = stats.get("reward_separability")
+    if sep is not None:
+        lines += [
+            "",
+            "## Can the reward tell mask families apart?",
+            "",
+            "Each bandit round's reward (the drop in forecast error over that "
+            "burst), minus a smooth trend over training "
+            "(rewards shrink as the model improves, and families are tried at "
+            "different times). If the families' means differ by less than noise, "
+            "the bandit is mostly chasing noise.",
+            "",
+            "| Family | Rounds | Mean reward vs trend | Standard error |",
+            "|---|---|---|---|",
+        ]
+        for family, d in sep["families"].items():
+            lines.append(
+                f"| {family} | {d['n']} | {_fmt(d['mean'], '+.3g')} | "
+                f"{_fmt(d['se'], '.3g')} |"
+            )
+        tells = "can" if sep["p_value"] < ALPHA else "cannot"
+        lines.append(
+            f"\nKruskal-Wallis p = {sep['p_value']:.3g} over {sep['n_rounds']} "
+            f"rounds: the reward {tells} tell the families apart at 0.05."
+        )
+    return lines
 
 
 def write_csv(runs: list[Run], path: Path) -> None:
@@ -526,21 +800,22 @@ def _per_seed(runs: list[Run], arm: str, key: str) -> dict[int, float]:
 
 def fig_context(runs: list[Run], path: Path) -> Path | None:
     forecast_rows = [
-        ("Dense oracle", "oracle_mae", None),
-        ("Seasonal naive", "seasonal_naive_mae", None),
+        ("Chronos, complete history", "oracle_mae", None),
+        ("Seasonal naive (gappy past)", "seasonal_naive_mae", None),
+        ("Last value (gappy past)", "last_value_mae", None),
         ("Chronos, sparse context", "sparse_mae", None),
         ("Chronos, linear fill", "linear_mae", None),
-        (ARMS[REFERENCE].label, "forecast_mae", REFERENCE),
+        ("Chronos, linear fill (peek)", "linear_peek_mae", None),
+        ("Even-mix CSDI fill (peek)", "peek_mae", CONTROL),
         (ARMS[CONTROL].label, "forecast_mae", CONTROL),
         (ARMS[TREATMENT].label, "forecast_mae", TREATMENT),
     ]
     crps_rows = [
         ("Linear fill", "linear_crps", None),
-        (ARMS[REFERENCE].label, "base_crps", REFERENCE),
         (ARMS[CONTROL].label, "base_crps", CONTROL),
         (ARMS[TREATMENT].label, "base_crps", TREATMENT),
     ]
-    fig, axes = plt.subplots(1, 2, figsize=(12, 4.4))
+    fig, axes = plt.subplots(1, 2, figsize=(12, 5.2))
     for ax, rows, title, xlabel in (
         (
             axes[0],
@@ -551,12 +826,12 @@ def fig_context(runs: list[Run], path: Path) -> Path | None:
         (axes[1], crps_rows, "Base CRPS by imputer", "CRPS (normalized units)"),
     ):
         drawn = 0
-        for i, (_label, key, arm) in enumerate(rows):
+        for i, (label, key, arm) in enumerate(rows):
             if arm is not None:
                 values = _per_seed(runs, arm, key)
             else:  # reference value is arm-independent; dedupe per seed
                 values = {}
-                for a in (REFERENCE, CONTROL, TREATMENT):
+                for a in (CONTROL, TREATMENT):
                     values.update(
                         {
                             s: v
@@ -567,9 +842,18 @@ def fig_context(runs: list[Run], path: Path) -> Path | None:
             if not values:
                 continue
             vals = np.array(list(values.values()))
-            color = COLORS.get(arm, "0.6")
+            # Peek rows are references (the old, future-using fill), not arms.
+            peek = "(peek)" in label
             y = len(rows) - 1 - i
-            ax.barh(y, vals.mean(), color=color, alpha=0.8, height=0.62)
+            ax.barh(
+                y,
+                vals.mean(),
+                color="0.88" if peek else COLORS.get(arm, "0.6"),
+                alpha=0.8,
+                height=0.62,
+                hatch="//" if peek else None,
+                edgecolor="0.6" if peek else None,
+            )
             jitter = np.linspace(-0.16, 0.16, len(vals)) if len(vals) > 1 else [0.0]
             ax.scatter(vals, y + np.array(jitter), color="k", s=14, zorder=3, alpha=0.7)
             ax.annotate(
