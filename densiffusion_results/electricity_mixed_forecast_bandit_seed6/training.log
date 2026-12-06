@@ -1,0 +1,277 @@
+2026-12-06 11:45:53,567 lstnet_electricity bandit-runner strategy=bandit arm_set=family natural=False probe=pattern_base_densify reward=forecast_loss: T=26304 C=20; windows train/val/probe=382/81/81; probe target fraction=0.572; steps=4800 (warmup 480, burst 200); easiness_penalty=0.000
+2026-12-06 11:46:14,449 epoch=1 train_loss=0.617605 lr=0.001
+2026-12-06 11:46:15,011 epoch=2 train_loss=0.320664 lr=0.001
+2026-12-06 11:46:15,568 epoch=3 train_loss=0.294719 lr=0.001
+2026-12-06 11:46:16,125 epoch=4 train_loss=0.279681 lr=0.001
+2026-12-06 11:46:16,685 epoch=5 train_loss=0.251513 lr=0.001
+2026-12-06 11:46:17,242 epoch=6 train_loss=0.229086 lr=0.001
+2026-12-06 11:46:17,800 epoch=7 train_loss=0.252071 lr=0.001
+2026-12-06 11:46:18,360 epoch=8 train_loss=0.254986 lr=0.001
+2026-12-06 11:46:19,047 bandit step=200 arm=1 uniform probe=0.285813 forecast=0.940617 align=n/a progress=+0.7171 reward=warmup
+2026-12-06 11:46:19,429 epoch=9 train_loss=0.223982 lr=0.001
+2026-12-06 11:46:21,620 epoch=10 train_loss=0.227219 validation_loss=0.326973 lr=0.001
+2026-12-06 11:46:22,329 epoch=11 train_loss=0.20898 lr=0.001
+2026-12-06 11:46:22,893 epoch=12 train_loss=0.236565 lr=0.001
+2026-12-06 11:46:23,453 epoch=13 train_loss=0.211143 lr=0.001
+2026-12-06 11:46:24,018 epoch=14 train_loss=0.232453 lr=0.001
+2026-12-06 11:46:24,581 epoch=15 train_loss=0.199918 lr=0.001
+2026-12-06 11:46:25,141 epoch=16 train_loss=0.210893 lr=0.001
+2026-12-06 11:46:25,973 bandit step=400 arm=2 gap:rate=0.500:hist=0.00 probe=0.291323 forecast=1.05534 align=n/a progress=-0.0193 reward=warmup
+2026-12-06 11:46:26,158 epoch=17 train_loss=0.192259 lr=0.001
+2026-12-06 11:46:26,714 epoch=18 train_loss=0.170911 lr=0.001
+2026-12-06 11:46:27,266 epoch=19 train_loss=0.205243 lr=0.001
+2026-12-06 11:46:29,440 epoch=20 train_loss=0.182691 validation_loss=0.412329 lr=0.001
+2026-12-06 11:46:29,998 epoch=21 train_loss=0.195848 lr=0.001
+2026-12-06 11:46:30,552 epoch=22 train_loss=0.192309 lr=0.001
+2026-12-06 11:46:31,107 epoch=23 train_loss=0.190245 lr=0.001
+2026-12-06 11:46:31,661 epoch=24 train_loss=0.180224 lr=0.001
+2026-12-06 11:46:32,666 bandit step=600 arm=4 mix:rate=0.500:hist=0.50 probe=0.296551 forecast=0.952387 align=n/a progress=-0.0179 reward=warmup
+2026-12-06 11:46:32,667 epoch=25 train_loss=0.197102 lr=0.001
+2026-12-06 11:46:33,223 epoch=26 train_loss=0.208626 lr=0.001
+2026-12-06 11:46:33,780 epoch=27 train_loss=0.179329 lr=0.001
+2026-12-06 11:46:34,332 epoch=28 train_loss=0.199713 lr=0.001
+2026-12-06 11:46:34,888 epoch=29 train_loss=0.20992 lr=0.001
+2026-12-06 11:46:37,066 epoch=30 train_loss=0.184081 validation_loss=0.45368 lr=0.001
+2026-12-06 11:46:37,622 epoch=31 train_loss=0.160943 lr=0.001
+2026-12-06 11:46:38,178 epoch=32 train_loss=0.191061 lr=0.001
+2026-12-06 11:46:38,732 epoch=33 train_loss=0.18081 lr=0.001
+2026-12-06 11:46:39,371 bandit step=800 arm=4 mix:rate=0.500:hist=0.50 probe=0.314967 forecast=1.06255 align=n/a progress=-0.0621 reward=-1.0625 (floor)
+2026-12-06 11:46:39,748 epoch=34 train_loss=0.166621 lr=0.001
+2026-12-06 11:46:40,300 epoch=35 train_loss=0.172271 lr=0.001
+2026-12-06 11:46:40,855 epoch=36 train_loss=0.171977 lr=0.001
+2026-12-06 11:46:41,406 epoch=37 train_loss=0.151883 lr=0.001
+2026-12-06 11:46:41,962 epoch=38 train_loss=0.180987 lr=0.001
+2026-12-06 11:46:42,514 epoch=39 train_loss=0.179988 lr=0.001
+2026-12-06 11:46:44,687 epoch=40 train_loss=0.165735 validation_loss=0.396217 lr=0.001
+2026-12-06 11:46:45,242 epoch=41 train_loss=0.135045 lr=0.001
+2026-12-06 11:46:46,070 bandit step=1000 arm=1 uniform probe=0.3044 forecast=1.02073 align=n/a progress=+0.0335 reward=-1.0207
+2026-12-06 11:46:46,257 epoch=42 train_loss=0.162583 lr=0.001
+2026-12-06 11:46:46,816 epoch=43 train_loss=0.180119 lr=0.001
+2026-12-06 11:46:47,374 epoch=44 train_loss=0.15001 lr=0.001
+2026-12-06 11:46:47,933 epoch=45 train_loss=0.171116 lr=0.001
+2026-12-06 11:46:48,491 epoch=46 train_loss=0.186603 lr=0.001
+2026-12-06 11:46:49,050 epoch=47 train_loss=0.139228 lr=0.001
+2026-12-06 11:46:49,608 epoch=48 train_loss=0.150657 lr=0.001
+2026-12-06 11:46:50,167 epoch=49 train_loss=0.153728 lr=0.001
+2026-12-06 11:46:51,182 bandit step=1200 arm=1 uniform probe=0.297323 forecast=1.05385 align=n/a progress=+0.0232 reward=-1.0538 (floor)
+2026-12-06 11:46:52,802 epoch=50 train_loss=0.163293 validation_loss=0.43034 lr=0.001
+2026-12-06 11:46:53,375 epoch=51 train_loss=0.168951 lr=0.001
+2026-12-06 11:46:53,945 epoch=52 train_loss=0.154533 lr=0.001
+2026-12-06 11:46:54,515 epoch=53 train_loss=0.177566 lr=0.001
+2026-12-06 11:46:55,085 epoch=54 train_loss=0.160662 lr=0.001
+2026-12-06 11:46:55,654 epoch=55 train_loss=0.168646 lr=0.001
+2026-12-06 11:46:56,224 epoch=56 train_loss=0.178263 lr=0.001
+2026-12-06 11:46:56,792 epoch=57 train_loss=0.166054 lr=0.001
+2026-12-06 11:46:57,360 epoch=58 train_loss=0.17687 lr=0.001
+2026-12-06 11:46:58,003 bandit step=1400 arm=3 historical:rate=0.500:hist=1.00 probe=0.313573 forecast=1.07724 align=n/a progress=-0.0547 reward=-1.0772
+2026-12-06 11:46:58,384 epoch=59 train_loss=0.154733 lr=0.001
+2026-12-06 11:47:00,570 epoch=60 train_loss=0.149042 validation_loss=0.404445 lr=0.001
+2026-12-06 11:47:01,141 epoch=61 train_loss=0.149597 lr=0.001
+2026-12-06 11:47:01,712 epoch=62 train_loss=0.144658 lr=0.001
+2026-12-06 11:47:02,282 epoch=63 train_loss=0.14654 lr=0.001
+2026-12-06 11:47:02,850 epoch=64 train_loss=0.17162 lr=0.001
+2026-12-06 11:47:03,417 epoch=65 train_loss=0.139152 lr=0.001
+2026-12-06 11:47:03,984 epoch=66 train_loss=0.151566 lr=0.001
+2026-12-06 11:47:04,820 bandit step=1600 arm=2 gap:rate=0.500:hist=0.00 probe=0.307382 forecast=1.01392 align=n/a progress=+0.0197 reward=-1.0139
+2026-12-06 11:47:05,007 epoch=67 train_loss=0.1422 lr=0.001
+2026-12-06 11:47:05,565 epoch=68 train_loss=0.164176 lr=0.001
+2026-12-06 11:47:06,125 epoch=69 train_loss=0.142635 lr=0.001
+2026-12-06 11:47:08,300 epoch=70 train_loss=0.134206 validation_loss=0.394521 lr=0.001
+2026-12-06 11:47:08,861 epoch=71 train_loss=0.155561 lr=0.001
+2026-12-06 11:47:09,419 epoch=72 train_loss=0.153679 lr=0.001
+2026-12-06 11:47:09,978 epoch=73 train_loss=0.164763 lr=0.001
+2026-12-06 11:47:10,535 epoch=74 train_loss=0.15598 lr=0.001
+2026-12-06 11:47:11,548 bandit step=1800 arm=0 bernoulli:rate=0.500:hist=0.00 probe=0.280182 forecast=0.981873 align=n/a progress=+0.0885 reward=-0.9819
+2026-12-06 11:47:11,548 epoch=75 train_loss=0.132083 lr=0.001
+2026-12-06 11:47:12,109 epoch=76 train_loss=0.168118 lr=0.001
+2026-12-06 11:47:12,667 epoch=77 train_loss=0.147706 lr=0.001
+2026-12-06 11:47:13,227 epoch=78 train_loss=0.16322 lr=0.001
+2026-12-06 11:47:13,786 epoch=79 train_loss=0.166802 lr=0.001
+2026-12-06 11:47:15,963 epoch=80 train_loss=0.158187 validation_loss=0.386885 lr=0.001
+2026-12-06 11:47:16,524 epoch=81 train_loss=0.154706 lr=0.001
+2026-12-06 11:47:17,084 epoch=82 train_loss=0.156605 lr=0.001
+2026-12-06 11:47:17,642 epoch=83 train_loss=0.139158 lr=0.001
+2026-12-06 11:47:18,283 bandit step=2000 arm=1 uniform probe=0.312296 forecast=1.02292 align=n/a progress=-0.1146 reward=-1.0229
+2026-12-06 11:47:18,664 epoch=84 train_loss=0.143053 lr=0.001
+2026-12-06 11:47:19,234 epoch=85 train_loss=0.157118 lr=0.001
+2026-12-06 11:47:19,801 epoch=86 train_loss=0.162282 lr=0.001
+2026-12-06 11:47:20,369 epoch=87 train_loss=0.131139 lr=0.001
+2026-12-06 11:47:20,937 epoch=88 train_loss=0.153055 lr=0.001
+2026-12-06 11:47:21,505 epoch=89 train_loss=0.15037 lr=0.001
+2026-12-06 11:47:23,694 epoch=90 train_loss=0.146364 validation_loss=0.351021 lr=0.001
+2026-12-06 11:47:24,265 epoch=91 train_loss=0.147382 lr=0.001
+2026-12-06 11:47:25,102 bandit step=2200 arm=2 gap:rate=0.500:hist=0.00 probe=0.29136 forecast=1.03412 align=n/a progress=+0.0670 reward=-1.0341
+2026-12-06 11:47:25,289 epoch=92 train_loss=0.167193 lr=0.001
+2026-12-06 11:47:25,848 epoch=93 train_loss=0.144706 lr=0.001
+2026-12-06 11:47:26,408 epoch=94 train_loss=0.145087 lr=0.001
+2026-12-06 11:47:26,966 epoch=95 train_loss=0.143632 lr=0.001
+2026-12-06 11:47:27,525 epoch=96 train_loss=0.146181 lr=0.001
+2026-12-06 11:47:28,084 epoch=97 train_loss=0.124673 lr=0.001
+2026-12-06 11:47:28,643 epoch=98 train_loss=0.146877 lr=0.001
+2026-12-06 11:47:29,202 epoch=99 train_loss=0.108193 lr=0.001
+2026-12-06 11:47:30,213 bandit step=2400 arm=1 uniform probe=0.309481 forecast=1.08398 align=n/a progress=-0.0622 reward=-1.0840
+2026-12-06 11:47:31,832 epoch=100 train_loss=0.168172 validation_loss=0.390912 lr=0.001
+2026-12-06 11:47:32,396 epoch=101 train_loss=0.162689 lr=0.001
+2026-12-06 11:47:32,957 epoch=102 train_loss=0.132735 lr=0.001
+2026-12-06 11:47:33,519 epoch=103 train_loss=0.129017 lr=0.001
+2026-12-06 11:47:34,082 epoch=104 train_loss=0.159087 lr=0.001
+2026-12-06 11:47:34,643 epoch=105 train_loss=0.133002 lr=0.001
+2026-12-06 11:47:35,205 epoch=106 train_loss=0.13892 lr=0.001
+2026-12-06 11:47:35,766 epoch=107 train_loss=0.14042 lr=0.001
+2026-12-06 11:47:36,328 epoch=108 train_loss=0.140139 lr=0.001
+2026-12-06 11:47:36,972 bandit step=2600 arm=4 mix:rate=0.500:hist=0.50 probe=0.309447 forecast=1.01518 align=n/a progress=+0.0001 reward=-1.0152
+2026-12-06 11:47:37,347 epoch=109 train_loss=0.140862 lr=0.001
+2026-12-06 11:47:39,519 epoch=110 train_loss=0.14181 validation_loss=0.384641 lr=0.001
+2026-12-06 11:47:40,081 epoch=111 train_loss=0.157482 lr=0.001
+2026-12-06 11:47:40,639 epoch=112 train_loss=0.161376 lr=0.001
+2026-12-06 11:47:41,198 epoch=113 train_loss=0.132778 lr=0.001
+2026-12-06 11:47:41,756 epoch=114 train_loss=0.155713 lr=0.001
+2026-12-06 11:47:42,315 epoch=115 train_loss=0.130854 lr=0.001
+2026-12-06 11:47:42,874 epoch=116 train_loss=0.137349 lr=0.001
+2026-12-06 11:47:43,703 bandit step=2800 arm=1 uniform probe=0.291116 forecast=1.03955 align=n/a progress=+0.0592 reward=-1.0396
+2026-12-06 11:47:43,891 epoch=117 train_loss=0.138289 lr=0.001
+2026-12-06 11:47:44,452 epoch=118 train_loss=0.15286 lr=0.001
+2026-12-06 11:47:45,010 epoch=119 train_loss=0.121091 lr=0.001
+2026-12-06 11:47:47,188 epoch=120 train_loss=0.134042 validation_loss=0.385102 lr=0.001
+2026-12-06 11:47:47,749 epoch=121 train_loss=0.115881 lr=0.001
+2026-12-06 11:47:48,307 epoch=122 train_loss=0.148848 lr=0.001
+2026-12-06 11:47:48,866 epoch=123 train_loss=0.132303 lr=0.001
+2026-12-06 11:47:49,424 epoch=124 train_loss=0.121302 lr=0.001
+2026-12-06 11:47:50,436 bandit step=3000 arm=0 bernoulli:rate=0.500:hist=0.00 probe=0.306783 forecast=1.03823 align=n/a progress=-0.0538 reward=-1.0382
+2026-12-06 11:47:50,437 epoch=125 train_loss=0.117464 lr=0.001
+2026-12-06 11:47:51,007 epoch=126 train_loss=0.148481 lr=0.001
+2026-12-06 11:47:51,575 epoch=127 train_loss=0.148146 lr=0.001
+2026-12-06 11:47:52,143 epoch=128 train_loss=0.148551 lr=0.001
+2026-12-06 11:47:52,711 epoch=129 train_loss=0.170504 lr=0.001
+2026-12-06 11:47:54,898 epoch=130 train_loss=0.145148 validation_loss=0.400858 lr=0.001
+2026-12-06 11:47:55,469 epoch=131 train_loss=0.124507 lr=0.001
+2026-12-06 11:47:56,038 epoch=132 train_loss=0.158495 lr=0.001
+2026-12-06 11:47:56,609 epoch=133 train_loss=0.143031 lr=0.001
+2026-12-06 11:47:57,252 bandit step=3200 arm=3 historical:rate=0.500:hist=1.00 probe=0.317707 forecast=1.05962 align=n/a progress=-0.0356 reward=-1.0596
+2026-12-06 11:47:57,626 epoch=134 train_loss=0.128724 lr=0.001
+2026-12-06 11:47:58,185 epoch=135 train_loss=0.159602 lr=0.001
+2026-12-06 11:47:58,744 epoch=136 train_loss=0.152925 lr=0.001
+2026-12-06 11:47:59,303 epoch=137 train_loss=0.142104 lr=0.001
+2026-12-06 11:47:59,861 epoch=138 train_loss=0.117804 lr=0.001
+2026-12-06 11:48:00,420 epoch=139 train_loss=0.132919 lr=0.001
+2026-12-06 11:48:02,597 epoch=140 train_loss=0.165231 validation_loss=0.360553 lr=0.001
+2026-12-06 11:48:03,159 epoch=141 train_loss=0.141742 lr=0.001
+2026-12-06 11:48:03,987 bandit step=3400 arm=1 uniform probe=0.309348 forecast=1.05348 align=n/a progress=+0.0263 reward=-1.0535
+2026-12-06 11:48:04,175 epoch=142 train_loss=0.145078 lr=0.001
+2026-12-06 11:48:04,737 epoch=143 train_loss=0.156488 lr=0.001
+2026-12-06 11:48:05,297 epoch=144 train_loss=0.109949 lr=0.001
+2026-12-06 11:48:05,857 epoch=145 train_loss=0.152142 lr=0.001
+2026-12-06 11:48:06,418 epoch=146 train_loss=0.146557 lr=0.001
+2026-12-06 11:48:06,978 epoch=147 train_loss=0.166368 lr=0.001
+2026-12-06 11:48:07,538 epoch=148 train_loss=0.120865 lr=0.001
+2026-12-06 11:48:08,099 epoch=149 train_loss=0.169938 lr=0.001
+2026-12-06 11:48:09,115 bandit step=3600 arm=4 mix:rate=0.500:hist=0.50 probe=0.332479 forecast=1.06109 align=n/a progress=-0.0748 reward=-1.0611
+2026-12-06 11:48:10,735 epoch=150 train_loss=0.155545 validation_loss=0.343645 lr=0.001
+2026-12-06 11:48:11,298 epoch=151 train_loss=0.147907 lr=0.0001
+2026-12-06 11:48:11,852 epoch=152 train_loss=0.120634 lr=0.0001
+2026-12-06 11:48:12,405 epoch=153 train_loss=0.122716 lr=0.0001
+2026-12-06 11:48:12,958 epoch=154 train_loss=0.137645 lr=0.0001
+2026-12-06 11:48:13,512 epoch=155 train_loss=0.141339 lr=0.0001
+2026-12-06 11:48:14,065 epoch=156 train_loss=0.15137 lr=0.0001
+2026-12-06 11:48:14,618 epoch=157 train_loss=0.122281 lr=0.0001
+2026-12-06 11:48:15,169 epoch=158 train_loss=0.120139 lr=0.0001
+2026-12-06 11:48:15,807 bandit step=3800 arm=1 uniform probe=0.315667 forecast=1.06775 align=n/a progress=+0.0506 reward=-1.0677
+2026-12-06 11:48:16,182 epoch=159 train_loss=0.131873 lr=0.0001
+2026-12-06 11:48:18,361 epoch=160 train_loss=0.125855 validation_loss=0.336032 lr=0.0001
+2026-12-06 11:48:18,925 epoch=161 train_loss=0.120164 lr=0.0001
+2026-12-06 11:48:19,487 epoch=162 train_loss=0.161704 lr=0.0001
+2026-12-06 11:48:20,048 epoch=163 train_loss=0.126649 lr=0.0001
+2026-12-06 11:48:20,608 epoch=164 train_loss=0.139719 lr=0.0001
+2026-12-06 11:48:21,169 epoch=165 train_loss=0.118564 lr=0.0001
+2026-12-06 11:48:21,731 epoch=166 train_loss=0.123582 lr=0.0001
+2026-12-06 11:48:22,562 bandit step=4000 arm=2 gap:rate=0.500:hist=0.00 probe=0.305706 forecast=1.01942 align=n/a progress=+0.0316 reward=-1.0194
+2026-12-06 11:48:22,746 epoch=167 train_loss=0.126308 lr=0.0001
+2026-12-06 11:48:23,298 epoch=168 train_loss=0.151164 lr=0.0001
+2026-12-06 11:48:23,849 epoch=169 train_loss=0.113598 lr=0.0001
+2026-12-06 11:48:26,020 epoch=170 train_loss=0.116092 validation_loss=0.332243 lr=0.0001
+2026-12-06 11:48:26,574 epoch=171 train_loss=0.11656 lr=0.0001
+2026-12-06 11:48:27,125 epoch=172 train_loss=0.13799 lr=0.0001
+2026-12-06 11:48:27,676 epoch=173 train_loss=0.128416 lr=0.0001
+2026-12-06 11:48:28,227 epoch=174 train_loss=0.113923 lr=0.0001
+2026-12-06 11:48:29,233 bandit step=4200 arm=0 bernoulli:rate=0.500:hist=0.00 probe=0.311511 forecast=1.05285 align=n/a progress=-0.0190 reward=-1.0529
+2026-12-06 11:48:29,233 epoch=175 train_loss=0.116257 lr=0.0001
+2026-12-06 11:48:29,787 epoch=176 train_loss=0.117567 lr=0.0001
+2026-12-06 11:48:30,338 epoch=177 train_loss=0.12352 lr=0.0001
+2026-12-06 11:48:30,890 epoch=178 train_loss=0.122783 lr=0.0001
+2026-12-06 11:48:31,441 epoch=179 train_loss=0.122803 lr=0.0001
+2026-12-06 11:48:33,611 epoch=180 train_loss=0.1141 validation_loss=0.333659 lr=0.0001
+2026-12-06 11:48:34,164 epoch=181 train_loss=0.130038 lr=1e-05
+2026-12-06 11:48:34,716 epoch=182 train_loss=0.148277 lr=1e-05
+2026-12-06 11:48:35,267 epoch=183 train_loss=0.124745 lr=1e-05
+2026-12-06 11:48:35,905 bandit step=4400 arm=1 uniform probe=0.311272 forecast=1.05492 align=n/a progress=+0.0008 reward=-1.0549
+2026-12-06 11:48:36,275 epoch=184 train_loss=0.117663 lr=1e-05
+2026-12-06 11:48:36,828 epoch=185 train_loss=0.1348 lr=1e-05
+2026-12-06 11:48:37,381 epoch=186 train_loss=0.166426 lr=1e-05
+2026-12-06 11:48:37,933 epoch=187 train_loss=0.124394 lr=1e-05
+2026-12-06 11:48:38,486 epoch=188 train_loss=0.163322 lr=1e-05
+2026-12-06 11:48:39,039 epoch=189 train_loss=0.154585 lr=1e-05
+2026-12-06 11:48:41,210 epoch=190 train_loss=0.150216 validation_loss=0.337414 lr=1e-05
+2026-12-06 11:48:41,766 epoch=191 train_loss=0.116681 lr=1e-05
+2026-12-06 11:48:42,590 bandit step=4600 arm=4 mix:rate=0.500:hist=0.50 probe=0.312821 forecast=1.05988 align=n/a progress=-0.0050 reward=-1.0599
+2026-12-06 11:48:42,775 epoch=192 train_loss=0.148314 lr=1e-05
+2026-12-06 11:48:43,326 epoch=193 train_loss=0.129984 lr=1e-05
+2026-12-06 11:48:43,878 epoch=194 train_loss=0.132263 lr=1e-05
+2026-12-06 11:48:44,429 epoch=195 train_loss=0.128361 lr=1e-05
+2026-12-06 11:48:44,980 epoch=196 train_loss=0.135311 lr=1e-05
+2026-12-06 11:48:45,531 epoch=197 train_loss=0.1037 lr=1e-05
+2026-12-06 11:48:46,082 epoch=198 train_loss=0.148769 lr=1e-05
+2026-12-06 11:48:46,634 epoch=199 train_loss=0.124712 lr=1e-05
+2026-12-06 11:48:47,640 bandit step=4800 arm=1 uniform probe=0.311156 forecast=1.06283 align=n/a progress=+0.0053 reward=-1.0628
+2026-12-06 11:48:49,258 epoch=200 train_loss=0.123703 validation_loss=0.337778 lr=1e-05
+2026-12-06 11:48:49,271 Imputing full series with 16 CSDI draws (selfsup)
+2026-12-06 11:54:41,534 Imputation CRPS: CSDI=1.253654 linear=0.836096 ssl=0.943680
+2026-12-06 11:55:24,734 Backtesting 158 origins on horizon=24 (selfsup, natural_missing=False)
+2026-12-06 11:56:00,377 matplotlib unavailable; skipping outputs/electricity_mixed_forecast_bandit_seed6/bandit.png
+2026-12-06 11:56:00,433 Bandit results:
+{
+  "zeroshot_sparse": {
+    "mae": 7101.357635317774,
+    "rmse": 25006.188758801683,
+    "smape": 0.23467449032929882,
+    "mase": 2.152083054175001,
+    "wql": 3164.9819214705235,
+    "sql": 0.9591551798619076
+  },
+  "zeroshot_csdi": {
+    "mae": 5174.045661031345,
+    "rmse": 16132.92915354161,
+    "smape": 0.18663279820024792,
+    "mase": 1.5680066489335427,
+    "wql": 2200.6530508370097,
+    "sql": 0.6669130583243633
+  },
+  "zeroshot_linear": {
+    "mae": 6585.847497436266,
+    "rmse": 22069.102297618403,
+    "smape": 0.238717266791446,
+    "mase": 1.9958565001886706,
+    "wql": 3001.5543407434993,
+    "sql": 0.9096280689728209
+  },
+  "dense_oracle": {
+    "mae": 1543.709107071438,
+    "rmse": 4735.29136629192,
+    "smape": 0.06123906714976482,
+    "mase": 0.4678246583979293,
+    "wql": 615.9583708263707,
+    "sql": 0.1866676261085611
+  },
+  "seasonal_naive": {
+    "mae": 1969.237091244726,
+    "rmse": 6027.428753725309,
+    "smape": 0.07712232756471635,
+    "mase": 0.5967819100735944
+  },
+  "last_value": {
+    "mae": 11489.56102320675,
+    "rmse": 40445.73992148789,
+    "smape": 0.392707040572813,
+    "mase": 3.4819383627404608
+  }
+}
+2026-12-06 11:56:00,447 Skipping result plots (No module named 'matplotlib')
