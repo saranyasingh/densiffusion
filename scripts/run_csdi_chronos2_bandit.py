@@ -15,7 +15,11 @@ Same data and evaluation as ``run_csdi_chronos2_selfsup.py``. Pass
   training split, then
   at every reward step forecasts validation origins from the sparse context plus
   the current CSDI imputations; reward = MAE(sparse context) − MAE(sparse +
-  imputed). No SSL mix and no mask is applied).
+  imputed). No SSL mix and no mask is applied), or ``iscore_loss`` = negated
+  DR I-Score (arXiv:2106.03742) of the model's imputations of the recorded
+  validation series. It takes no probe: no dense-truth densify probe and no
+  artificially masked ssl_heldout probe is built, and the score reads only
+  recorded cells and imputer draws).
 - ``--mask-strategy even_mix``: same arm menu as bandit, but for every
   training window draw one arm uniformly at random (non-adaptive equal-mix
   control; no Thompson updates).
@@ -87,6 +91,7 @@ from densiffusion.chronos_probe import (
     chronos_sparse_mae,
 )
 from densiffusion.data import make_windows, split_data
+from densiffusion.iscores import IScoreProbe, iscore_probe_loss
 from densiffusion.fx import (
     ARTIFICIAL_PATTERN_MODES,
     artificial_observation_mask,
@@ -308,23 +313,31 @@ def run(args) -> dict:
             rate=args.ssl_mask_rate,
         )
 
-    probe, probe_kind = build_probe(
-        args,
-        val_windows=val_windows,
-        val_available=val_available,
-        train_available=train_available,
-        val_v=val_v,
-        normalizer=normalizer,
-        hidden_time=hidden_time,
-        n_train=n_train,
-        n_val=n_val,
-        n_channels=n_channels,
-        base_lengths=base_lengths,
-        natural_missing=natural_missing,
-        artificial_pattern=artificial_pattern,
-        observed=observed,
-        shared_channels=shared_channels,
+    # The I-Score reward takes no probe: no dense-truth densify probe and no
+    # artificially masked ssl_heldout probe are ever built for it.
+    iscore_active = args.mask_strategy in ("bandit", "replay") and (
+        args.reward_mode == "iscore_loss"
     )
+    if iscore_active:
+        probe, probe_kind = None, "none_iscore"
+    else:
+        probe, probe_kind = build_probe(
+            args,
+            val_windows=val_windows,
+            val_available=val_available,
+            train_available=train_available,
+            val_v=val_v,
+            normalizer=normalizer,
+            hidden_time=hidden_time,
+            n_train=n_train,
+            n_val=n_val,
+            n_channels=n_channels,
+            base_lengths=base_lengths,
+            natural_missing=natural_missing,
+            artificial_pattern=artificial_pattern,
+            observed=observed,
+            shared_channels=shared_channels,
+        )
 
     donors = np.concatenate([train_available, val_available], axis=0)
     masks = MaskSampler(train_available, donors=donors, shared_channels=shared_channels)
@@ -359,6 +372,22 @@ def run(args) -> dict:
 
         def forecast_factory(_model, _config, _probe=chronos_probe, _seed=args.seed):
             return lambda: chronos_probe_mae(_model, _config, _probe, seed=_seed + 41)
+
+    iscore_probe = None
+    iscore_factory = None
+    if iscore_active:
+        # Recorded validation cells only: ``val_n`` is already zero at hidden
+        # cells, and ``np.where`` keeps just the observed entries as NaN holes.
+        iscore_probe = build_iscore_probe(
+            args,
+            val_sparse=np.where(
+                observed[:, n_train : n_train + n_val], val_n, np.nan
+            ),
+            n_channels=n_channels,
+        )
+
+        def iscore_factory(_model, _config, _probe=iscore_probe, _seed=args.seed):
+            return lambda: iscore_probe_loss(_model, _config, _probe, seed=_seed + 67)
 
     controller = None
     fixed_theta = None
@@ -423,6 +452,7 @@ def run(args) -> dict:
             forecast_weight=float(args.forecast_weight),
             forecast_evaluator_factory=forecast_factory,
             forecast_baseline=forecast_baseline,
+            iscore_evaluator_factory=iscore_factory,
             arms=policy.arms,
             rates=tuple(args.discrete_rates),
             include_uniform_arm=args.include_uniform_arm,
@@ -487,8 +517,10 @@ def run(args) -> dict:
         n_channels,
         len(train_windows),
         len(val_windows),
-        len(probe.values),
-        float(probe.targets.sum() / max(probe.availability.sum(), 1)),
+        len(probe.values) if probe is not None else 0,
+        float(probe.targets.sum() / max(probe.availability.sum(), 1))
+        if probe is not None
+        else float("nan"),
         args.epochs * steps_per_epoch,
         warmup_steps,
         args.burst_batches,
@@ -633,7 +665,7 @@ def run(args) -> dict:
         if getattr(args, "bandit_probe", "auto") == "ssl_heldout"
         or str(probe_kind).startswith("ssl_heldout")
         else None,
-        "probe_windows": int(len(probe.values)),
+        "probe_windows": int(len(probe.values)) if probe is not None else 0,
         "ssl_eval_cap": ssl_eval_cap_info,
         "ssl_min_conditioning_frac": ssl_min_cond if pattern_ssl else None,
         "ssl_historical_draws": ssl_max_draws if pattern_ssl else None,
@@ -685,6 +717,24 @@ def run(args) -> dict:
             "chronos_train_mode": "full",
             "chronos_steps": int(args.chronos_steps),
             "reward": "sparse_baseline_mae - mae(sparse + current CSDI imputations)",
+        }
+    if iscore_probe is not None:
+        results["ssl_masks"]["iscore_probe"] = {
+            "window": int(iscore_probe.window),
+            "lags": list(iscore_probe.lags),
+            "stride": int(iscore_probe.stride),
+            "channels": None
+            if iscore_probe.channels is None
+            else list(iscore_probe.channels),
+            "n_draws": int(iscore_probe.n_draws),
+            "n_proj": int(iscore_probe.n_proj),
+            "n_trees_per_proj": int(iscore_probe.n_trees_per_proj),
+            "min_node_size": int(iscore_probe.min_node_size),
+            "max_proj_dim": iscore_probe.max_proj_dim,
+            "max_patterns": iscore_probe.max_patterns,
+            # Recorded validation cells only; no dense truth, no extra masking.
+            "reads": "recorded_cells_and_imputer_draws",
+            "reward": "-DR_IScore_loss (higher is better)",
         }
     if controller is not None:
         results["ssl_masks"]["arms"] = [
@@ -971,6 +1021,36 @@ def build_chronos_probe(
         baseline,
     )
     return probe, baseline
+
+
+def build_iscore_probe(args, *, val_sparse, n_channels) -> IScoreProbe:
+    """DR I-Score probe over the recorded validation series.
+
+    ``val_sparse`` is ``(1, T_val, C)`` with ``NaN`` at base holes only. The
+    CSDI window is ``--window-length``, shortened to the series length if needed.
+    """
+    lags = tuple(int(x) for x in str(args.iscore_lags).split(",") if x.strip())
+    n_keep = int(args.iscore_channels)
+    channels = None
+    if 0 < n_keep < n_channels:
+        rng = np.random.default_rng([args.seed, 13])
+        channels = tuple(
+            int(x) for x in np.sort(rng.choice(n_channels, size=n_keep, replace=False))
+        )
+    window = min(int(args.window_length), val_sparse.shape[1])
+    return IScoreProbe(
+        sparse=val_sparse,
+        window=window,
+        lags=lags,
+        stride=int(args.iscore_stride),
+        channels=channels,
+        n_draws=int(args.iscore_draws),
+        n_proj=int(args.iscore_projections),
+        n_trees_per_proj=int(args.iscore_trees),
+        min_node_size=int(args.iscore_min_node_size),
+        max_proj_dim=int(args.iscore_max_proj_dim),
+        max_patterns=int(args.iscore_max_patterns),
+    )
 
 
 def build_forecast_probe(
@@ -1320,6 +1400,7 @@ def plot_history(history: list[dict], path: Path) -> None:
         ("historical_prob", "historical probability"),
         ("probe_loss", "probe loss"),
         ("forecast_loss", "forecast probe MAE (imputed context)"),
+        ("iscore_loss", "I-Score loss (-DR I-Score)"),
         ("progress", "probe progress"),
         ("reward", "bandit reward"),
     ]
@@ -1416,6 +1497,7 @@ def parse_args(argv=None):
             "grad_alignment",
             "forecast_probe",
             "forecast_loss",
+            "iscore_loss",
         ),
         default="probe_loss",
         help=(
@@ -1426,6 +1508,60 @@ def parse_args(argv=None):
             "imputations to the "
             "sparse context (uses --chronos-* flags; --skip-finetune = zero-shot)"
         ),
+    )
+    parser.add_argument(
+        "--iscore-draws",
+        type=int,
+        default=4,
+        help="With --reward-mode iscore_loss: CSDI draws per base hole (>= 2)",
+    )
+    parser.add_argument(
+        "--iscore-channels",
+        type=int,
+        default=0,
+        help="I-Score probe channels (random subset; 0 = all channels)",
+    )
+    parser.add_argument(
+        "--iscore-lags",
+        type=str,
+        default="0,1,3,6",
+        help="Comma-separated hour lags defining each spatiotemporal patch",
+    )
+    parser.add_argument(
+        "--iscore-stride",
+        type=int,
+        default=2,
+        help="Hours between I-Score patch starts",
+    )
+    parser.add_argument(
+        "--iscore-projections",
+        type=int,
+        default=20,
+        help="Random variable projections per pattern in the I-Score",
+    )
+    parser.add_argument(
+        "--iscore-trees",
+        type=int,
+        default=5,
+        help="Trees per probability forest in the I-Score",
+    )
+    parser.add_argument(
+        "--iscore-min-node-size",
+        type=int,
+        default=10,
+        help="Minimum forest leaf size in the I-Score",
+    )
+    parser.add_argument(
+        "--iscore-max-proj-dim",
+        type=int,
+        default=6,
+        help="Maximum variables per I-Score projection",
+    )
+    parser.add_argument(
+        "--iscore-max-patterns",
+        type=int,
+        default=8,
+        help="Missingness patterns kept in the I-Score (rarer ones are pooled)",
     )
     parser.add_argument(
         "--forecast-weight",
@@ -1628,6 +1764,24 @@ def parse_args(argv=None):
         parser.error("--flat-prior-strength and --bandit-noise must be positive")
     if ours.forecast_probe_draws < 1:
         parser.error("--forecast-probe-draws must be positive")
+    if ours.iscore_draws < 2:
+        parser.error("--iscore-draws must be at least 2")
+    if (
+        ours.iscore_channels < 0
+        or ours.iscore_stride < 1
+        or ours.iscore_projections < 1
+        or ours.iscore_trees < 1
+        or ours.iscore_min_node_size < 1
+        or ours.iscore_max_proj_dim < 1
+        or ours.iscore_max_patterns < 1
+    ):
+        parser.error("--iscore-* counts, stride and sizes must be positive")
+    try:
+        iscore_lags = [int(x) for x in ours.iscore_lags.split(",") if x.strip()]
+    except ValueError:
+        parser.error("--iscore-lags must be comma-separated integers")
+    if not iscore_lags or min(iscore_lags) < 0:
+        parser.error("--iscore-lags must be nonempty nonnegative integers")
     if ours.reward_transform == "delta" and ours.reward_mode in (
         "grad_alignment",
         "probe_progress",

@@ -11,7 +11,7 @@ requires-python = ">=3.12"
 dependencies = ["numpy>=2.0,<3"]
 
 [project.optional-dependencies]
-research = ["scipy>=1.14,<2", "torch>=2.4,<3"]
+research = ["scikit-learn>=1.9.1", "scipy>=1.14,<2", "torch>=2.4,<3"]
 chronos = [
     "chronos-forecasting>=2.0",
     "pandas>=2.0,<3",

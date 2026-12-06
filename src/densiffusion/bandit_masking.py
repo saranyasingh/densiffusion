@@ -1000,6 +1000,9 @@ type ProbeEvaluator = Callable[[Probe], float]
 type ForecastEvaluator = Callable[[], float]
 # Builds a zero-arg forecast scorer bound to the model being trained.
 type ForecastEvaluatorFactory = Callable[[nn.Module, TrainingConfig], ForecastEvaluator]
+# Zero-arg DR I-Score loss (lower is better), bound to the model being trained.
+type IScoreEvaluator = Callable[[], float]
+type IScoreEvaluatorFactory = Callable[[nn.Module, TrainingConfig], IScoreEvaluator]
 
 
 REWARD_MODES = (
@@ -1008,6 +1011,7 @@ REWARD_MODES = (
     "grad_alignment",
     "forecast_probe",
     "forecast_loss",
+    "iscore_loss",
 )
 PRIOR_MODES = ("informed", "flat")
 REWARD_TRANSFORMS = ("none", "delta")
@@ -1174,6 +1178,10 @@ class BanditMaskController:
       the sparse context plus current CSDI imputations and, when
       ``forecast_baseline`` (MAE from the sparse context alone) is set, the
       reward is the gain ``baseline - mae``; otherwise it is ``-mae``.
+    - ``iscore_loss``: DR I-Score (arXiv:2106.03742) of the model's imputations
+      of the recorded validation series. The reward is ``-loss``, so higher is
+      better. This mode takes no ``probe``: it reads neither dense ground truth
+      nor any artificially masked evaluation cells.
 
     Optional ``easiness_penalty * (1 - rate)`` (skipped for the uniform arm).
 
@@ -1187,7 +1195,7 @@ class BanditMaskController:
     """
 
     masks: MaskSampler
-    probe: Probe
+    probe: Probe | None = None
     burst_batches: int = 200
     warmup_steps: int = 0
     easiness_penalty: float = 0.0
@@ -1198,6 +1206,8 @@ class BanditMaskController:
     forecast_evaluate: ForecastEvaluator | None = None
     forecast_evaluator_factory: ForecastEvaluatorFactory | None = None
     forecast_baseline: float | None = None
+    iscore_evaluate: IScoreEvaluator | None = None
+    iscore_evaluator_factory: IScoreEvaluatorFactory | None = None
     arms: tuple[MaskArm, ...] = DEFAULT_FAMILY_ARMS
     rates: tuple[float, ...] = DEFAULT_DISCRETE_RATES
     include_uniform_arm: bool = True
@@ -1235,6 +1245,16 @@ class BanditMaskController:
             raise ValueError("easiness_penalty must be finite and nonnegative")
         if self.reward_mode not in REWARD_MODES:
             raise ValueError(f"reward_mode must be one of {REWARD_MODES}")
+        if self.reward_mode == "iscore_loss":
+            if self.probe is not None:
+                raise ValueError(
+                    "iscore_loss takes no probe: it must not read dense truth or "
+                    "artificially masked evaluation cells"
+                )
+            if self.iscore_evaluate is None and self.iscore_evaluator_factory is None:
+                raise ValueError("iscore_loss reward requires an iscore evaluator")
+        elif self.probe is None:
+            raise ValueError(f"{self.reward_mode} reward requires a probe")
         if self.alignment_last_params < 0:
             raise ValueError("alignment_last_params must be nonnegative")
         if not 0.0 <= float(self.forecast_weight) <= 1.0:
@@ -1308,17 +1328,26 @@ class BanditMaskController:
         return sample_with_arm(self.masks, arm, indices, rng, self.lengths)
 
     def begin(self, evaluate: ProbeEvaluator) -> None:
-        self._last_loss = evaluate(self.probe)
+        if self.reward_mode == "iscore_loss":
+            self._last_loss = None
+        else:
+            self._last_loss = evaluate(self.probe)
         if self.reward_transform == "delta":
             # Score the untrained model so the first burst has something to beat.
-            self._prev_score, _ = self._score(self._last_loss, 0.0, None)
+            self._prev_score, _, _ = self._score(self._last_loss, 0.0, None)
 
     def _score(
-        self, loss: float, progress: float, alignment: float | None
-    ) -> tuple[float, float | None]:
-        """Raw (untransformed) score for the current model, and forecast MAE."""
+        self, loss: float | None, progress: float, alignment: float | None
+    ) -> tuple[float, float | None, float | None]:
+        """Raw (untransformed) score, forecast MAE, and I-Score loss."""
         forecast_loss = None
-        if self.reward_mode == "grad_alignment":
+        iscore_loss = None
+        if self.reward_mode == "iscore_loss":
+            if self.iscore_evaluate is None:
+                raise RuntimeError("iscore_loss reward requires iscore_evaluate")
+            iscore_loss = float(self.iscore_evaluate())
+            score = -iscore_loss
+        elif self.reward_mode == "grad_alignment":
             if alignment is None or not np.isfinite(alignment):
                 raise RuntimeError("grad_alignment reward requires a finite alignment")
             score = float(alignment)
@@ -1341,7 +1370,7 @@ class BanditMaskController:
             )
         else:
             score = -float(loss)
-        return score, forecast_loss
+        return score, forecast_loss, iscore_loss
 
     def on_step(
         self,
@@ -1352,10 +1381,14 @@ class BanditMaskController:
     ) -> None:
         if step % self.burst_batches:
             return
-        if self._last_loss is None:
-            raise RuntimeError("call begin() before training")
-        loss = evaluate(self.probe)
-        progress = (self._last_loss - loss) / max(self._last_loss, 1e-12)
+        if self.reward_mode == "iscore_loss":
+            loss = None
+            progress = 0.0
+        else:
+            if self._last_loss is None:
+                raise RuntimeError("call begin() before training")
+            loss = evaluate(self.probe)
+            progress = (self._last_loss - loss) / max(self._last_loss, 1e-12)
         rate = self.theta["rate"]
         family = str(self.theta["family"])
         hist = float(self.theta["historical_prob"])
@@ -1364,7 +1397,7 @@ class BanditMaskController:
             if self.theta["uniform"] or rate is None
             else 1.0 - float(rate)
         )
-        score, forecast_loss = self._score(loss, progress, alignment)
+        score, forecast_loss, iscore_loss = self._score(loss, progress, alignment)
         if self.reward_transform == "delta":
             base = None if self._prev_score is None else score - self._prev_score
             self._prev_score = score
@@ -1390,8 +1423,9 @@ class BanditMaskController:
                 "rate": None if rate is None else float(rate),
                 "historical_prob": hist,
                 "uniform": bool(self.theta["uniform"]),
-                "probe_loss": float(loss),
+                "probe_loss": None if loss is None else float(loss),
                 "forecast_loss": forecast_loss,
+                "iscore_loss": iscore_loss,
                 "forecast_baseline": None
                 if forecast_loss is None or self.forecast_baseline is None
                 else float(self.forecast_baseline),
@@ -1414,13 +1448,14 @@ class BanditMaskController:
             else f"{family}:rate={float(rate):.3f}:hist={hist:.2f}"
         )
         logger.info(
-            "%s step=%d arm=%d %s probe=%.6g forecast=%s align=%s "
+            "%s step=%d arm=%d %s probe=%s iscore=%s forecast=%s align=%s "
             "progress=%+.4f reward=%s%s",
             "replay" if replaying else "bandit",
             step,
             self.arm,
             arm_s,
-            loss,
+            f"{loss:.6g}" if loss is not None else "n/a",
+            f"{iscore_loss:.6g}" if iscore_loss is not None else "n/a",
             f"{forecast_loss:.6g}" if forecast_loss is not None else "n/a",
             f"{alignment:+.4f}" if alignment is not None else "n/a",
             progress,
@@ -1653,6 +1688,14 @@ def train_with_bandit[T: nn.Module](
         optimizer.zero_grad(set_to_none=True)
         model.train(training)
         return float(_cosine(train_grad, probe_grad))
+
+    if controller is not None and controller.reward_mode == "iscore_loss":
+        if controller.iscore_evaluator_factory is not None:
+            controller.iscore_evaluate = controller.iscore_evaluator_factory(
+                model, config
+            )
+        elif controller.iscore_evaluate is None:
+            raise ValueError("iscore_loss reward requires an iscore evaluator")
 
     if controller is not None and controller.reward_mode in (
         "forecast_probe",

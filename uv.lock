@@ -467,6 +467,7 @@ chronos = [
     { name = "peft" },
 ]
 research = [
+    { name = "scikit-learn" },
     { name = "scipy" },
     { name = "torch" },
 ]
@@ -485,6 +486,7 @@ requires-dist = [
     { name = "peft", marker = "extra == 'chronos'", specifier = ">=0.11" },
     { name = "pypots", marker = "extra == 'baselines'", specifier = ">=2.1" },
     { name = "scikit-learn", marker = "extra == 'baselines'", specifier = ">=1.9.1" },
+    { name = "scikit-learn", marker = "extra == 'research'", specifier = ">=1.9.1" },
     { name = "scipy", marker = "extra == 'research'", specifier = ">=1.14,<2" },
     { name = "torch", marker = "extra == 'research'", specifier = ">=2.4,<3" },
 ]
