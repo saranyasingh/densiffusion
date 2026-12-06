@@ -678,8 +678,10 @@ def run(args) -> dict:
             "final_eval_finetuned": final_eval_finetuned(args),
             "n_draws": int(chronos_probe.n_draws),
             # Each probe context is the median of n_draws CSDI draws from that
-            # week alone; each hour comes from its nearest-centred window.
+            # week alone, in windows on the training grid (window_grid); each
+            # hour comes from its nearest-centred window.
             "fill": "context_only_median",
+            "window_grid": chronos_probe.grid,
             "chronos_train_mode": "full",
             "chronos_steps": int(args.chronos_steps),
             "reward": "sparse_baseline_mae - mae(sparse + current CSDI imputations)",
@@ -958,6 +960,7 @@ def build_chronos_probe(
         window=window,
         forecaster=forecaster,
         n_draws=int(getattr(args, "forecast_probe_draws", 1) or 1),
+        grid=int(args.stride),
     )
     baseline = chronos_sparse_mae(probe)
     LOGGER.info(

@@ -49,7 +49,9 @@ class ChronosProbe:
     ``values[0, o : o + horizon]`` on ``channels``; an origin with no recorded
     future cell on those channels is skipped. ``window`` is the CSDI
     imputation window used to tile the context, and the imputed context is the
-    median of ``n_draws`` draws made from the context alone.
+    median of ``n_draws`` draws made from the context alone. ``grid`` is the
+    training window stride: when set, windows start at absolute multiples of
+    it, as in training (see ``grid_window_starts``).
     """
 
     values: np.ndarray
@@ -61,10 +63,13 @@ class ChronosProbe:
     window: int
     forecaster: PointForecaster
     n_draws: int = 1
+    grid: int | None = None
 
     def __post_init__(self) -> None:
         if self.n_draws < 1:
             raise ValueError("n_draws must be positive")
+        if self.grid is not None and self.grid < 1:
+            raise ValueError("grid must be positive")
         values = validate_array(self.values, (1, None, None))
         observed = np.asarray(self.observed, dtype=bool)
         if observed.shape != values.shape:
@@ -157,6 +162,23 @@ def window_owners(length: int, window: int) -> tuple[list[int], np.ndarray]:
     return starts, owner
 
 
+def grid_window_starts(offset: int, length: int, window: int, grid: int) -> list[int]:
+    """Starts of the grid windows that overlap ``[offset, offset + length)``.
+
+    Grid windows start at absolute multiples of ``grid`` (the training window
+    stride), so every hour sits at the same position in its window, mod
+    ``grid``, as it would in a training window. CSDI learns the time of day
+    from that position, so windows off this grid get the clock wrong.
+
+    Starts are returned relative to ``offset``; the first may be negative and
+    the last window may run past ``length`` (those parts lie outside).
+    """
+    if length < 1 or window < 1 or grid < 1:
+        raise ValueError("length, window and grid must be positive")
+    first = ((int(offset) - window) // grid + 1) * grid
+    return [start - int(offset) for start in range(first, int(offset) + length, grid)]
+
+
 def nearest_covering_window(
     length: int, window: int, starts: list[int], usable: np.ndarray
 ) -> np.ndarray:
@@ -206,47 +228,74 @@ def fill_context_draws(
     window: int,
     n_samples: int,
     seed: int = 0,
+    offset: int = 0,
+    grid: int | None = None,
 ) -> np.ndarray:
     """``(n_samples, length, channels)`` CSDI draws for one context, no look-ahead.
 
     Only ``segment`` (the context itself) is shown to the imputer, with hidden
-    cells zeroed. The context is tiled with ``window_owners`` windows; windows
-    that are fully hidden or have nothing hidden are not imputed. Each hidden
-    cell takes its draws from the imputed covering window with the nearest
-    centre (draws are never averaged across windows, which would shrink their
-    spread). Cells no imputed window covers get ``context_linear_fill``.
-    Recorded cells are copied through unchanged.
+    cells zeroed. With ``grid`` set, the windows are the training-grid windows
+    that overlap the context (``grid_window_starts``; ``offset`` is the
+    context's absolute start), and their hours outside the context, before it
+    or at and after the origin, are blank and hidden. Without ``grid`` the
+    context is tiled with ``window_owners`` windows starting at its first hour.
+    Windows with no hidden context cell or nothing recorded, or that end up
+    owning no hidden hour, are not imputed.
+    Each hidden cell takes its draws from the imputed covering window with the
+    nearest centre (draws are never averaged across windows, which would
+    shrink their spread). Cells no imputed window covers get
+    ``context_linear_fill``. Recorded cells are copied through unchanged.
     """
     segment = np.asarray(segment, dtype=np.float64)
     hidden = np.asarray(hidden, dtype=bool)
     if hidden.shape != segment.shape or segment.ndim != 2:
         raise ValueError("segment and hidden must both be (length, channels)")
     length = segment.shape[0]
-    starts, _ = window_owners(length, window)
-    masked = np.where(hidden, 0.0, segment)
-    # Impute a window only if it has holes and something to condition on.
+    if grid is None:
+        starts, _ = window_owners(length, window)
+    else:
+        starts = grid_window_starts(int(offset), length, window, int(grid))
+    # A frame wide enough for every window; the context sits at ``shift``.
+    shift = -min(0, starts[0])
+    frame_length = max(length, starts[-1] + window) + shift
+    frame_values = np.zeros((frame_length, segment.shape[1]))
+    frame_hidden = np.ones((frame_length, segment.shape[1]), dtype=bool)
+    frame_values[shift : shift + length] = np.where(hidden, 0.0, segment)
+    frame_hidden[shift : shift + length] = hidden
+    in_context = np.zeros(frame_length, dtype=bool)
+    in_context[shift : shift + length] = True
+    starts = [start + shift for start in starts]
+    # Impute a window only if it has context holes and something to condition on.
+    context_holes = frame_hidden & in_context[:, None]
     usable = np.array(
         [
-            bool(hidden[s : s + window].any())
-            and not bool(hidden[s : s + window].all())
+            bool(context_holes[s : s + window].any())
+            and not bool(frame_hidden[s : s + window].all())
             for s in starts
         ]
     )
-    result = np.repeat(masked[None], n_samples, axis=0)
-    owner = nearest_covering_window(length, window, starts, usable)
-    chosen = [index for index, ok in enumerate(usable) if ok]
+    result = np.repeat(np.where(hidden, 0.0, segment)[None], n_samples, axis=0)
+    owner = nearest_covering_window(frame_length, window, starts, usable)[
+        shift : shift + length
+    ]
+    # Only windows that own a hidden hour need CSDI draws.
+    owns_hole = np.zeros(len(starts), dtype=bool)
+    owns_hole[owner[(owner >= 0) & hidden.any(axis=1)]] = True
+    chosen = [index for index, ok in enumerate(usable & owns_hole) if ok]
     if chosen:
         draws = impute(
-            np.stack([masked[starts[i] : starts[i] + window] for i in chosen]),
+            np.stack([frame_values[starts[i] : starts[i] + window] for i in chosen]),
             sampler,
             factor=1,
-            mask=np.stack([hidden[starts[i] : starts[i] + window] for i in chosen]),
+            mask=np.stack(
+                [frame_hidden[starts[i] : starts[i] + window] for i in chosen]
+            ),
             n_samples=n_samples,
             seed=int(seed),
         )
         for row, index in enumerate(chosen):
             hours = np.flatnonzero(owner == index)
-            local = draws[row][:, hours - starts[index]]
+            local = draws[row][:, hours + shift - starts[index]]
             result[:, hours] = np.where(hidden[hours][None], local, result[:, hours])
     uncovered = hidden & (owner < 0)[:, None]
     if uncovered.any():
@@ -262,10 +311,19 @@ def context_fill(
     window: int,
     n_samples: int,
     seed: int = 0,
+    offset: int = 0,
+    grid: int | None = None,
 ) -> np.ndarray:
     """Median over ``fill_context_draws``: one filled context, no look-ahead."""
     draws = fill_context_draws(
-        sampler, segment, hidden, window=window, n_samples=n_samples, seed=seed
+        sampler,
+        segment,
+        hidden,
+        window=window,
+        n_samples=n_samples,
+        seed=seed,
+        offset=offset,
+        grid=grid,
     )
     return np.median(draws, axis=0)
 
@@ -280,8 +338,9 @@ def impute_context(
 ) -> np.ndarray:
     """Context of ``origin`` with base holes filled from that context alone.
 
-    The median of ``probe.n_draws`` CSDI draws (see ``fill_context_draws``);
-    nothing at or after ``origin`` is used.
+    The median of ``probe.n_draws`` CSDI draws (see ``fill_context_draws``),
+    in windows on the training grid when ``probe.grid`` is set; nothing at or
+    after ``origin`` is used.
     """
     segment, hidden = _context(probe, origin)
     sampler = DDPMSampler(model, replace(config, batch_size=max(1, config.batch_size)))
@@ -292,6 +351,8 @@ def impute_context(
         window=probe.window,
         n_samples=probe.n_draws,
         seed=int(seed),
+        offset=int(origin) - probe.context,
+        grid=probe.grid,
     )
 
 

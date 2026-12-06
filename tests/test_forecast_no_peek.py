@@ -66,6 +66,7 @@ def _forecast_args(**overrides):
     args = dict(
         n_samples=3,
         window_length=8,
+        stride=4,
         impute_stride=4,
         seed=0,
         aggregate="median",
@@ -142,6 +143,7 @@ def test_forecast_test_reports_week_only_fills_and_the_old_peeking_ones(
     ):
         assert name in results["forecast"], name
     assert results["forecast_protocol"]["fill"] == "week_only"
+    assert results["forecast_protocol"]["window_grid"] == 4
     origins = [row["origin"] for row in results["forecast_per_origin"]]
     assert origins == [48, 52, 56]
     # The CSDI context Chronos saw at each origin is exactly the week-only fill.
@@ -156,6 +158,7 @@ def test_forecast_test_reports_week_only_fills_and_the_old_peeking_ones(
             window=8,
             n_samples=3,
             seed=0,
+            grid=4,
         )
         expected = normalizer.inverse(week["csdi"][None])
         assert any(np.allclose(context, expected) for context in seen), origin

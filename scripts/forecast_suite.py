@@ -213,7 +213,8 @@ def extract_metrics(results: dict) -> dict[str, float]:
     ``base_crps`` / ``forecast_mae`` are required; everything else is optional
     context (reference forecasters, SSL CRPS, runtime) and omitted when absent.
     Results whose forecast contexts were not filled week-only are refused:
-    those fills used values from after each start point.
+    those fills used values from after each start point. So are week-only
+    fills whose windows were not on the training grid (the first v2 pilot).
     """
     # NOTE: ``imputation.csdi_crps`` is deliberately not used. The full-pipeline
     # runner scores it against the zero-filled series, not dense ground truth;
@@ -229,12 +230,19 @@ def extract_metrics(results: dict) -> dict[str, float]:
             "natural-missing dataset, or produced before add_base_crps existed "
             "(only the zero-truth `imputation.csdi_crps`)?"
         ) from exc
-    fill = results.get("forecast_protocol", {}).get("fill")
+    protocol = results.get("forecast_protocol", {})
+    fill = protocol.get("fill")
     if fill != "week_only":
         raise ValueError(
             f"forecast contexts were filled with fill={fill!r}, not 'week_only'; "
             "runs from before the look-ahead fix used the future and are not "
             "comparable"
+        )
+    if not protocol.get("window_grid"):
+        raise ValueError(
+            "forecast contexts were filled with windows off the training clock "
+            "grid (no forecast_protocol.window_grid): CSDI reads the time of day "
+            "from window position, so those fills are not comparable"
         )
 
     imputation = results.get("imputation", {})

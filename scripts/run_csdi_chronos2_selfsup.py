@@ -516,6 +516,7 @@ def week_only_contexts(
     window: int,
     n_samples: int,
     seed: int,
+    grid: int | None = None,
 ) -> dict[str, np.ndarray]:
     """Normalized inputs for one forecast origin, built from the past alone.
 
@@ -524,7 +525,9 @@ def week_only_contexts(
     the origin was filled from recordings after it).
 
     - ``csdi``: ``(context, C)`` median of ``n_samples`` CSDI draws made from
-      ``[origin - context, origin)`` only (``context_fill``).
+      ``[origin - context, origin)`` only (``context_fill``), in windows on
+      the training grid (absolute multiples of ``grid``, the training stride)
+      so each hour keeps the time-of-day position CSDI learned.
     - ``linear``: ``(context, C)`` straight lines between that context's
       recordings, last recording held flat (``context_linear_fill``).
     - ``history``: ``(history, C)`` the same straight-line fill over
@@ -545,6 +548,8 @@ def week_only_contexts(
             window=min(int(window), int(context)),
             n_samples=n_samples,
             seed=int(seed),
+            offset=origin - context,
+            grid=grid,
         ),
         "linear": context_linear_fill(past[span], hidden[span]),
         "history": context_linear_fill(
@@ -818,6 +823,7 @@ def run_imputation_and_forecast(
             window=args.window_length,
             n_samples=args.n_samples,
             seed=args.seed + 53 + int(origin),
+            grid=int(args.stride),
         )
         contexts = {
             "zeroshot_sparse": sparse_nan[:, span],
@@ -924,6 +930,9 @@ def run_imputation_and_forecast(
         "forecast_per_origin": per_origin,
         "forecast_protocol": {
             "fill": "week_only",
+            # Week-only CSDI windows start on the training grid (multiples of
+            # the training stride), so hours keep their time-of-day position.
+            "window_grid": int(args.stride),
             "window_combine": getattr(args, "window_combine", "central"),
             "context_fill_samples": int(args.n_samples),
             "peek_arms": ["zeroshot_csdi_peek", "zeroshot_linear_peek"],

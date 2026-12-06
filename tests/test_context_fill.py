@@ -7,6 +7,7 @@ from densiffusion.chronos_probe import (
     context_fill,
     context_linear_fill,
     fill_context_draws,
+    grid_window_starts,
     window_owners,
 )
 
@@ -21,10 +22,12 @@ class PositionSampler:
 
     def __init__(self):
         self.calls = []
+        self.masks = []
 
     def sample(self, conditioning, *, factor, n_samples, dt, rng, mask):
         batch, length, channels = conditioning.shape
         self.calls.append(conditioning.copy())
+        self.masks.append(np.asarray(mask, dtype=bool).copy())
         position = np.arange(length, dtype=float)[None, None, :, None]
         draw = 1000.0 * np.arange(n_samples, dtype=float)[None, :, None, None]
         filled = np.broadcast_to(position + draw, (batch, n_samples, length, channels))
@@ -103,3 +106,67 @@ def test_context_fill_is_the_median_of_the_draws():
     # Draw values 5, 1005, 2005 at hour 5: the median is 1005.
     assert filled[5, 0] == pytest.approx(1005.0)
     np.testing.assert_array_equal(filled[~hidden], segment[~hidden])
+
+
+def test_grid_windows_sit_on_the_training_clock_and_cover_the_context():
+    # Context = absolute hours [37, 49); windows of 10 hours on an 8-hour grid.
+    starts = grid_window_starts(offset=37, length=12, window=10, grid=8)
+    assert [start + 37 for start in starts] == [32, 40, 48]
+
+
+def test_grid_fill_keeps_each_hours_clock_phase():
+    # CSDI learns the time of day from an hour's position in its window, so a
+    # filled hour must sit at the same position (mod the training stride) as
+    # it would in a training window.
+    segment = np.arange(12, dtype=float)[:, None]
+    hidden = np.zeros((12, 1), dtype=bool)
+    hidden[[0, 3, 6, 11], 0] = True
+    draws = fill_context_draws(
+        PositionSampler(),
+        segment,
+        hidden,
+        window=10,
+        n_samples=1,
+        seed=0,
+        offset=37,
+        grid=8,
+    )
+    hours = 37 + np.flatnonzero(hidden[:, 0])
+    np.testing.assert_array_equal(draws[0, hidden[:, 0], 0] % 8, hours % 8)
+    np.testing.assert_array_equal(draws[0][~hidden], segment[~hidden])
+
+
+def test_grid_fill_shows_csdi_only_the_recorded_hours_of_the_context():
+    sampler = PositionSampler()
+    # Each recorded value is its absolute hour, so a shown cell reveals where
+    # its window started.
+    segment = (37.0 + np.arange(12, dtype=float))[:, None]
+    hidden = np.zeros((12, 1), dtype=bool)
+    hidden[[2, 9], 0] = True
+    fill_context_draws(
+        sampler, segment, hidden, window=10, n_samples=1, seed=0, offset=37, grid=8
+    )
+    recorded = set(segment[~hidden].tolist())
+    for values, mask in zip(sampler.calls, sampler.masks, strict=True):
+        for row in range(values.shape[0]):
+            shown = np.flatnonzero(~mask[row, :, 0])
+            for position in shown:
+                value = values[row, position, 0]
+                assert value in recorded
+                assert (value - position) % 8 == 0  # window starts on the grid
+            # Everything outside the context (before it or after the origin)
+            # is hidden from CSDI and blank.
+            np.testing.assert_array_equal(values[row][mask[row]], 0.0)
+
+
+def test_windows_that_own_no_hidden_hour_are_not_imputed():
+    sampler = PositionSampler()
+    segment = np.arange(12, dtype=float)[:, None]
+    hidden = np.zeros((12, 1), dtype=bool)
+    # Absolute hour 41 is covered by the windows at 32 and 40; the one at 40
+    # has the nearer centre, so the window at 32 has nothing to fill.
+    hidden[4, 0] = True
+    fill_context_draws(
+        sampler, segment, hidden, window=10, n_samples=1, seed=0, offset=37, grid=8
+    )
+    assert sum(call.shape[0] for call in sampler.calls) == 1

@@ -39,6 +39,7 @@ fair baselines, the team rule).
 | **The prior picked the winner.** The informed prior favored the uniform arm, and a prior mean of 0 made rarely pulled arms look good when rewards were negative; a fixed Thompson noise of 0.05 was about 10x the gaps between arms. | The "best" arm reflected the prior, not the rewards. | `--prior-mode flat --auto-noise` (see [Bandit settings](#bandit-settings)). |
 | **The reward peeked at hidden values.** The coach graded its forecasts against the complete series, including future hours that were hidden. Those values are known only because we sparsified the data ourselves. | The reward steers training, and training must only see recorded data. The complete series (the oracle) is for the final test. | The coach grades only the future hours that were recorded; a start point with none is skipped. |
 | **The reward was very noisy, and the coach filled weeks differently from the judge.** 3 validation start points, 4 channels, 1 CSDI draw; overlapping fill windows were averaged. | The bandit chases noise, and learns from contexts unlike the ones it is tested on. | 10 start points × all 20 channels, each context the median of 4 draws (`--forecast-probe-draws 4`) from that week alone, each hour from its nearest-centred window: the same fill as the final test. 100-step bursts give about 48 rewards instead of 24. |
+| **Week-only fills were off the clock (found in the first pilot).** The week-only windows started at the week's first hour. CSDI was trained on windows starting every 48 hours from the start of the data, so it reads the time of day from an hour's position in its window. | Shifted windows got the time of day wrong. In the pilot, CSDI's week-only fill made forecasts worse than the gappy context at all 158 start points. On 12 test weeks its fill error was 1.31, against 0.77 for the whole-series fill; the same hours filled from windows started at different hours ranged from 0.58 to 2.05. | Week-only windows (final test and coach) sit on the training grid: they start at multiples of the training stride, and their hours outside the week are blank and hidden from CSDI (`grid_window_starts`; `forecast_protocol.window_grid`). Fill error is now 0.77, as good as the whole-series fill and better than the straight line in 12 of 12 weeks. Results without `window_grid` are refused. |
 | **Unfair baselines.** Seasonal-naive and last-value read the complete history, which nobody has in a gappy setting. | They looked better than any method using the gappy data could be. | `seasonal_naive` / `last_value` now use the gappy past (straight-line filled inside the window, last recorded value held). The complete-history versions are kept as `oracle_seasonal_naive` / `oracle_last_value`. |
 | **Win rule.** v1 read the mean and a p-value. | A mean can hide seeds that went the other way. | The team rule is the headline: at least 2% better in every paired seed. The paired statistics are kept as a second view. |
 | **Stale runs could be mixed in.** A rerun silently reused a checkpoint or volume results made with other settings or code. | This is what broke the old seed-1 comparison. | Checkpoints are fingerprinted (settings and training code) and refused on mismatch; cached volume results must come from the same commit; launching from uncommitted changes is refused. |
@@ -221,27 +222,33 @@ uv run --with modal modal setup        # once
 
 # 1. Cheap smoke test first: tiny model + Chronos-2-small, one seed
 uv run --with modal modal run --env Densiffusion \
-    scripts/modal_forecast_suite.py --run-name smoke --seeds 0 --quick
+    scripts/modal_forecast_suite.py::main --run-name smoke --seeds 0 --quick
 
 # 2. Pilot: one seed, both arms, real settings. Gives the real time and cost.
 uv run --with modal modal run --env Densiffusion \
-    scripts/modal_forecast_suite.py --seeds 0
+    scripts/modal_forecast_suite.py::main --seeds 0
 
 # 3. The other five seeds (seed 0 is reused from the pilot)
 uv run --with modal modal run --env Densiffusion \
-    scripts/modal_forecast_suite.py --seeds 1-5
+    scripts/modal_forecast_suite.py::main --seeds 1-5
 
 # 3b. Or detach, then fetch + analyze later
 uv run --with modal modal run --detach --env Densiffusion \
-    scripts/modal_forecast_suite.py --seeds 1-5
+    scripts/modal_forecast_suite.py::main --seeds 1-5
 uv run --with modal modal run --env Densiffusion \
     scripts/modal_forecast_suite.py::collect
 ```
 
-**Cost, before the pilot (a guess).** About 30 to 60 minutes per job on an L4.
-At roughly $1.2 per hour per container (GPU plus 4 CPUs and 32 GiB), the 12
-jobs come to about $8 to $15. The pilot (2 jobs, about $1 to $3) replaces this
-guess with real numbers. Check it before launching the rest.
+**Cost.** The first L4 pilot (before the clock fix) took 35 min (even mix)
+and 41 min (bandit) per job: about 9 and 14 min of training, 19 min filling
+the whole series with 16 draws, and the rest forecasting the 158 test weeks.
+The GPU was about 90% busy throughout. Grid windows add some fill work, so
+expect a little more. At about $1.06 per container-hour on an L4 (GPU, 4 CPUs
+and 32 GiB), the 12 jobs come to roughly $8 to $12. Rerun the pilot under a
+new `--run-name` after any change to the fills, and check it before the rest.
+
+The local entrypoint must be named (`::main`, `::collect`): newer Modal
+clients refuse `modal run` on a file with several entrypoints.
 
 | Option | Meaning |
 |---|---|
@@ -361,9 +368,11 @@ last recorded value.
 
 - Unit tests above pass, as do the rest of `tests/`.
 - The analysis was run on synthetic results to check the report and figures.
-- **Not yet verified:** the Modal image build, a live run, and a local
-  end-to-end run of the runner with real Chronos-2 weights. Run the `--quick`
-  Modal smoke test, then the 1-seed pilot, before the other seeds.
+- The Modal image build, the `--quick` smoke test and a 1-seed L4 pilot ran
+  (2026-12-06). The pilot exposed the off-clock week-only fill (see
+  [What changed in v2](#what-changed-in-v2)); the fix was checked locally with
+  the pilot's trained CSDI on 12 test weeks.
+- **Not yet verified:** a pilot with the clock fix, and the other seeds.
 
 ## Gotchas
 
@@ -385,3 +394,9 @@ last recorded value.
   `--force`, after changing code.
 - At most 4 containers run at once, so the 12 jobs run in about three waves.
   The bandit arm takes longer than the control because of the Chronos probe.
+- **CSDI reads the clock from window position.** Any window CSDI fills should
+  start on the training grid (multiples of the training stride). The
+  whole-series fill and, since the clock fix, the week-only fills do. Two
+  logged-only numbers still use off-grid windows: the validation loss (its
+  windows start at the train/validation boundary, hour 18,412) and the
+  densify fill probe. Neither selects a checkpoint or steers the bandit.

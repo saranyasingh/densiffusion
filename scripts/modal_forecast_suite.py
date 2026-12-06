@@ -27,17 +27,17 @@ Order of runs: commit first (a dirty working tree is refused), then a quick
 smoke test, a 1-seed pilot to time and price one job, then the remaining seeds.
 
     uv run --with modal modal run --env Densiffusion \\
-        scripts/modal_forecast_suite.py --run-name smoke --seeds 0 --quick
+        scripts/modal_forecast_suite.py::main --run-name smoke --seeds 0 --quick
     uv run --with modal modal run --env Densiffusion \\
-        scripts/modal_forecast_suite.py --seeds 0
+        scripts/modal_forecast_suite.py::main --seeds 0
     uv run --with modal modal run --env Densiffusion \\
-        scripts/modal_forecast_suite.py --seeds 1-5
+        scripts/modal_forecast_suite.py::main --seeds 1-5
 
 The full run reuses seed 0 from the pilot (same ``--run-name``). Fire-and-forget
 (safe to close the laptop), then fetch + analyze later:
 
     uv run --with modal modal run --detach --env Densiffusion \\
-        scripts/modal_forecast_suite.py --seeds 1-5
+        scripts/modal_forecast_suite.py::main --seeds 1-5
     uv run --with modal modal run --env Densiffusion \\
         scripts/modal_forecast_suite.py::collect
 

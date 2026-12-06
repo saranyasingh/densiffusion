@@ -85,7 +85,11 @@ def fake_results(arm: str, seed: int, *, crps: float, mae: float, history=True) 
             "oracle_seasonal_naive": {"mae": 1800.0},
             "oracle_last_value": {"mae": 2400.0},
         },
-        "forecast_protocol": {"fill": "week_only", "window_combine": "central"},
+        "forecast_protocol": {
+            "fill": "week_only",
+            "window_combine": "central",
+            "window_grid": 48,
+        },
         "forecast_per_origin": fake_per_origin(mae),
         "ssl_masks": {"history": rows},
     }
@@ -186,6 +190,15 @@ def test_extract_metrics_rejects_results_whose_forecasts_peeked():
     old = fake_results(suite.CONTROL, 0, crps=0.5, mae=6000.0)
     del old["forecast_protocol"]  # pre-fix runs filled contexts from the future
     with pytest.raises(ValueError, match="week_only"):
+        suite.extract_metrics(old)
+
+
+def test_extract_metrics_rejects_fills_made_off_the_training_clock():
+    old = fake_results(suite.CONTROL, 0, crps=0.5, mae=6000.0)
+    # The first v2 pilot filled each week with windows started at any hour,
+    # which scrambles the time of day CSDI learned from window position.
+    del old["forecast_protocol"]["window_grid"]
+    with pytest.raises(ValueError, match="clock"):
         suite.extract_metrics(old)
 
 
