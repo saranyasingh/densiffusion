@@ -111,12 +111,10 @@ def periodic_windows(count: int, *, seed: int) -> Array:
     return sample_gp(times, locally_periodic, rng=seed, n_samples=count)[..., None]
 
 
-def electricity_windows(path: Path, *, seed: int) -> tuple[Array, Array]:
-    """(train pool, test) windows of clients' scaled hourly loads.
+def load_electricity(path: Path) -> tuple[Array, str]:
+    """(clients, hours) loads and the ISO time the first hour starts.
 
-    The first 80% of hours are for training and the rest for testing, windows
-    start at midnight, and each client is scaled by its training-period mean
-    and standard deviation.
+    Runs scripts/prepare_electricity.py first if the file is missing.
     """
     if not path.exists():
         prepare = Path(__file__).with_name("prepare_electricity.py")
@@ -124,7 +122,17 @@ def electricity_windows(path: Path, *, seed: int) -> tuple[Array, Array]:
             [sys.executable, str(prepare), "--output", str(path)], check=True
         )
     with np.load(path, allow_pickle=False) as data:
-        loads = data["values"]
+        return data["values"], str(data["start"])
+
+
+def electricity_windows(path: Path, *, seed: int) -> tuple[Array, Array]:
+    """(train pool, test) windows of clients' scaled hourly loads.
+
+    The first 80% of hours are for training and the rest for testing, windows
+    start at midnight, and each client is scaled by its training-period mean
+    and standard deviation.
+    """
+    loads, _ = load_electricity(path)
     split = 24 * (int(0.8 * loads.shape[1]) // 24)
     train = loads[:, :split]
     scaled = (loads - train.mean(axis=1, keepdims=True)) / train.std(
@@ -196,6 +204,46 @@ def hide_future(available: Mask, rng: np.random.Generator | None = None) -> Mask
     return extra
 
 
+TIMESTEPS = ("uniform", "min_snr", "adaptive")  # how training picks noise levels
+MIN_SNR_GAMMA = 5.0  # Hang et al. (ICCV 2023)
+
+
+def min_snr_weights(alpha_bar, gamma: float = MIN_SNR_GAMMA):
+    """Min-SNR-gamma loss weights for noise prediction (Hang et al. 2023):
+    min(SNR, gamma) / SNR per noise level, so low-noise levels count less."""
+    snr = alpha_bar / (1 - alpha_bar)
+    return snr.clamp(max=gamma) / snr
+
+
+class ImportanceSampler:
+    """Loss-aware noise-level sampling (Nichol & Dhariwal 2021, sec. 3.3).
+
+    Levels are drawn with probability proportional to the root mean square of
+    their last `history` losses (uniform until every level has that many), and
+    each draw is weighted by 1 / (levels x probability), so the expected
+    weighted loss is the plain loss: only its variance changes."""
+
+    def __init__(self, levels: int, *, history: int = 10, uniform: float = 0.001):
+        self.levels, self.history, self.uniform = levels, history, uniform
+        self.losses: list[list[float]] = [[] for _ in range(levels)]
+
+    def probabilities(self) -> Array:
+        if any(len(losses) < self.history for losses in self.losses):
+            return np.full(self.levels, 1 / self.levels)
+        scale = np.sqrt([np.mean(np.square(losses)) for losses in self.losses])
+        return (1 - self.uniform) * scale / scale.sum() + self.uniform / self.levels
+
+    def draw(self, count: int, rng: np.random.Generator) -> Array:
+        return rng.choice(self.levels, size=count, p=self.probabilities())
+
+    def weights(self, levels: Array) -> Array:
+        return 1 / (self.levels * self.probabilities()[levels])
+
+    def record(self, levels: Array, losses: Array) -> None:
+        for level, value in zip(levels, losses, strict=True):
+            self.losses[level] = [*self.losses[level], float(value)][-self.history :]
+
+
 def train_imputer(
     train: tuple[Array, Mask],
     validation: tuple[Array, Mask],
@@ -204,6 +252,11 @@ def train_imputer(
     steps: int,
     seed: int,
     targets: Callable[[Mask, np.random.Generator], Mask] = hide_some,
+    denoiser: Callable[[], nn.Module] = lambda: SSSDDenoiser(1),
+    initial: dict | None = None,
+    validation_targets: Callable[[Mask, np.random.Generator], Mask] | None = None,
+    on_step: Callable[[int, Callable[..., float]], None] | None = None,
+    timesteps: str = "uniform",
 ) -> nn.Module:
     """Fit an SSSD imputer to gappy windows with CSDI's self-supervised recipe.
 
@@ -212,12 +265,28 @@ def train_imputer(
     default a random share; hide_future trains a forecaster instead). The loss
     is the noise-prediction error at those points; truly missing points are
     hidden as well (their values are unknown) but unscored. Returns the
-    weights with the lowest validation loss.
+    weights with the lowest validation loss. denoiser builds another network
+    (such as CSDI), or a whole ImputationModel (such as PriSTI's, which has an
+    encoder); initial starts from saved weights (fine-tuning).
+    validation_targets, if given, picks the validation windows' hidden points
+    instead of targets. on_step(step, evaluate), if given, is called before
+    training (step 0) and after every step; evaluate(values, missing, extra,
+    noise, levels) returns the current model's loss on those numpy arrays
+    (used by a masking bandit to measure learning progress). timesteps picks
+    how training draws noise levels (TIMESTEPS): uniformly, uniformly with
+    Min-SNR loss weights, or by ImportanceSampler. Validation and evaluate
+    always use uniform levels and the plain loss.
     """
+    if timesteps not in TIMESTEPS:
+        raise ValueError(f"Unknown timesteps {timesteps}; choose from {TIMESTEPS}")
     rng = np.random.default_rng(seed)
     torch.manual_seed(seed)
     device = torch.device(config.device)
-    model = ImputationModel(SSSDDenoiser(1)).to(device)
+    built = denoiser()
+    model = built if isinstance(built, ImputationModel) else ImputationModel(built)
+    model = model.to(device)
+    if initial is not None:
+        model.load_state_dict(initial)
     optimizer = torch.optim.Adam(model.parameters(), lr=config.learning_rate)
     alpha_bar = (1 - config.betas(dtype=torch.float32, device=device)).cumprod(0)
 
@@ -233,34 +302,72 @@ def train_imputer(
             put(levels, torch.long),
         )
 
-    def loss(values, missing, extra, noise, levels):
+    def errors(values, missing, extra, noise, levels):
         hidden = missing | extra
         weight = alpha_bar[levels][:, None, None]
         noisy = weight.sqrt() * values + (1 - weight).sqrt() * noise
         noisy = torch.where(hidden, noisy, values)
         observed = values.masked_fill(hidden, 0)
         prediction = model(noisy, levels, observed=observed, mask=hidden, dt=1.0)
-        return (prediction - noise)[extra].square().mean()
+        return (prediction - noise).square()
 
-    def draw(values, missing, rows):
+    def loss(values, missing, extra, noise, levels):
+        return errors(values, missing, extra, noise, levels)[extra].mean()
+
+    sampler = ImportanceSampler(config.diffusion_steps)
+    snr_weights = min_snr_weights(alpha_bar)
+
+    def draw(values, missing, rows, pick=targets, sample=None):
         return tensors(
             values[rows],
             missing[rows],
-            targets(~missing[rows], rng),
+            pick(~missing[rows], rng),
             rng.standard_normal(values[rows].shape),
-            rng.integers(config.diffusion_steps, size=len(rows)),
+            rng.integers(config.diffusion_steps, size=len(rows))
+            if sample is None
+            else sample(len(rows), rng),
         )
 
-    held_out = draw(*validation, np.arange(len(validation[0])))
+    def training_loss(rows):
+        if timesteps == "uniform":
+            return loss(*draw(*train, rows))
+        sample = sampler.draw if timesteps == "adaptive" else None
+        batch = draw(*train, rows, sample=sample)
+        squares, extra, levels = errors(*batch), batch[2], batch[4]
+        if timesteps == "min_snr":
+            weights = snr_weights[levels]
+        else:
+            drawn = levels.cpu().numpy()
+            per_window = (squares * extra).sum(dim=(1, 2)) / extra.sum(
+                dim=(1, 2)
+            ).clamp(min=1)
+            sampler.record(drawn, per_window.detach().cpu().numpy())
+            weights = torch.as_tensor(
+                sampler.weights(drawn), dtype=torch.float32, device=device
+            )
+        return (squares * weights[:, None, None])[extra].mean()
+
+    def evaluate(*batch: Array) -> float:
+        model.eval()
+        with torch.no_grad():
+            return loss(*tensors(*batch)).item()
+
+    held_out = draw(
+        *validation, np.arange(len(validation[0])), validation_targets or targets
+    )
+    if on_step is not None:
+        on_step(0, evaluate)
     best, best_state, stale = np.inf, None, 0
     for step in range(1, steps + 1):
         model.train()
         rows = rng.choice(len(train[0]), size=min(BATCH, len(train[0])), replace=False)
         optimizer.zero_grad(set_to_none=True)
-        value = loss(*draw(*train, rows))
+        value = training_loss(rows)
         value.backward()
         nn.utils.clip_grad_norm_(model.parameters(), config.max_grad_norm)
         optimizer.step()
+        if on_step is not None:
+            on_step(step, evaluate)
         if step % EVAL_EVERY and step != steps:
             continue
         model.eval()

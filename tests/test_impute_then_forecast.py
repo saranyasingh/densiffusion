@@ -163,3 +163,45 @@ def test_arms_are_validated():
     assert experiment.parse_arms("grud, sssd_forecast") == ["grud", "sssd_forecast"]
     with pytest.raises(ValueError, match="brits"):
         experiment.parse_arms("linear,brits")
+
+
+def test_min_snr_weights_cap_the_signal_to_noise_ratio():
+    torch = pytest.importorskip("torch")
+    alpha_bar = torch.tensor([0.999, 0.9, 0.5, 0.01])
+    weights = experiment.min_snr_weights(alpha_bar, gamma=5.0)
+    snr = alpha_bar / (1 - alpha_bar)
+    assert torch.allclose(weights, torch.clamp(snr, max=5.0) / snr)
+    assert weights[0] < weights[1] < 1 and weights[2] == 1 and weights[3] == 1
+
+
+def test_importance_sampler_favours_noise_levels_with_larger_losses():
+    rng = np.random.default_rng(0)
+    sampler = experiment.ImportanceSampler(4, history=3)
+    first = sampler.draw(1000, rng)
+    assert set(np.unique(first)) == {0, 1, 2, 3}  # uniform until every level is seen
+    for _ in range(3):
+        sampler.record(np.array([0, 1, 2, 3]), np.array([1.0, 1.0, 1.0, 9.0]))
+    levels = sampler.draw(20000, rng)
+    assert np.mean(levels == 3) > 0.5
+    # Weights 1 / (T p) keep the objective's expectation: they average to 1.
+    weights = sampler.weights(levels)
+    assert abs(weights.mean() - 1) < 0.05
+
+
+@pytest.mark.parametrize("timesteps", ["min_snr", "adaptive"])
+def test_train_imputer_accepts_noise_level_schedules(timesteps):
+    pytest.importorskip("torch")
+    from densiffusion.training import TrainingConfig
+
+    values = np.random.default_rng(1).normal(size=(8, 24, 1))
+    missing = np.zeros_like(values, dtype=bool)
+    config = TrainingConfig(diffusion_steps=5, device="cpu", batch_size=4)
+    model = experiment.train_imputer(
+        (values, missing),
+        (values, missing),
+        config=config,
+        steps=3,
+        seed=0,
+        timesteps=timesteps,
+    )
+    assert model is not None
