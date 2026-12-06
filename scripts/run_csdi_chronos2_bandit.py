@@ -19,7 +19,11 @@ Same data and evaluation as ``run_csdi_chronos2_selfsup.py``. Pass
   DR I-Score (arXiv:2106.03742) of the model's imputations of the recorded
   validation series. It takes no probe: no dense-truth densify probe and no
   artificially masked ssl_heldout probe is built, and the score reads only
-  recorded cells and imputer draws).
+  recorded cells and imputer draws), or ``ssl_impute_loss`` = absolute SSL probe
+  loss on the *sparse model input only*: validation windows of the sparse
+  series (e.g. electricity_mixed as the model receives it) get a further CSDI
+  historical mask, the model imputes those cells, and the loss is their CRPS.
+  Dense ground truth never reaches this probe).
 - ``--mask-strategy even_mix``: same arm menu as bandit, but for every
   training window draw one arm uniformly at random (non-adaptive equal-mix
   control; no Thompson updates).
@@ -79,10 +83,12 @@ from densiffusion.bandit_masking import (
     MaskSampler,
     Probe,
     arm_menu,
+    build_sparse_ssl_probe,
     load_replay_schedule,
     make_policy,
     sample_capped_historical_ssl,
     sample_even_mix,
+    ssl_probe_loss,
     train_with_bandit,
 )
 from densiffusion.chronos_probe import (
@@ -318,8 +324,31 @@ def run(args) -> dict:
     iscore_active = args.mask_strategy in ("bandit", "replay") and (
         args.reward_mode == "iscore_loss"
     )
+    # The sparse SSL reward also takes no dense Probe: it windows the sparse
+    # model input (``val_windows``, zero at base holes) and hides a further
+    # historical mask on top. ``val_v`` / ``dense_n`` are never passed in.
+    ssl_active = args.mask_strategy in ("bandit", "replay") and (
+        args.reward_mode == "ssl_impute_loss"
+    )
+    sparse_ssl_probe = None
+    sparse_ssl_info = None
     if iscore_active:
         probe, probe_kind = None, "none_iscore"
+    elif ssl_active:
+        probe, probe_kind = None, "sparse_ssl_historical"
+        sparse_ssl_probe, sparse_ssl_info = build_sparse_ssl_probe(
+            val_windows,
+            val_available,
+            donors=np.concatenate([train_available, val_available], axis=0),
+            rate=float(args.ssl_mask_rate),
+            lengths=lengths,
+            rng=np.random.default_rng([args.seed, 3]),
+            max_windows=int(args.ssl_probe_windows),
+            n_draws=int(args.ssl_probe_draws),
+            shared_channels=shared_channels,
+            min_conditioning_frac=ssl_min_cond,
+            max_draws=ssl_max_draws,
+        )
     else:
         probe, probe_kind = build_probe(
             args,
@@ -389,6 +418,14 @@ def run(args) -> dict:
         def iscore_factory(_model, _config, _probe=iscore_probe, _seed=args.seed):
             return lambda: iscore_probe_loss(_model, _config, _probe, seed=_seed + 67)
 
+    ssl_factory = None
+    if ssl_active:
+
+        def ssl_factory(
+            _model, _config, _probe=sparse_ssl_probe, _seed=args.seed
+        ):
+            return lambda: ssl_probe_loss(_model, _config, _probe, seed=_seed + 53)
+
     controller = None
     fixed_theta = None
     even_mix_arms = None
@@ -453,6 +490,7 @@ def run(args) -> dict:
             forecast_evaluator_factory=forecast_factory,
             forecast_baseline=forecast_baseline,
             iscore_evaluator_factory=iscore_factory,
+            ssl_evaluator_factory=ssl_factory,
             arms=policy.arms,
             rates=tuple(args.discrete_rates),
             include_uniform_arm=args.include_uniform_arm,
@@ -517,10 +555,16 @@ def run(args) -> dict:
         n_channels,
         len(train_windows),
         len(val_windows),
-        len(probe.values) if probe is not None else 0,
+        len(probe.values)
+        if probe is not None
+        else (len(sparse_ssl_probe.values) if sparse_ssl_probe is not None else 0),
         float(probe.targets.sum() / max(probe.availability.sum(), 1))
         if probe is not None
-        else float("nan"),
+        else (
+            float(sparse_ssl_info["probe_target_frac"])
+            if sparse_ssl_info is not None
+            else float("nan")
+        ),
         args.epochs * steps_per_epoch,
         warmup_steps,
         args.burst_batches,
@@ -665,7 +709,9 @@ def run(args) -> dict:
         if getattr(args, "bandit_probe", "auto") == "ssl_heldout"
         or str(probe_kind).startswith("ssl_heldout")
         else None,
-        "probe_windows": int(len(probe.values)) if probe is not None else 0,
+        "probe_windows": int(len(probe.values))
+        if probe is not None
+        else (int(len(sparse_ssl_probe.values)) if sparse_ssl_probe is not None else 0),
         "ssl_eval_cap": ssl_eval_cap_info,
         "ssl_min_conditioning_frac": ssl_min_cond if pattern_ssl else None,
         "ssl_historical_draws": ssl_max_draws if pattern_ssl else None,
@@ -717,6 +763,16 @@ def run(args) -> dict:
             "chronos_train_mode": "full",
             "chronos_steps": int(args.chronos_steps),
             "reward": "sparse_baseline_mae - mae(sparse + current CSDI imputations)",
+        }
+    if sparse_ssl_probe is not None:
+        results["ssl_masks"]["sparse_ssl_probe"] = {
+            **{k: v for k, v in sparse_ssl_info.items()},
+            "n_draws": int(sparse_ssl_probe.n_draws),
+            "mask": "historical",
+            # Windows of the sparse model input only; dense truth is not read.
+            "source": "sparse_validation_windows",
+            "reads_dense_truth": False,
+            "reward": "-CRPS(imputed SSL targets vs sparse-input values)",
         }
     if iscore_probe is not None:
         results["ssl_masks"]["iscore_probe"] = {
@@ -1498,6 +1554,7 @@ def parse_args(argv=None):
             "forecast_probe",
             "forecast_loss",
             "iscore_loss",
+            "ssl_impute_loss",
         ),
         default="probe_loss",
         help=(
@@ -1508,6 +1565,21 @@ def parse_args(argv=None):
             "imputations to the "
             "sparse context (uses --chronos-* flags; --skip-finetune = zero-shot)"
         ),
+    )
+    parser.add_argument(
+        "--ssl-probe-windows",
+        type=int,
+        default=64,
+        help=(
+            "With --reward-mode ssl_impute_loss: max sparse validation windows in "
+            "the probe (each is imputed by full DDPM sampling every burst)"
+        ),
+    )
+    parser.add_argument(
+        "--ssl-probe-draws",
+        type=int,
+        default=2,
+        help="With --reward-mode ssl_impute_loss: CSDI draws per probe window",
     )
     parser.add_argument(
         "--iscore-draws",
@@ -1764,6 +1836,8 @@ def parse_args(argv=None):
         parser.error("--flat-prior-strength and --bandit-noise must be positive")
     if ours.forecast_probe_draws < 1:
         parser.error("--forecast-probe-draws must be positive")
+    if ours.ssl_probe_windows < 1 or ours.ssl_probe_draws < 1:
+        parser.error("--ssl-probe-windows and --ssl-probe-draws must be positive")
     if ours.iscore_draws < 2:
         parser.error("--iscore-draws must be at least 2")
     if (

@@ -18,10 +18,12 @@ from densiffusion.bandit_masking import (  # noqa: E402
     MaskPolicySpace,
     MaskSampler,
     Probe,
+    SparseSSLProbe,
     _cosine,
     _flat_grads,
     arm_menu,
     arm_theta,
+    build_sparse_ssl_probe,
     cap_targets_to_rate,
     load_replay_schedule,
     make_policy,
@@ -30,6 +32,7 @@ from densiffusion.bandit_masking import (  # noqa: E402
     sample_even_mix,
     sample_with_arm,
     scale_lengths,
+    ssl_probe_loss,
     train_with_bandit,
 )
 from densiffusion.ssl_masks import gap_lengths  # noqa: E402
@@ -921,3 +924,151 @@ def test_flat_controller_end_to_end_records_prior_and_noise():
     assert all(row["reward"] is not None for row in rows[1:])
     assert all(np.isfinite(row["prior_mean"]) for row in rows)
     assert all(row["noise"] > 0 for row in rows)
+
+
+def _sparse_input(windows=12, length=16, channels=2, seed=0):
+    """Sparse model input: a dense series, hidden at base holes, zero there."""
+    rng = np.random.default_rng(seed)
+    available = rng.random((windows, length, channels)) < 0.75
+    dense = rng.standard_normal(available.shape) + 5.0  # nonzero everywhere
+    return np.where(available, dense, 0.0), available, dense
+
+
+def _build_sparse_probe(sparse, available, **overrides):
+    kwargs = dict(
+        donors=available,
+        rate=0.4,
+        lengths=np.array([2, 4]),
+        rng=np.random.default_rng(1),
+        max_windows=6,
+        n_draws=2,
+    )
+    kwargs.update(overrides)
+    return build_sparse_ssl_probe(sparse, available, **kwargs)
+
+
+def test_sparse_ssl_probe_hides_a_further_historical_mask_on_sparse_input():
+    sparse, available, _ = _sparse_input()
+    probe, info = _build_sparse_probe(sparse, available)
+    assert len(probe.values) == 6 == info["windows_used"]
+    # Targets sit on cells the sparse input recorded, with conditioning left.
+    assert not (probe.targets & ~probe.availability).any()
+    assert probe.targets.any(axis=(1, 2)).all()
+    assert probe.conditioning.any(axis=(1, 2)).all()
+    # The probe only holds the sparse input's own values.
+    assert (probe.values[~probe.availability] == 0).all()
+    assert info["probe_target_frac"] <= 0.4 + 1e-9
+    # Hidden mask is a further hide: some recorded cells are now targets.
+    assert probe.targets.sum() > 0
+
+
+def test_sparse_ssl_probe_rejects_dense_values_at_base_holes():
+    sparse, available, dense = _sparse_input()
+    assert (~available).any()
+    with pytest.raises(ValueError, match="zero at base-hidden"):
+        _build_sparse_probe(dense, available)  # dense series, not the input
+    targets = MaskSampler(available).bernoulli(
+        np.arange(len(available)), np.random.default_rng(0), rate=0.3
+    )
+    with pytest.raises(ValueError, match="dense data must never"):
+        SparseSSLProbe(dense, available, targets)
+
+
+def test_sparse_ssl_probe_is_independent_of_dense_truth():
+    sparse, available, dense = _sparse_input(seed=3)
+    other_dense = dense + np.where(available, 0.0, 100.0)  # differs only at holes
+    assert np.array_equal(np.where(available, other_dense, 0.0), sparse)
+    a, _ = _build_sparse_probe(sparse, available)
+    b, _ = _build_sparse_probe(np.where(available, other_dense, 0.0), available)
+    assert np.array_equal(a.values, b.values)
+    assert np.array_equal(a.targets, b.targets)
+
+
+class _Recorder(torch.nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.scale = torch.nn.Parameter(torch.tensor(0.0))
+        self.seen = []
+
+    def forward(self, noisy, steps, **conditions):
+        self.seen.append(
+            (conditions["observed"].clone(), conditions["mask"].clone())
+        )
+        return torch.where(conditions["mask"], self.scale * noisy, 0.0)
+
+
+def test_ssl_probe_loss_imputes_targets_from_conditioning_only():
+    sparse, available, _ = _sparse_input()
+    probe, _ = _build_sparse_probe(sparse, available)
+    config = TrainingConfig(
+        batch_size=4, diffusion_steps=2, beta_start=0.3, beta_end=0.3
+    )
+    model = _Recorder()
+    loss = ssl_probe_loss(model, config, probe, seed=5)
+    assert np.isfinite(loss) and loss > 0
+    assert model.seen
+    # Targets and base holes are hidden from the model; recorded cells aren't.
+    hidden = torch.as_tensor(~probe.conditioning)
+    for observed, mask in model.seen:
+        assert (observed[mask] == 0).all()
+    first_observed, first_mask = model.seen[0]
+    windows = torch.arange(len(first_mask)) // probe.n_draws  # draws are batched
+    assert torch.equal(first_mask, hidden[windows])
+    # Recorded conditioning cells carry the sparse input's own values.
+    cond = torch.as_tensor(probe.conditioning)[windows]
+    values = torch.as_tensor(probe.values)[windows].to(first_observed.dtype)
+    assert torch.allclose(first_observed[cond], values[cond])
+    # Same seed, same loss.
+    assert ssl_probe_loss(_Recorder(), config, probe, seed=5) == pytest.approx(loss)
+
+
+def test_ssl_impute_loss_controller_takes_no_dense_probe_and_needs_evaluator():
+    values, available, _, _ = _setup()
+    masks = MaskSampler(available)
+    dense_probe = Probe(
+        values[:4], masks.bernoulli(np.arange(4), np.random.default_rng(0), rate=0.3),
+        available[:4],
+    )
+    with pytest.raises(ValueError, match="takes no Probe"):
+        BanditMaskController(
+            masks, dense_probe, reward_mode="ssl_impute_loss", ssl_evaluate=lambda: 1.0
+        )
+    with pytest.raises(ValueError, match="ssl evaluator"):
+        BanditMaskController(masks, None, reward_mode="ssl_impute_loss")
+
+
+def test_ssl_impute_loss_reward_is_negative_absolute_loss_end_to_end():
+    values, available, validation_mask, _ = _setup()
+    sparse = np.where(available, values, 0.0)
+    probe, _ = _build_sparse_probe(
+        sparse, available, rate=0.3, max_windows=4, n_draws=1
+    )
+    calls = []
+    config_seen = []
+
+    def factory(model, config):
+        config_seen.append(config)
+
+        def evaluate():
+            loss = ssl_probe_loss(model, config, probe, seed=7)
+            calls.append(loss)
+            return loss
+
+        return evaluate
+
+    masks = MaskSampler(available)
+    controller = BanditMaskController(
+        masks,
+        None,
+        burst_batches=2,
+        reward_mode="ssl_impute_loss",
+        ssl_evaluator_factory=factory,
+        arms=DEFAULT_FAMILY_ARMS,
+        lengths=np.array([2, 3]),
+        seed=0,
+    )
+    _train(controller, values, available, validation_mask, epochs=3)
+    assert config_seen and len(calls) == len(controller.history) + 1  # + begin()
+    for row, loss in zip(controller.history, calls[1:], strict=True):
+        assert row["probe_loss"] == pytest.approx(loss)
+        assert row["reward"] == pytest.approx(-loss - 0.0)

@@ -32,6 +32,7 @@ from torch import Tensor, nn
 from densiffusion.conditioning import prepare_availability
 from densiffusion.contracts import Array, Mask, validate_array
 from densiffusion.fx import seasonal_naive_forecast
+from densiffusion.metrics import crps
 from densiffusion.objectives import DenoisingBatch, Objective, noise_mse
 from densiffusion.pipeline import impute
 from densiffusion.samplers import DDPMSampler
@@ -996,6 +997,146 @@ class Probe:
         prepare_availability(self.values, self.targets, self.availability)
 
 
+@dataclass(frozen=True)
+class SparseSSLProbe:
+    """Held-out SSL imputation probe built from the sparse model input only.
+
+    ``values`` are windows of the series *as the model receives it*: zero at
+    every cell the base mask hides. ``availability`` marks the cells that exist
+    in that input, and ``targets`` is a second (historical) mask drawn on top of
+    ``availability``. The probe imputes ``targets`` from the remaining
+    conditioning cells and scores them against the sparse input's own values.
+
+    Dense ground truth is never an input, and ``__post_init__`` rejects any
+    window that carries a nonzero value at a base-hidden cell, so a dense array
+    cannot be passed in by mistake.
+    """
+
+    values: np.ndarray
+    availability: np.ndarray
+    targets: np.ndarray
+    n_draws: int = 2
+
+    def __post_init__(self) -> None:
+        prepare_availability(self.values, self.targets, self.availability)
+        values = np.asarray(self.values)
+        availability = np.asarray(self.availability, dtype=bool)
+        if not np.isfinite(values[availability]).all():
+            raise ValueError("available probe values must be finite")
+        if np.any(values[~availability] != 0):
+            raise ValueError(
+                "SparseSSLProbe values must be zero at base-hidden cells; got "
+                "nonzero values there (dense data must never reach this probe)"
+            )
+        if self.n_draws < 1:
+            raise ValueError("n_draws must be positive")
+
+    @property
+    def conditioning(self) -> np.ndarray:
+        return np.asarray(self.availability, dtype=bool) & ~np.asarray(
+            self.targets, dtype=bool
+        )
+
+
+def build_sparse_ssl_probe(
+    sparse_windows: np.ndarray,
+    availability: np.ndarray,
+    *,
+    donors: np.ndarray | None = None,
+    rate: float,
+    lengths: np.ndarray,
+    rng: np.random.Generator,
+    max_windows: int,
+    n_draws: int = 2,
+    shared_channels: bool = False,
+    min_conditioning_frac: float | None = None,
+    max_draws: int = 8,
+) -> tuple[SparseSSLProbe, dict[str, float | int | bool]]:
+    """Window the sparse input, then hide a *further* historical mask on it.
+
+    ``sparse_windows`` / ``availability`` are windows of the sparse series the
+    model gets as input (``availability`` True where recorded, values zero
+    elsewhere). Each window gets a CSDI historical mask: another window's
+    missingness, circularly shifted, applied to the cells that are available.
+    The mask is rate-capped with :func:`sample_capped_historical_ssl`. Only
+    sparse arrays enter, so the dense series cannot influence the probe.
+    """
+    sparse_windows = np.asarray(sparse_windows)
+    availability = np.asarray(availability, dtype=bool)
+    if sparse_windows.shape != availability.shape or sparse_windows.ndim != 3:
+        raise ValueError("sparse_windows and availability must be (N, L, C)")
+    if max_windows < 1:
+        raise ValueError("max_windows must be positive")
+    if np.any(sparse_windows[~availability] != 0):
+        raise ValueError(
+            "sparse_windows must be zero at base-hidden cells (sparse input only)"
+        )
+    masks = MaskSampler(availability, donors=donors, shared_channels=shared_channels)
+    targets, info = sample_capped_historical_ssl(
+        masks,
+        np.arange(len(availability)),
+        rate=rate,
+        lengths=lengths,
+        rng=rng,
+        min_conditioning_frac=min_conditioning_frac,
+        max_draws=max_draws,
+    )
+    ok = targets.any(axis=(1, 2)) & (availability & ~targets).any(axis=(1, 2))
+    if not ok.any():
+        raise ValueError("No sparse windows with SSL targets and conditioning cells")
+    keep = np.flatnonzero(ok)
+    if len(keep) > max_windows:
+        keep = np.sort(rng.choice(keep, size=max_windows, replace=False))
+    probe = SparseSSLProbe(
+        sparse_windows[keep], availability[keep], targets[keep], n_draws=int(n_draws)
+    )
+    info = {
+        **info,
+        "windows_available": int(len(availability)),
+        "windows_valid": int(ok.sum()),
+        "windows_used": int(len(keep)),
+        "probe_target_frac": float(
+            probe.targets.sum() / max(int(probe.availability.sum()), 1)
+        ),
+    }
+    return probe, info
+
+
+def ssl_probe_loss(
+    model: nn.Module,
+    config: TrainingConfig,
+    probe: SparseSSLProbe,
+    *,
+    seed: int = 0,
+) -> float:
+    """Imputation CRPS of the probe's SSL targets (lower is better).
+
+    Each probe window is imputed with the model from its conditioning cells
+    (``availability & ~targets``) only. The score is the empirical-ensemble CRPS
+    of the ``n_draws`` draws against the sparse input's recorded values at
+    ``targets``; with one draw this is the MAE.
+    """
+    conditioning = probe.conditioning
+    hidden = ~conditioning
+    sparse = np.where(conditioning, np.asarray(probe.values, dtype=np.float64), 0.0)
+    sampler = DDPMSampler(model, config)
+    draws = impute(
+        sparse,
+        sampler,
+        factor=1,
+        mask=hidden,
+        n_samples=int(probe.n_draws),
+        seed=int(seed),
+    )
+    return float(
+        crps(
+            draws,
+            np.asarray(probe.values, dtype=np.float64),
+            mask=np.asarray(probe.targets, dtype=bool),
+        )
+    )
+
+
 type ProbeEvaluator = Callable[[Probe], float]
 type ForecastEvaluator = Callable[[], float]
 # Builds a zero-arg forecast scorer bound to the model being trained.
@@ -1003,6 +1144,9 @@ type ForecastEvaluatorFactory = Callable[[nn.Module, TrainingConfig], ForecastEv
 # Zero-arg DR I-Score loss (lower is better), bound to the model being trained.
 type IScoreEvaluator = Callable[[], float]
 type IScoreEvaluatorFactory = Callable[[nn.Module, TrainingConfig], IScoreEvaluator]
+# Zero-arg sparse-input SSL imputation loss (lower is better).
+type SSLEvaluator = Callable[[], float]
+type SSLEvaluatorFactory = Callable[[nn.Module, TrainingConfig], SSLEvaluator]
 
 
 REWARD_MODES = (
@@ -1012,6 +1156,7 @@ REWARD_MODES = (
     "forecast_probe",
     "forecast_loss",
     "iscore_loss",
+    "ssl_impute_loss",
 )
 PRIOR_MODES = ("informed", "flat")
 REWARD_TRANSFORMS = ("none", "delta")
@@ -1182,6 +1327,10 @@ class BanditMaskController:
       of the recorded validation series. The reward is ``-loss``, so higher is
       better. This mode takes no ``probe``: it reads neither dense ground truth
       nor any artificially masked evaluation cells.
+    - ``ssl_impute_loss``: absolute SSL probe loss, reward ``-loss``. Windows of
+      the *sparse model input* get a further historical mask; the model imputes
+      those cells and the loss is their CRPS (see :class:`SparseSSLProbe`). The
+      dense series is never read, so this mode takes no ``Probe``.
 
     Optional ``easiness_penalty * (1 - rate)`` (skipped for the uniform arm).
 
@@ -1208,6 +1357,8 @@ class BanditMaskController:
     forecast_baseline: float | None = None
     iscore_evaluate: IScoreEvaluator | None = None
     iscore_evaluator_factory: IScoreEvaluatorFactory | None = None
+    ssl_evaluate: SSLEvaluator | None = None
+    ssl_evaluator_factory: SSLEvaluatorFactory | None = None
     arms: tuple[MaskArm, ...] = DEFAULT_FAMILY_ARMS
     rates: tuple[float, ...] = DEFAULT_DISCRETE_RATES
     include_uniform_arm: bool = True
@@ -1253,6 +1404,14 @@ class BanditMaskController:
                 )
             if self.iscore_evaluate is None and self.iscore_evaluator_factory is None:
                 raise ValueError("iscore_loss reward requires an iscore evaluator")
+        elif self.reward_mode == "ssl_impute_loss":
+            if self.probe is not None:
+                raise ValueError(
+                    "ssl_impute_loss takes no Probe: it scores a SparseSSLProbe "
+                    "built from the sparse input, never dense truth"
+                )
+            if self.ssl_evaluate is None and self.ssl_evaluator_factory is None:
+                raise ValueError("ssl_impute_loss reward requires an ssl evaluator")
         elif self.probe is None:
             raise ValueError(f"{self.reward_mode} reward requires a probe")
         if self.alignment_last_params < 0:
@@ -1327,11 +1486,18 @@ class BanditMaskController:
         )
         return sample_with_arm(self.masks, arm, indices, rng, self.lengths)
 
+    def _probe_loss(self, evaluate: ProbeEvaluator) -> float:
+        if self.reward_mode == "ssl_impute_loss":
+            if self.ssl_evaluate is None:
+                raise RuntimeError("ssl_impute_loss reward requires ssl_evaluate")
+            return float(self.ssl_evaluate())
+        return evaluate(self.probe)
+
     def begin(self, evaluate: ProbeEvaluator) -> None:
         if self.reward_mode == "iscore_loss":
             self._last_loss = None
         else:
-            self._last_loss = evaluate(self.probe)
+            self._last_loss = self._probe_loss(evaluate)
         if self.reward_transform == "delta":
             # Score the untrained model so the first burst has something to beat.
             self._prev_score, _, _ = self._score(self._last_loss, 0.0, None)
@@ -1387,7 +1553,7 @@ class BanditMaskController:
         else:
             if self._last_loss is None:
                 raise RuntimeError("call begin() before training")
-            loss = evaluate(self.probe)
+            loss = self._probe_loss(evaluate)
             progress = (self._last_loss - loss) / max(self._last_loss, 1e-12)
         rate = self.theta["rate"]
         family = str(self.theta["family"])
@@ -1696,6 +1862,12 @@ def train_with_bandit[T: nn.Module](
             )
         elif controller.iscore_evaluate is None:
             raise ValueError("iscore_loss reward requires an iscore evaluator")
+
+    if controller is not None and controller.reward_mode == "ssl_impute_loss":
+        if controller.ssl_evaluator_factory is not None:
+            controller.ssl_evaluate = controller.ssl_evaluator_factory(model, config)
+        elif controller.ssl_evaluate is None:
+            raise ValueError("ssl_impute_loss reward requires an ssl evaluator")
 
     if controller is not None and controller.reward_mode in (
         "forecast_probe",
