@@ -171,7 +171,6 @@ def run(args) -> dict:
             combo_drop_rate=float(getattr(args, "combo_drop_rate", 0.0) or 0.0),
             combo_noise_rate=float(getattr(args, "combo_noise_rate", 0.0) or 0.0),
             combo_part_prob=float(getattr(args, "combo_part_prob", 1.0) or 1.0),
-            observed_fraction_target=getattr(args, "target_observed_fraction", None),
             seed=args.seed,
         )
         hidden_time = ~observed
