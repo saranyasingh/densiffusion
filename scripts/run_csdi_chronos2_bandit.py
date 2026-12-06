@@ -9,8 +9,9 @@ Same data and evaluation as ``run_csdi_chronos2_selfsup.py``. Pass
   Default ``--arm-set family``: Bernoulli, CSDI-uniform, gap, historical, mix.
   ``--arm-set rates``: legacy Bernoulli-rate menu (+ optional uniform).
   Reward is selected by ``--reward-mode`` (``probe_loss``, ``probe_progress``,
-  ``grad_alignment``, or ``forecast_probe`` = mix of densify/SSL probe loss with
-  a tiny local-impute → seasonal-naive forecast MAE).
+  ``grad_alignment``, ``forecast_probe`` = mix of densify/SSL probe loss with a
+  tiny local-impute → seasonal-naive forecast MAE, or ``forecast_loss`` = that
+  forecast MAE alone with no SSL mix).
 - ``--mask-strategy even_mix``: same arm menu as bandit, but for every
   training window draw one arm uniformly at random (non-adaptive equal-mix
   control; no Thompson updates).
@@ -170,6 +171,7 @@ def run(args) -> dict:
             combo_drop_rate=float(getattr(args, "combo_drop_rate", 0.0) or 0.0),
             combo_noise_rate=float(getattr(args, "combo_noise_rate", 0.0) or 0.0),
             combo_part_prob=float(getattr(args, "combo_part_prob", 1.0) or 1.0),
+            observed_fraction_target=getattr(args, "target_observed_fraction", None),
             seed=args.seed,
         )
         hidden_time = ~observed
@@ -310,9 +312,9 @@ def run(args) -> dict:
     steps_per_epoch = math.ceil(len(train_windows) / args.batch_size)
     warmup_steps = int(args.warmup_fraction * args.epochs * steps_per_epoch)
     forecast_probe = None
-    if (
-        args.mask_strategy in ("bandit", "replay")
-        and args.reward_mode == "forecast_probe"
+    if args.mask_strategy in ("bandit", "replay") and args.reward_mode in (
+        "forecast_probe",
+        "forecast_loss",
     ):
         forecast_probe = build_forecast_probe(
             args,
@@ -1059,11 +1061,13 @@ def parse_args(argv=None):
             "probe_progress",
             "grad_alignment",
             "forecast_probe",
+            "forecast_loss",
         ),
         default="probe_loss",
         help=(
-            "Bandit reward flag: -probe_loss (default), relative drop, "
-            "grad cosine, or mix of probe loss + tiny local-impute forecast MAE"
+            "Bandit reward: -probe_loss (default), relative drop, grad cosine, "
+            "mix of probe loss + tiny local-impute forecast MAE, or pure "
+            "forecast MAE (forecast_loss)"
         ),
     )
     parser.add_argument(

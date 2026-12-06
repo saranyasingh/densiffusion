@@ -8,7 +8,8 @@ probe. A rate-only menu remains available via ``DiscreteRateBandit``.
 Default reward is absolute probe quality ``-probe_loss``.
 ``reward_mode="probe_progress"`` uses relative drop; ``grad_alignment`` uses
 train–probe gradient cosine; ``forecast_probe`` mixes densify/SSL probe loss
-with a tiny local-impute → seasonal-naive forecast MAE. An optional
+with a tiny local-impute → seasonal-naive forecast MAE; ``forecast_loss`` is
+that forecast MAE alone (no SSL probe mix). An optional
 ``easiness_penalty * (1 - rate)`` can be subtracted. Arm values are tracked
 with discounted means; Thompson sampling picks the next arm, with probability
 ``floor`` of uniform exploration.
@@ -953,6 +954,7 @@ REWARD_MODES = (
     "probe_progress",
     "grad_alignment",
     "forecast_probe",
+    "forecast_loss",
 )
 
 
@@ -1054,6 +1056,7 @@ class BanditMaskController:
     - ``grad_alignment``: train–probe gradient cosine
     - ``forecast_probe``: ``-((1-w)·probe_loss + w·forecast_mae)`` with a tiny
       local-impute + seasonal-naive forecast probe
+    - ``forecast_loss``: ``-forecast_mae`` only (same probe, no SSL mix)
 
     Optional ``easiness_penalty * (1 - rate)`` (skipped for the uniform arm).
     """
@@ -1091,8 +1094,11 @@ class BanditMaskController:
             raise ValueError("alignment_last_params must be nonnegative")
         if not 0.0 <= float(self.forecast_weight) <= 1.0:
             raise ValueError("forecast_weight must be in [0, 1]")
-        if self.reward_mode == "forecast_probe" and self.forecast_probe is None:
-            raise ValueError("forecast_probe reward requires a ForecastProbe")
+        if (
+            self.reward_mode in ("forecast_probe", "forecast_loss")
+            and self.forecast_probe is None
+        ):
+            raise ValueError(f"{self.reward_mode} reward requires a ForecastProbe")
         if self.uniform_prior_strength <= 0:
             raise ValueError("uniform_prior_strength must be positive")
         if self.lengths is None:
@@ -1177,6 +1183,11 @@ class BanditMaskController:
             forecast_loss = float(self.forecast_evaluate())
             weight = float(self.forecast_weight)
             score = -((1.0 - weight) * float(loss) + weight * forecast_loss)
+        elif self.reward_mode == "forecast_loss":
+            if self.forecast_evaluate is None:
+                raise RuntimeError("forecast_loss reward requires forecast_evaluate")
+            forecast_loss = float(self.forecast_evaluate())
+            score = -forecast_loss
         else:
             score = -float(loss)
         reward = score - self.easiness_penalty * easiness
@@ -1444,9 +1455,14 @@ def train_with_bandit[T: nn.Module](
         model.train(training)
         return float(_cosine(train_grad, probe_grad))
 
-    if controller is not None and controller.reward_mode == "forecast_probe":
+    if controller is not None and controller.reward_mode in (
+        "forecast_probe",
+        "forecast_loss",
+    ):
         if controller.forecast_probe is None:
-            raise ValueError("forecast_probe reward requires controller.forecast_probe")
+            raise ValueError(
+                f"{controller.reward_mode} reward requires controller.forecast_probe"
+            )
 
         def _forecast_evaluate(
             _model=model, _config=config, _probe=controller.forecast_probe, _seed=seed

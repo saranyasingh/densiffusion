@@ -514,7 +514,7 @@ def test_reward_is_negative_probe_loss():
     assert controller.history[0]["progress"] == pytest.approx(0.6)
 
 
-def test_forecast_probe_reward_mixes_impute_and_forecast():
+def _forecast_controller(reward_mode, *, forecast_weight=0.5, forecast_mae=0.8):
     rng = np.random.default_rng(0)
     available = rng.random((12, 16, 2)) < 0.8
     values = np.where(available, rng.standard_normal(available.shape), 0.0)
@@ -541,10 +541,10 @@ def test_forecast_probe_reward_mixes_impute_and_forecast():
         masks,
         probe,
         burst_batches=2,
-        reward_mode="forecast_probe",
+        reward_mode=reward_mode,
         forecast_probe=forecast,
-        forecast_weight=0.25,
-        forecast_evaluate=lambda: 0.8,
+        forecast_weight=forecast_weight,
+        forecast_evaluate=lambda: forecast_mae,
         rates=(0.25, 0.5),
         include_uniform_arm=False,
         policy=DiscreteRateBandit((0.25, 0.5), include_uniform=False, floor=0.0),
@@ -552,6 +552,11 @@ def test_forecast_probe_reward_mixes_impute_and_forecast():
     )
     controller._set(0, explored=False)
     controller._last_loss = 1.0
+    return controller
+
+
+def test_forecast_probe_reward_mixes_impute_and_forecast():
+    controller = _forecast_controller("forecast_probe", forecast_weight=0.25)
 
     def evaluate(_probe):
         return 0.4
@@ -559,6 +564,18 @@ def test_forecast_probe_reward_mixes_impute_and_forecast():
     controller.on_step(2, evaluate)
     # -(0.75*0.4 + 0.25*0.8) = -0.5
     assert controller.history[0]["reward"] == pytest.approx(-0.5)
+    assert controller.history[0]["forecast_loss"] == pytest.approx(0.8)
+    assert controller.history[0]["probe_loss"] == pytest.approx(0.4)
+
+
+def test_forecast_loss_reward_ignores_ssl_probe_loss():
+    controller = _forecast_controller("forecast_loss", forecast_mae=0.8)
+
+    def evaluate(_probe):
+        return 0.4
+
+    controller.on_step(2, evaluate)
+    assert controller.history[0]["reward"] == pytest.approx(-0.8)
     assert controller.history[0]["forecast_loss"] == pytest.approx(0.8)
     assert controller.history[0]["probe_loss"] == pytest.approx(0.4)
 
