@@ -15,6 +15,13 @@
 # Default preset is Beijing air (natural missingness). Pass one flag, or both
 # to run back to back. Extra args go to scripts/run_csdi_chronos2_bandit.py.
 #
+# Jobs run with --no-sync (uv must not touch the shared .venv once multiple
+# jobs are running concurrently — relinking it from more than one job at once
+# races over NFS and corrupts it with "Stale file handle" / "Directory not
+# empty" errors). Always rerun `uv sync` below on a login node first if
+# dependencies change, and avoid submitting overlapping jobs right after a
+# dependency change until that sync has finished.
+#
 # One-time setup on a login node (needs internet):
 #   uv sync --extra research --extra chronos
 #   mkdir -p logs
@@ -105,8 +112,8 @@ for strategy in "${STRATEGIES[@]}"; do
     esac
     output="${OUTPUT_ROOT}/${PRESET}_impute_${name}_${JOB}"
     echo "=== ${name} masking -> ${output}"
-    # --frozen avoids multi-job .venv races if other jobs are running.
-    uv run --frozen --extra research --extra chronos python \
+    # --no-sync avoids multi-job .venv races if other jobs are running.
+    uv run --no-sync python \
         scripts/run_csdi_chronos2_bandit.py \
         --preset "$PRESET" \
         --data "$DATA" \
