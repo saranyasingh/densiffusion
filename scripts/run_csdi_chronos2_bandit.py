@@ -10,8 +10,12 @@ Same data and evaluation as ``run_csdi_chronos2_selfsup.py``. Pass
   ``--arm-set rates``: legacy Bernoulli-rate menu (+ optional uniform).
   Reward is selected by ``--reward-mode`` (``probe_loss``, ``probe_progress``,
   ``grad_alignment``, ``forecast_probe`` = mix of densify/SSL probe loss with a
-  tiny local-impute → seasonal-naive forecast MAE, or ``forecast_loss`` = that
-  forecast MAE alone with no SSL mix).
+  tiny local-impute → seasonal-naive forecast MAE, or ``forecast_loss`` = Chronos
+  forecast gain: Chronos-2 is trained (full weights, no LoRA) once on the sparse
+  training split, then
+  at every reward step forecasts validation origins from the sparse context plus
+  the current CSDI imputations; reward = MAE(sparse context) − MAE(sparse +
+  imputed). No SSL mix and no mask is applied).
 - ``--mask-strategy even_mix``: same arm menu as bandit, but for every
   training window draw one arm uniformly at random (non-adaptive equal-mix
   control; no Thompson updates).
@@ -72,6 +76,11 @@ from densiffusion.bandit_masking import (
     sample_even_mix,
     train_with_bandit,
 )
+from densiffusion.chronos_probe import (
+    ChronosProbe,
+    chronos_probe_mae,
+    chronos_sparse_mae,
+)
 from densiffusion.data import make_windows, split_data
 from densiffusion.fx import (
     ARTIFICIAL_PATTERN_MODES,
@@ -81,6 +90,7 @@ from densiffusion.fx import (
     fit_normalizer,
     linear_fill,
     load_multivariate_dataset,
+    to_chronos_frame,
 )
 from densiffusion.metrics import crps
 from densiffusion.samplers import DDPMSampler
@@ -93,8 +103,12 @@ if str(_SCRIPTS) not in sys.path:
 import run_csdi_chronos2_selfsup as selfsup  # noqa: E402
 from run_csdi_chronos2 import (  # noqa: E402
     SPLITS,
+    chronos_forecast,
+    finetune_chronos,
     imputation_skip_summary,
     impute_series,
+    load_chronos,
+    step_delta,
     windowed_masks,
     write_json,
 )
@@ -311,10 +325,7 @@ def run(args) -> dict:
     steps_per_epoch = math.ceil(len(train_windows) / args.batch_size)
     warmup_steps = int(args.warmup_fraction * args.epochs * steps_per_epoch)
     forecast_probe = None
-    if args.mask_strategy in ("bandit", "replay") and args.reward_mode in (
-        "forecast_probe",
-        "forecast_loss",
-    ):
+    if args.mask_strategy in ("bandit", "replay") and args.reward_mode == "forecast_probe":
         forecast_probe = build_forecast_probe(
             args,
             dense_n=dense_n,
@@ -323,6 +334,26 @@ def run(args) -> dict:
             n_val=n_val,
             n_channels=n_channels,
         )
+    chronos_probe = None
+    forecast_baseline = None
+    forecast_factory = None
+    if args.mask_strategy in ("bandit", "replay") and args.reward_mode == "forecast_loss":
+        chronos_probe, forecast_baseline = build_chronos_probe(
+            args,
+            dense_n=dense_n,
+            observed=observed,
+            n_train=n_train,
+            n_val=n_val,
+            n_channels=n_channels,
+            channels=channels,
+            series_start=np.datetime64(meta["start"]),
+            series_freq=meta.get("freq", "D"),
+            item_id=meta.get("item_id", "series"),
+        )
+
+        def forecast_factory(_model, _config, _probe=chronos_probe, _seed=args.seed):
+            return lambda: chronos_probe_mae(_model, _config, _probe, seed=_seed + 41)
+
     controller = None
     fixed_theta = None
     even_mix_arms = None
@@ -400,6 +431,8 @@ def run(args) -> dict:
             alignment_last_params=args.alignment_last_params,
             forecast_probe=forecast_probe,
             forecast_weight=float(args.forecast_weight),
+            forecast_evaluator_factory=forecast_factory,
+            forecast_baseline=forecast_baseline,
             arms=policy.arms,
             rates=tuple(args.discrete_rates),
             include_uniform_arm=args.include_uniform_arm,
@@ -551,6 +584,16 @@ def run(args) -> dict:
             ssl_eval_mask=ssl_eval,
             natural_missing=natural_missing,
         )
+        if score_base:
+            # ``imputation.csdi_crps`` above is scored against the zero-filled
+            # ``full_n``; add CRPS on base-missing cells vs dense truth.
+            add_base_crps(
+                results,
+                args.output / "imputed.npz",
+                dense_n=dense_n,
+                observed=observed,
+                test_start=n_train + n_val,
+            )
     if args.mask_strategy in ("bandit", "replay", "even_mix"):
         family_label = {
             "family": "family_menu",
@@ -611,6 +654,19 @@ def run(args) -> dict:
             "season": int(forecast_probe.season),
             "window": int(forecast_probe.window),
         }
+    if chronos_probe is not None:
+        results["ssl_masks"]["chronos_probe"] = {
+            "origins": list(chronos_probe.origins),
+            "channels": list(chronos_probe.channels),
+            "context": int(chronos_probe.context),
+            "horizon": int(chronos_probe.horizon),
+            "window": int(chronos_probe.window),
+            "sparse_baseline_mae": forecast_baseline,
+            "chronos_trained": not bool(args.skip_finetune),
+            "chronos_train_mode": "full",
+            "chronos_steps": int(args.chronos_steps),
+            "reward": "sparse_baseline_mae - mae(sparse + current CSDI imputations)",
+        }
     if controller is not None:
         results["ssl_masks"]["arms"] = [
             {
@@ -652,6 +708,113 @@ def run(args) -> dict:
     except Exception as exc:  # plotting is best-effort
         LOGGER.warning("Skipping result plots (%s)", exc)
     return results
+
+
+def build_chronos_probe(
+    args,
+    *,
+    dense_n,
+    observed,
+    n_train,
+    n_val,
+    n_channels,
+    channels,
+    series_start,
+    series_freq,
+    item_id,
+) -> tuple[ChronosProbe, float]:
+    """Train Chronos-2 (full weights) on the sparse train split; return probe + sparse MAE.
+
+    Chronos sees only observed training cells (NaN holes), never validation
+    futures, so scoring forecasts at validation origins is held-out. Values are
+    per-channel normalized so the MAE (and bandit reward) is on a ~unit scale.
+    """
+    horizon = int(getattr(args, "forecast_horizon", None) or args.horizon)
+    context = int(args.context)
+    # CSDI imputes the context in windows; a short context uses one shorter window.
+    window = min(int(args.window_length), context)
+    n_origins = int(getattr(args, "forecast_probe_origins", 3) or 3)
+    n_channels_probe = int(getattr(args, "forecast_probe_channels", 4) or 4)
+    lo = max(n_train, context)
+    hi = n_train + n_val - horizon
+    if hi <= lo:
+        raise ValueError("validation split too short for chronos probe origins")
+    rng = np.random.default_rng([args.seed, 11])
+    n_origins = min(n_origins, hi - lo)
+    origins = tuple(
+        int(x)
+        for x in np.sort(rng.choice(np.arange(lo, hi), size=n_origins, replace=False))
+    )
+    n_channels_probe = min(n_channels_probe, n_channels)
+    probe_channels = tuple(
+        int(x)
+        for x in np.sort(rng.choice(n_channels, size=n_channels_probe, replace=False))
+    )
+
+    pipeline = load_chronos(args.chronos_model, args.device)
+    if args.skip_finetune:
+        LOGGER.info("Chronos probe: zero-shot (--skip-finetune)")
+    else:
+        sparse_train = np.where(
+            observed[:, :n_train], dense_n[:, :n_train], np.nan
+        )
+        LOGGER.info(
+            "Chronos probe: full-weight training on sparse train split (%d steps)",
+            args.chronos_steps,
+        )
+        # Full-weight training of Chronos-2 (no LoRA adapters), whatever
+        # --finetune-mode says; that flag only applies to the disabled final eval.
+        probe_args = argparse.Namespace(**{**vars(args), "finetune_mode": "full"})
+        pipeline = finetune_chronos(
+            pipeline,
+            to_chronos_frame(
+                sparse_train,
+                channels=channels,
+                start=series_start,
+                freq=series_freq,
+                item_id=item_id,
+                step=1,
+            ),
+            channels=channels,
+            prediction_length=horizon,
+            output_dir=args.output / "chronos_probe",
+            args=probe_args,
+        )
+    delta = step_delta(series_freq)
+
+    def forecaster(context_values: np.ndarray, origin: int) -> np.ndarray:
+        quantiles = chronos_forecast(
+            pipeline,
+            context_values,
+            channels=channels,
+            prediction_length=horizon,
+            step=1,
+            start=series_start + (origin - context) * delta,
+            freq=series_freq,
+            item_id=item_id,
+            validate_inputs=not bool(np.isnan(context_values).any()),
+        )
+        return quantiles[0.5]
+
+    probe = ChronosProbe(
+        values=dense_n,
+        observed=observed,
+        origins=origins,
+        channels=probe_channels,
+        context=context,
+        horizon=horizon,
+        window=window,
+        forecaster=forecaster,
+    )
+    baseline = chronos_sparse_mae(probe)
+    LOGGER.info(
+        "Chronos probe: %d origins, %d channels, sparse-context MAE=%.6g "
+        "(reward = this minus MAE with current CSDI imputations)",
+        len(origins),
+        len(probe_channels),
+        baseline,
+    )
+    return probe, baseline
 
 
 def build_forecast_probe(
@@ -832,6 +995,40 @@ def build_probe(
     return Probe(dense[idx], targets[idx], availability), kind
 
 
+def add_base_crps(
+    results: dict,
+    imputed_path: Path,
+    *,
+    dense_n,
+    observed,
+    test_start: int,
+) -> dict[str, float | int]:
+    """Add ``base_{all,test}_{csdi,linear}_crps`` vs dense ground truth.
+
+    Same keys as the ``--impute-only`` path (``score_imputation``). Uses the CSDI
+    draws and linear fill that ``run_imputation_and_forecast`` saved to
+    ``imputed_path``. ``dense_n`` is the fully observed series (normalized);
+    scoring is on the base-missing cells ``~observed``.
+    """
+    with np.load(imputed_path, allow_pickle=False) as payload:
+        draws, linear = payload["draws_norm"], payload["linear_norm"]
+    truth = np.asarray(dense_n, dtype=np.float64)
+    hidden = ~np.asarray(observed, dtype=bool)
+    test = np.zeros(hidden.shape, dtype=bool)
+    test[:, test_start:] = True
+    added: dict[str, float | int] = {}
+    for region, mask in (("all", hidden), ("test", hidden & test)):
+        if not mask.any():
+            continue
+        added[f"base_{region}_csdi_crps"] = float(crps(draws[None], truth, mask=mask))
+        added[f"base_{region}_linear_crps"] = float(
+            crps(linear[:, None], truth, mask=mask)
+        )
+        added[f"base_{region}_n_cells"] = int(mask.sum())
+    results["imputation"].update(added)
+    return added
+
+
 def score_imputation(
     args,
     sampler,
@@ -964,7 +1161,7 @@ def plot_history(history: list[dict], path: Path) -> None:
         ("rate", "mask rate (NaN=uniform)"),
         ("historical_prob", "historical probability"),
         ("probe_loss", "probe loss"),
-        ("forecast_loss", "forecast probe MAE"),
+        ("forecast_loss", "forecast probe MAE (imputed context)"),
         ("progress", "probe progress"),
         ("reward", "bandit reward"),
     ]
@@ -1065,8 +1262,11 @@ def parse_args(argv=None):
         default="probe_loss",
         help=(
             "Bandit reward: -probe_loss (default), relative drop, grad cosine, "
-            "mix of probe loss + tiny local-impute forecast MAE, or pure "
-            "forecast MAE (forecast_loss)"
+            "mix of probe loss + tiny local-impute seasonal-naive forecast MAE, "
+            "or forecast_loss: Chronos-2 (trained once, full weights, no LoRA, "
+            "on the sparse train split) forecast gain from adding current CSDI "
+            "imputations to the "
+            "sparse context (uses --chronos-* flags; --skip-finetune = zero-shot)"
         ),
     )
     parser.add_argument(
@@ -1132,13 +1332,13 @@ def parse_args(argv=None):
     parser.add_argument(
         "--uniform-prior-strength",
         type=float,
-        default=5.0,
+        default=2.0,
         help="Pseudo-count strength on the uniform arm when prefer-uniform-prior",
     )
     parser.add_argument(
         "--uniform-prior-advantage",
         type=float,
-        default=0.1,
+        default=0.02,
         help="Prior mean advantage of uniform vs other arms (reward units)",
     )
     parser.add_argument("--discount", type=float, default=0.95)

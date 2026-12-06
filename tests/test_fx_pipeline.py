@@ -87,6 +87,33 @@ def test_mixed_observation_mask_has_blocks_and_channel_variation():
     np.testing.assert_array_equal(observed, again)
 
 
+def test_mixed_observation_mask_can_match_target_density():
+    target = 0.43633477798053527
+    observed0 = mixed_observation_mask(
+        240,
+        8,
+        block_length=12,
+        observe_length=12,
+        gap_rate=0.25,
+        channel_specific=1.0,
+        observed_fraction_target=target,
+        seed=0,
+    )
+    observed1 = mixed_observation_mask(
+        240,
+        8,
+        block_length=12,
+        observe_length=12,
+        gap_rate=0.25,
+        channel_specific=1.0,
+        observed_fraction_target=target,
+        seed=1,
+    )
+    assert observed0.mean() == pytest.approx(target, abs=1 / observed0.size)
+    assert observed1.mean() == pytest.approx(target, abs=1 / observed1.size)
+    assert not np.array_equal(observed0, observed1)
+
+
 def _assert_pattern_mask(observed: np.ndarray, length: int, channels: int) -> None:
     assert observed.shape == (1, length, channels)
     assert observed.dtype == bool
@@ -116,6 +143,25 @@ def test_artificial_pattern_masks_shape_endpoints_and_seed(mode):
     _assert_pattern_mask(observed, length, channels)
     again = artificial_observation_mask(length, channels, mode=mode, **kwargs)
     np.testing.assert_array_equal(observed, again)
+
+
+def test_artificial_pattern_can_fix_density_across_seeds():
+    target = 0.43633477798053527
+    kwargs = dict(
+        mode="mixed",
+        block_length=12,
+        observe_length=12,
+        gap_rate=0.1,
+        channel_specific=0.35,
+        observed_fraction_target=target,
+    )
+    observed0 = artificial_observation_mask(336, 6, seed=0, **kwargs)
+    observed1 = artificial_observation_mask(336, 6, seed=1, **kwargs)
+    _assert_pattern_mask(observed0, 336, 6)
+    _assert_pattern_mask(observed1, 336, 6)
+    assert observed0.mean() == pytest.approx(target, abs=1 / observed0.size)
+    assert observed1.mean() == pytest.approx(target, abs=1 / observed1.size)
+    assert not np.array_equal(observed0, observed1)
 
 
 def test_channel_mask_varies_across_channels():

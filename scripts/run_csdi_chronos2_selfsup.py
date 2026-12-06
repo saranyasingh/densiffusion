@@ -111,6 +111,7 @@ PRESETS = {
         "missing_mode": "mixed",
         "mixed_gap_rate": 0.1,
         "mixed_channel_specific": 0.35,
+        "target_observed_fraction": 0.43633477798053527,
     },
     "electricity_channel": {
         **_ELECTRICITY_COMMON,
@@ -188,6 +189,7 @@ PRESETS = {
         "missing_mode": "mixed_seasonal",
         "mixed_gap_rate": 0.1,
         "mixed_channel_specific": 0.35,
+        "target_observed_fraction": 0.43633477798053527,
         "mask_period": 24,
         "seasonal_hide_weekends": True,
     },
@@ -197,6 +199,7 @@ PRESETS = {
         "missing_mode": "mixed_burst",
         "mixed_gap_rate": 0.1,
         "mixed_channel_specific": 0.35,
+        "target_observed_fraction": 0.43633477798053527,
         "burst_rate": 0.1,
     },
     # Intel Lab temps @ 1 min: natural ~50% missing, SSL rate from random Sweep B.
@@ -911,6 +914,7 @@ def run(args) -> dict:
             combo_drop_rate=float(getattr(args, "combo_drop_rate", 0.0) or 0.0),
             combo_noise_rate=float(getattr(args, "combo_noise_rate", 0.0) or 0.0),
             combo_part_prob=float(getattr(args, "combo_part_prob", 1.0) or 1.0),
+            observed_fraction_target=getattr(args, "target_observed_fraction", None),
             seed=args.seed,
         )
         hidden_time = ~observed
@@ -1342,6 +1346,15 @@ def parse_args(argv=None):
         type=float,
         default=None,
         help="Keep-prob for each part of a composite missing mode",
+    )
+    parser.add_argument(
+        "--target-observed-fraction",
+        type=float,
+        default=None,
+        help=(
+            "If set, post-adjust artificial patterned masks to this observed "
+            "fraction while preserving gap structure as much as possible"
+        ),
     )
     parser.add_argument(
         "--natural-missing",

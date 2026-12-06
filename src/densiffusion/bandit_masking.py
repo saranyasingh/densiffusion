@@ -281,8 +281,8 @@ def load_replay_schedule(path: Path | str) -> tuple[dict, ...]:
 def informed_uniform_priors(
     arms: Sequence[MaskArm],
     *,
-    strength: float = 5.0,
-    advantage: float = 0.1,
+    strength: float = 2.0,
+    advantage: float = 0.02,
     other_strength: float = 1.0,
     preferred_family: str = "uniform",
 ) -> tuple[np.ndarray, np.ndarray]:
@@ -800,8 +800,8 @@ class DiscreteMaskBandit:
         prior_strength: float | Sequence[float] = 1.0,
         prefer_uniform: bool = True,
         preferred_family: str = "uniform",
-        uniform_prior_strength: float = 5.0,
-        uniform_prior_advantage: float = 0.1,
+        uniform_prior_strength: float = 2.0,
+        uniform_prior_advantage: float = 0.02,
     ) -> None:
         arms = tuple(arms)
         if not arms:
@@ -910,8 +910,8 @@ class DiscreteRateBandit(DiscreteMaskBandit):
         prior_mean: float | Sequence[float] = 0.0,
         prior_strength: float | Sequence[float] = 1.0,
         prefer_uniform: bool = True,
-        uniform_prior_strength: float = 5.0,
-        uniform_prior_advantage: float = 0.1,
+        uniform_prior_strength: float = 2.0,
+        uniform_prior_advantage: float = 0.02,
     ) -> None:
         rates = tuple(float(r) for r in rates)
         if not rates or any(not 0.0 < r < 1.0 for r in rates):
@@ -947,6 +947,8 @@ class Probe:
 
 type ProbeEvaluator = Callable[[Probe], float]
 type ForecastEvaluator = Callable[[], float]
+# Builds a zero-arg forecast scorer bound to the model being trained.
+type ForecastEvaluatorFactory = Callable[[nn.Module, TrainingConfig], ForecastEvaluator]
 
 
 REWARD_MODES = (
@@ -1056,7 +1058,11 @@ class BanditMaskController:
     - ``grad_alignment``: train–probe gradient cosine
     - ``forecast_probe``: ``-((1-w)·probe_loss + w·forecast_mae)`` with a tiny
       local-impute + seasonal-naive forecast probe
-    - ``forecast_loss``: ``-forecast_mae`` only (same probe, no SSL mix)
+    - ``forecast_loss``: forecast MAE only, no SSL mix. With
+      ``forecast_evaluator_factory`` (Chronos probe) the evaluator forecasts from
+      the sparse context plus current CSDI imputations and, when
+      ``forecast_baseline`` (MAE from the sparse context alone) is set, the
+      reward is the gain ``baseline - mae``; otherwise it is ``-mae``.
 
     Optional ``easiness_penalty * (1 - rate)`` (skipped for the uniform arm).
     """
@@ -1071,12 +1077,14 @@ class BanditMaskController:
     forecast_probe: ForecastProbe | None = None
     forecast_weight: float = 0.5
     forecast_evaluate: ForecastEvaluator | None = None
+    forecast_evaluator_factory: ForecastEvaluatorFactory | None = None
+    forecast_baseline: float | None = None
     arms: tuple[MaskArm, ...] = DEFAULT_FAMILY_ARMS
     rates: tuple[float, ...] = DEFAULT_DISCRETE_RATES
     include_uniform_arm: bool = True
     prefer_uniform_prior: bool = True
-    uniform_prior_strength: float = 5.0
-    uniform_prior_advantage: float = 0.1
+    uniform_prior_strength: float = 2.0
+    uniform_prior_advantage: float = 0.02
     lengths: np.ndarray | None = None
     policy: DiscreteMaskBandit | None = None
     seed: int = 0
@@ -1094,11 +1102,20 @@ class BanditMaskController:
             raise ValueError("alignment_last_params must be nonnegative")
         if not 0.0 <= float(self.forecast_weight) <= 1.0:
             raise ValueError("forecast_weight must be in [0, 1]")
+        has_factory = (
+            self.reward_mode == "forecast_loss"
+            and self.forecast_evaluator_factory is not None
+        )
         if (
             self.reward_mode in ("forecast_probe", "forecast_loss")
             and self.forecast_probe is None
+            and not has_factory
         ):
             raise ValueError(f"{self.reward_mode} reward requires a ForecastProbe")
+        if self.forecast_baseline is not None and not np.isfinite(
+            self.forecast_baseline
+        ):
+            raise ValueError("forecast_baseline must be finite")
         if self.uniform_prior_strength <= 0:
             raise ValueError("uniform_prior_strength must be positive")
         if self.lengths is None:
@@ -1187,7 +1204,11 @@ class BanditMaskController:
             if self.forecast_evaluate is None:
                 raise RuntimeError("forecast_loss reward requires forecast_evaluate")
             forecast_loss = float(self.forecast_evaluate())
-            score = -forecast_loss
+            score = (
+                -forecast_loss
+                if self.forecast_baseline is None
+                else float(self.forecast_baseline) - forecast_loss
+            )
         else:
             score = -float(loss)
         reward = score - self.easiness_penalty * easiness
@@ -1205,6 +1226,9 @@ class BanditMaskController:
                 "uniform": bool(self.theta["uniform"]),
                 "probe_loss": float(loss),
                 "forecast_loss": forecast_loss,
+                "forecast_baseline": None
+                if forecast_loss is None or self.forecast_baseline is None
+                else float(self.forecast_baseline),
                 "progress": float(progress),
                 "easiness": float(easiness),
                 "alignment": None if alignment is None else float(alignment),
@@ -1462,17 +1486,29 @@ def train_with_bandit[T: nn.Module](
         "forecast_probe",
         "forecast_loss",
     ):
-        if controller.forecast_probe is None:
-            raise ValueError(
-                f"{controller.reward_mode} reward requires controller.forecast_probe"
+        if (
+            controller.reward_mode == "forecast_loss"
+            and controller.forecast_evaluator_factory is not None
+        ):
+            controller.forecast_evaluate = controller.forecast_evaluator_factory(
+                model, config
             )
+        else:
+            if controller.forecast_probe is None:
+                raise ValueError(
+                    f"{controller.reward_mode} reward requires "
+                    "controller.forecast_probe"
+                )
 
-        def _forecast_evaluate(
-            _model=model, _config=config, _probe=controller.forecast_probe, _seed=seed
-        ) -> float:
-            return forecast_probe_mae(_model, _config, _probe, seed=_seed + 41)
+            def _forecast_evaluate(
+                _model=model,
+                _config=config,
+                _probe=controller.forecast_probe,
+                _seed=seed,
+            ) -> float:
+                return forecast_probe_mae(_model, _config, _probe, seed=_seed + 41)
 
-        controller.forecast_evaluate = _forecast_evaluate
+            controller.forecast_evaluate = _forecast_evaluate
 
     final: dict = {}
     global_step = 0

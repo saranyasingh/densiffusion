@@ -208,6 +208,84 @@ def _finalize_observed(hidden: np.ndarray, *, name: str) -> np.ndarray:
     return observed
 
 
+def _match_observed_fraction(
+    observed: np.ndarray,
+    *,
+    target: float,
+    rng: np.random.Generator,
+    name: str,
+) -> np.ndarray:
+    """Adjust a structured mask to a target observed fraction.
+
+    The seed still decides the gap geometry; this only nudges the total observed
+    mass by shrinking or extending gap boundaries before falling back to any
+    interior cell. Endpoints stay observed.
+    """
+    if not 0.0 < target < 1.0:
+        raise ValueError("target observed fraction must be in (0, 1)")
+    observed = np.asarray(observed, dtype=bool)
+    if observed.ndim != 3 or observed.shape[0] != 1:
+        raise ValueError(f"{name} observed mask must have shape (1, length, channels)")
+    out = observed.copy()
+    _, length, channels = out.shape
+    if length < 3:
+        raise ValueError(f"{name} mask needs length >= 3 for density matching")
+
+    target_n = int(np.rint(target * out.size))
+    target_n = max(channels * 2, min(target_n, out.size - 1))
+    current_n = int(out.sum())
+    if current_n == target_n:
+        return out
+
+    obs = out[0]
+    prev_obs = np.zeros_like(obs)
+    next_obs = np.zeros_like(obs)
+    prev_obs[1:] = obs[:-1]
+    next_obs[:-1] = obs[1:]
+    hidden = ~obs
+    boundary_hidden = hidden & (prev_obs | next_obs)
+    boundary_observed = obs & (~prev_obs | ~next_obs)
+    boundary_observed[0, :] = False
+    boundary_observed[-1, :] = False
+    boundary_hidden[0, :] = False
+    boundary_hidden[-1, :] = False
+
+    delta = target_n - current_n
+    if delta > 0:
+        candidates = np.flatnonzero(boundary_hidden.reshape(-1))
+        if candidates.size < delta:
+            interior_hidden = hidden.copy()
+            interior_hidden[0, :] = False
+            interior_hidden[-1, :] = False
+            candidates = np.flatnonzero(interior_hidden.reshape(-1))
+        if candidates.size < delta:
+            raise ValueError(f"{name} mask cannot reach target observed fraction")
+        chosen = rng.choice(candidates, size=delta, replace=False)
+        flat = out.reshape(-1)
+        flat[chosen] = True
+    else:
+        need_hide = -delta
+        candidates = np.flatnonzero(boundary_observed.reshape(-1))
+        if candidates.size < need_hide:
+            interior_observed = obs.copy()
+            interior_observed[0, :] = False
+            interior_observed[-1, :] = False
+            candidates = np.flatnonzero(interior_observed.reshape(-1))
+        if candidates.size < need_hide:
+            raise ValueError(f"{name} mask cannot reach target observed fraction")
+        chosen = rng.choice(candidates, size=need_hide, replace=False)
+        flat = out.reshape(-1)
+        flat[chosen] = False
+
+    out[0, 0, :] = True
+    out[0, -1, :] = True
+    if not out.any() or out.all():
+        raise ValueError(f"{name} target fraction removed all variation")
+    if (out.sum(axis=(1, 2)) < 2).any():
+        raise ValueError(f"{name} target fraction removed too many observed cells")
+    return out
+
+
 def _paint_gap_runs(
     hidden: np.ndarray,
     *,
@@ -238,6 +316,7 @@ def mixed_observation_mask(
     gap_rate: float = 0.2,
     gap_lengths: np.ndarray | Sequence[int] | None = None,
     channel_specific: float = 0.5,
+    observed_fraction_target: float | None = None,
     seed: int = 0,
 ) -> np.ndarray:
     """Artificial missingness mixing shared blocks and irregular gaps.
@@ -287,7 +366,15 @@ def mixed_observation_mask(
                     lengths=lengths,
                     rng=rng,
                 )
-    return _finalize_observed(hidden, name="mixed")
+    observed = _finalize_observed(hidden, name="mixed")
+    if observed_fraction_target is not None:
+        observed = _match_observed_fraction(
+            observed,
+            target=float(observed_fraction_target),
+            rng=rng,
+            name="mixed",
+        )
+    return observed
 
 
 def channel_observation_mask(
@@ -591,6 +678,7 @@ def artificial_observation_mask(
     combo_drop_rate: float = 0.0,
     combo_noise_rate: float = 0.0,
     combo_part_prob: float = 1.0,
+    observed_fraction_target: float | None = None,
     seed: int = 0,
 ) -> np.ndarray:
     """Dispatch to patterned artificial observation masks (True = keep).
@@ -637,13 +725,21 @@ def artificial_observation_mask(
         if len(masks) == 1
         else combine_observation_masks(*masks, name=mode)
     )
-    return jitter_observation_mask(
+    observed = jitter_observation_mask(
         observed,
         drop_rate=combo_drop_rate,
         noise_rate=combo_noise_rate,
         seed=seed + 113,
         name=f"{mode}_jitter" if (combo_drop_rate or combo_noise_rate) else mode,
     )
+    if observed_fraction_target is not None:
+        observed = _match_observed_fraction(
+            observed,
+            target=float(observed_fraction_target),
+            rng=np.random.default_rng(seed + 127),
+            name=mode,
+        )
+    return observed
 
 
 def sample_ssl_target_mask(
