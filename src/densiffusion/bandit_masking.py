@@ -802,10 +802,22 @@ class DiscreteMaskBandit:
         preferred_family: str = "uniform",
         uniform_prior_strength: float = 2.0,
         uniform_prior_advantage: float = 0.02,
+        empirical_prior: bool = False,
+        auto_noise: bool = False,
+        min_noise: float = 1e-8,
     ) -> None:
+        """``empirical_prior``: every arm's prior mean tracks the discounted mean
+        of *all* observed rewards (warmup included), so an unpulled arm looks
+        average rather than optimistic or pessimistic, and the prior follows
+        reward drift during training. ``auto_noise``: the Thompson variance
+        ``noise`` is replaced by the discounted variance of observed rewards
+        once at least two have been seen.
+        """
         arms = tuple(arms)
         if not arms:
             raise ValueError("arms must be nonempty")
+        if min_noise <= 0:
+            raise ValueError("min_noise must be positive")
         if not 0.0 < discount <= 1.0:
             raise ValueError("discount must be in (0, 1]")
         if not 0.0 <= floor <= 1.0:
@@ -848,12 +860,30 @@ class DiscreteMaskBandit:
             raise ValueError("prior_strength must be positive")
         self.prior_mean = mean
         self.prior_strength = strength
+        self.empirical_prior = bool(empirical_prior)
+        self.auto_noise = bool(auto_noise)
+        self.min_noise = float(min_noise)
         self.sum_reward = np.zeros(n, dtype=np.float64)
         self.weight = np.zeros(n, dtype=np.float64)
         self.rewards = np.empty(0)
+        # Discounted pooled statistics over every observed reward (all arms and
+        # warmup), used by ``empirical_prior`` and ``auto_noise``.
+        self._pool_sum = 0.0
+        self._pool_sq = 0.0
+        self._pool_weight = 0.0
+        self._pool_count = 0
 
     def __len__(self) -> int:
         return len(self.arms)
+
+    def observe(self, reward: float) -> None:
+        """Add ``reward`` to the pooled statistics without crediting an arm."""
+        if not np.isfinite(reward):
+            raise ValueError("reward must be finite")
+        self._pool_sum = self._pool_sum * self.discount + float(reward)
+        self._pool_sq = self._pool_sq * self.discount + float(reward) ** 2
+        self._pool_weight = self._pool_weight * self.discount + 1.0
+        self._pool_count += 1
 
     def update(self, arm: int, reward: float) -> None:
         if not np.isfinite(reward):
@@ -866,13 +896,29 @@ class DiscreteMaskBandit:
         self.sum_reward[arm] += float(reward)
         self.weight[arm] += 1.0
         self.rewards = np.append(self.rewards, float(reward))
+        self.observe(reward)
+
+    def current_prior_mean(self) -> np.ndarray:
+        """Per-arm prior mean in use now (pooled mean under ``empirical_prior``)."""
+        if self.empirical_prior and self._pool_weight > 0:
+            pooled = self._pool_sum / self._pool_weight
+            return np.full(len(self.arms), pooled, dtype=np.float64)
+        return self.prior_mean
+
+    def current_noise(self) -> float:
+        """Thompson variance in use now (pooled reward variance if ``auto_noise``)."""
+        if self.auto_noise and self._pool_count >= 2 and self._pool_weight > 0:
+            mean = self._pool_sum / self._pool_weight
+            var = self._pool_sq / self._pool_weight - mean**2
+            return float(max(var, self.min_noise))
+        return self.noise
 
     def propose(self, rng: np.random.Generator) -> tuple[int, bool]:
         """Return arm index and whether it came from the exploration floor."""
         if rng.random() < self.floor:
             return int(rng.integers(0, len(self.arms))), True
         means = self.means()
-        std = np.sqrt(self.noise / (self.weight + self.prior_strength))
+        std = np.sqrt(self.current_noise() / (self.weight + self.prior_strength))
         draw = means + std * rng.standard_normal(len(self.arms))
         return int(np.argmax(draw)), False
 
@@ -881,7 +927,8 @@ class DiscreteMaskBandit:
 
     def means(self) -> np.ndarray:
         """Posterior means with Gaussian priors (fixes unused-arm → 0 bias)."""
-        return (self.sum_reward + self.prior_mean * self.prior_strength) / (
+        prior_mean = self.current_prior_mean()
+        return (self.sum_reward + prior_mean * self.prior_strength) / (
             self.weight + self.prior_strength
         )
 
@@ -912,6 +959,8 @@ class DiscreteRateBandit(DiscreteMaskBandit):
         prefer_uniform: bool = True,
         uniform_prior_strength: float = 2.0,
         uniform_prior_advantage: float = 0.02,
+        empirical_prior: bool = False,
+        auto_noise: bool = False,
     ) -> None:
         rates = tuple(float(r) for r in rates)
         if not rates or any(not 0.0 < r < 1.0 for r in rates):
@@ -930,6 +979,8 @@ class DiscreteRateBandit(DiscreteMaskBandit):
             prefer_uniform=prefer_uniform and include_uniform,
             uniform_prior_strength=uniform_prior_strength,
             uniform_prior_advantage=uniform_prior_advantage,
+            empirical_prior=empirical_prior,
+            auto_noise=auto_noise,
         )
 
 
@@ -958,6 +1009,66 @@ REWARD_MODES = (
     "forecast_probe",
     "forecast_loss",
 )
+PRIOR_MODES = ("informed", "flat")
+REWARD_TRANSFORMS = ("none", "delta")
+
+
+def make_policy(
+    arms: Sequence[MaskArm],
+    *,
+    prior_mode: str = "informed",
+    flat_prior_strength: float = 1.0,
+    noise: float = 0.05,
+    auto_noise: bool = False,
+    discount: float = 0.95,
+    floor: float = 0.1,
+    prefer_uniform: bool = True,
+    preferred_family: str = "uniform",
+    uniform_prior_strength: float = 2.0,
+    uniform_prior_advantage: float = 0.02,
+) -> DiscreteMaskBandit:
+    """Build the Thompson policy for ``prior_mode``.
+
+    ``"flat"``: no arm is favored; all arms share strength
+    ``flat_prior_strength`` and an empirical prior mean (pooled discounted mean
+    of observed rewards). ``"informed"``: legacy preferred-family prior.
+    """
+    if prior_mode not in PRIOR_MODES:
+        raise ValueError(f"prior_mode must be one of {PRIOR_MODES}")
+    if prior_mode == "flat":
+        return DiscreteMaskBandit(
+            arms,
+            discount=discount,
+            floor=floor,
+            noise=noise,
+            prior_mean=np.zeros(len(arms)),
+            prior_strength=np.full(len(arms), float(flat_prior_strength)),
+            prefer_uniform=False,
+            preferred_family=preferred_family,
+            empirical_prior=True,
+            auto_noise=auto_noise,
+        )
+    return DiscreteMaskBandit(
+        arms,
+        discount=discount,
+        floor=floor,
+        noise=noise,
+        prefer_uniform=prefer_uniform,
+        preferred_family=preferred_family,
+        uniform_prior_strength=uniform_prior_strength,
+        uniform_prior_advantage=uniform_prior_advantage,
+        auto_noise=auto_noise,
+    )
+
+
+def _call_or_none(obj, name: str) -> float | None:
+    method = getattr(obj, name, None)
+    return None if method is None else float(method())
+
+
+def _mean_or_none(obj, name: str) -> float | None:
+    method = getattr(obj, name, None)
+    return None if method is None else float(np.mean(method()))
 
 
 @dataclass(frozen=True)
@@ -1065,6 +1176,14 @@ class BanditMaskController:
       reward is the gain ``baseline - mae``; otherwise it is ``-mae``.
 
     Optional ``easiness_penalty * (1 - rate)`` (skipped for the uniform arm).
+
+    ``prior_mode``: ``"informed"`` (legacy; favors ``preferred_family``) or
+    ``"flat"`` (every arm gets strength ``flat_prior_strength`` and a prior mean
+    equal to the pooled mean of all rewards seen so far, warmup included).
+    ``auto_noise`` sets the Thompson variance from the pooled reward variance.
+    ``reward_transform="delta"`` credits each burst with the *change* in its score
+    since the previous burst, which removes the slow training-progress trend
+    that otherwise rewards whichever arm happens to run late.
     """
 
     masks: MaskSampler
@@ -1090,10 +1209,28 @@ class BanditMaskController:
     seed: int = 0
     history: list[dict] = field(default_factory=list)
     replay_schedule: tuple[dict, ...] | None = None
+    prior_mode: str = "informed"
+    flat_prior_strength: float = 1.0
+    noise: float = 0.05
+    auto_noise: bool = False
+    reward_transform: str = "none"
 
     def __post_init__(self) -> None:
         if self.burst_batches < 1:
             raise ValueError("burst_batches must be positive")
+        if self.prior_mode not in PRIOR_MODES:
+            raise ValueError(f"prior_mode must be one of {PRIOR_MODES}")
+        if self.reward_transform not in REWARD_TRANSFORMS:
+            raise ValueError(f"reward_transform must be one of {REWARD_TRANSFORMS}")
+        if self.reward_transform == "delta" and self.reward_mode in (
+            "grad_alignment",
+            "probe_progress",
+        ):
+            raise ValueError(
+                f"reward_transform='delta' is meaningless for {self.reward_mode}"
+            )
+        if self.flat_prior_strength <= 0 or self.noise <= 0:
+            raise ValueError("flat_prior_strength and noise must be positive")
         if not np.isfinite(self.easiness_penalty) or self.easiness_penalty < 0:
             raise ValueError("easiness_penalty must be finite and nonnegative")
         if self.reward_mode not in REWARD_MODES:
@@ -1125,8 +1262,12 @@ class BanditMaskController:
             if self.lengths.size == 0:
                 raise ValueError("lengths must be nonempty")
         if self.policy is None:
-            self.policy = DiscreteMaskBandit(
+            self.policy = make_policy(
                 self.arms,
+                prior_mode=self.prior_mode,
+                flat_prior_strength=self.flat_prior_strength,
+                noise=self.noise,
+                auto_noise=self.auto_noise,
                 prefer_uniform=self.prefer_uniform_prior,
                 uniform_prior_strength=self.uniform_prior_strength,
                 uniform_prior_advantage=self.uniform_prior_advantage,
@@ -1139,15 +1280,18 @@ class BanditMaskController:
         self._rng = np.random.default_rng([self.seed, 2])
         self._burst_start = 0
         self._last_loss: float | None = None
+        self._prev_score: float | None = None
         self._replay_index = 0
         self.arm = 0
         if self.replay_schedule is not None:
             self._set_theta(self.replay_schedule[0], explored=False)
             return
-        preferred = getattr(self.policy, "preferred_family", "uniform")
-        start = family_arm_index(self.policy.arms, preferred)
-        if start is None:
-            start = uniform_arm_index(self.policy.arms)
+        start = None
+        if self.prior_mode == "informed":
+            preferred = getattr(self.policy, "preferred_family", "uniform")
+            start = family_arm_index(self.policy.arms, preferred)
+            if start is None:
+                start = uniform_arm_index(self.policy.arms)
         if start is None:
             start = int(self._rng.integers(0, len(self.policy)))
         self._set(start, explored=True)
@@ -1165,28 +1309,14 @@ class BanditMaskController:
 
     def begin(self, evaluate: ProbeEvaluator) -> None:
         self._last_loss = evaluate(self.probe)
+        if self.reward_transform == "delta":
+            # Score the untrained model so the first burst has something to beat.
+            self._prev_score, _ = self._score(self._last_loss, 0.0, None)
 
-    def on_step(
-        self,
-        step: int,
-        evaluate: ProbeEvaluator,
-        *,
-        alignment: float | None = None,
-    ) -> None:
-        if step % self.burst_batches:
-            return
-        if self._last_loss is None:
-            raise RuntimeError("call begin() before training")
-        loss = evaluate(self.probe)
-        progress = (self._last_loss - loss) / max(self._last_loss, 1e-12)
-        rate = self.theta["rate"]
-        family = str(self.theta["family"])
-        hist = float(self.theta["historical_prob"])
-        easiness = (
-            0.0
-            if self.theta["uniform"] or rate is None
-            else 1.0 - float(rate)
-        )
+    def _score(
+        self, loss: float, progress: float, alignment: float | None
+    ) -> tuple[float, float | None]:
+        """Raw (untransformed) score for the current model, and forecast MAE."""
         forecast_loss = None
         if self.reward_mode == "grad_alignment":
             if alignment is None or not np.isfinite(alignment):
@@ -1211,11 +1341,47 @@ class BanditMaskController:
             )
         else:
             score = -float(loss)
-        reward = score - self.easiness_penalty * easiness
+        return score, forecast_loss
+
+    def on_step(
+        self,
+        step: int,
+        evaluate: ProbeEvaluator,
+        *,
+        alignment: float | None = None,
+    ) -> None:
+        if step % self.burst_batches:
+            return
+        if self._last_loss is None:
+            raise RuntimeError("call begin() before training")
+        loss = evaluate(self.probe)
+        progress = (self._last_loss - loss) / max(self._last_loss, 1e-12)
+        rate = self.theta["rate"]
+        family = str(self.theta["family"])
+        hist = float(self.theta["historical_prob"])
+        easiness = (
+            0.0
+            if self.theta["uniform"] or rate is None
+            else 1.0 - float(rate)
+        )
+        score, forecast_loss = self._score(loss, progress, alignment)
+        if self.reward_transform == "delta":
+            base = None if self._prev_score is None else score - self._prev_score
+            self._prev_score = score
+        else:
+            base = score
+        reward = None if base is None else base - self.easiness_penalty * easiness
         replaying = self.replay_schedule is not None
-        learned = (not replaying) and self._burst_start >= self.warmup_steps
+        learned = (
+            (not replaying)
+            and reward is not None
+            and self._burst_start >= self.warmup_steps
+        )
         if learned:
             self.policy.update(self.arm, reward)
+        elif reward is not None and not replaying and hasattr(self.policy, "observe"):
+            # Warmup rewards inform the pooled prior mean / noise only.
+            self.policy.observe(reward)
         self.history.append(
             {
                 "step": int(step),
@@ -1232,8 +1398,14 @@ class BanditMaskController:
                 "progress": float(progress),
                 "easiness": float(easiness),
                 "alignment": None if alignment is None else float(alignment),
+                "score": float(score),
+                "warmup_reward": float(reward)
+                if (reward is not None and not learned and not replaying)
+                else None,
                 "reward": float(reward) if learned else None,
                 "explored": bool(self.explored),
+                "prior_mean": _mean_or_none(self.policy, "current_prior_mean"),
+                "noise": _call_or_none(self.policy, "current_noise"),
             }
         )
         arm_s = (

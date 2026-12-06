@@ -31,15 +31,19 @@ Cheap end-to-end smoke test (tiny model, ~minutes) before the real run:
     uv run --with modal modal run scripts/modal_forecast_suite.py \\
         --run-name smoke --seeds 0 --quick
 
-Options: ``--seeds 0-5`` (also ``0,2,4``), ``--arms bandit_forecast,csdi_even_mix``,
-``--force`` (recompute jobs already stored on the Volume), ``--out-dir``,
-``--no-analyze``. GPU type: ``DENSIFFUSION_MODAL_GPU`` (default ``A100``).
+Options: ``--seeds 0-5`` (also ``0,2,4``),
+``--arms bandit_forecast,csdi_even_mix,csdi_uniform``, ``--force`` (recompute
+jobs already stored on the Volume), ``--out-dir``, ``--no-analyze``,
+``--allow-dirty``. GPU type: ``DENSIFFUSION_MODAL_GPU`` (default ``A100``).
 
 The image mounts the *working tree* (``src/``, ``scripts/``,
-``data/electricity.npz``), so uncommitted changes are what runs. The git commit
+``data/electricity.npz``), so uncommitted changes would be what runs. Launching
+from a dirty tree is therefore refused unless ``--allow-dirty``; the git commit
 and dirty flag are recorded in ``manifest.json`` next to the local results.
-Runs are resumable: a finished job is skipped, and a rerun of an interrupted job
-reuses its saved CSDI checkpoint.
+Runs are resumable: a finished job is skipped (only if it was produced by the
+same commit; otherwise the launch fails and asks for a new ``--run-name`` or
+``--force``), and a rerun of an interrupted job reuses its saved CSDI checkpoint
+only if the runner's settings-and-code fingerprint still matches.
 """
 
 from __future__ import annotations
@@ -133,6 +137,14 @@ def run_job(spec: dict) -> dict:
 
     results_volume.reload()
     if results_path.is_file() and not spec["force"]:
+        cached = json.loads(results_path.read_text())
+        cached_commit = (cached.get("checkpoint") or {}).get("git_commit")
+        if cached_commit != spec.get("git_commit"):
+            raise RuntimeError(
+                f"[{job.run_id}] volume already holds results from commit "
+                f"{cached_commit}, but this launch is commit {spec.get('git_commit')}. "
+                "Use a new --run-name, or --force to recompute."
+            )
         print(f"[{job.run_id}] cached on volume, skipping")
         return {
             "run_id": job.run_id,
@@ -150,7 +162,12 @@ def run_job(spec: dict) -> dict:
         proc = subprocess.run(
             cmd,
             cwd=REMOTE_ROOT,
-            env={**os.environ, "PYTHONPATH": f"{REMOTE_ROOT}/src"},
+            env={
+                **os.environ,
+                "PYTHONPATH": f"{REMOTE_ROOT}/src",
+                # No .git inside the container; the runner records this instead.
+                "DENSIFFUSION_GIT_COMMIT": str(spec.get("git_commit") or ""),
+            },
         )
     finally:
         # Persist logs / checkpoints even on failure so a retry can resume.
@@ -212,8 +229,17 @@ def main(
     force: bool = False,
     out_dir: str = "outputs/modal_suite",
     analyze: bool = True,
+    allow_dirty: bool = False,
 ):
     """Launch every (arm, seed) job in parallel, download results, analyze."""
+    git_state = _git_state()
+    # The working tree is what runs, so uncommitted edits would make the results
+    # unreproducible from the recorded commit.
+    if git_state["dirty"] and not allow_dirty:
+        raise SystemExit(
+            "Working tree has uncommitted changes, and they are what would run. "
+            "Commit them first, or pass --allow-dirty (recorded in manifest.json)."
+        )
     jobs = build_jobs(
         parse_seeds(seeds), [a.strip() for a in arms.split(",") if a.strip()]
     )
@@ -225,7 +251,8 @@ def main(
         "gpu": GPU,
         "quick": quick,
         "launched_utc": datetime.now(UTC).isoformat(timespec="seconds"),
-        "git": _git_state(),
+        "git": git_state,
+        "allow_dirty": allow_dirty,
         "jobs": [job.run_id for job in jobs],
     }
     (root / "manifest.json").write_text(json.dumps(manifest, indent=2))
@@ -239,6 +266,7 @@ def main(
                 "run_name": run_name,
                 "quick": quick,
                 "force": force,
+                "git_commit": git_state["commit"],
             }
         )
         for job in jobs

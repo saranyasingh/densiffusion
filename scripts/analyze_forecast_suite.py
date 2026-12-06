@@ -48,13 +48,18 @@ from forecast_suite import (  # noqa: E402
     ARMS,
     CONTROL,
     HEADLINE,
+    REFERENCE,
     TREATMENT,
     Run,
     load_runs,
 )
 
-COLORS = {TREATMENT: "#d95f02", CONTROL: "#1b9e77"}
-SHORT = {TREATMENT: "Bandit\n(forecast-only)", CONTROL: "Even-mix\n(no bandit)"}
+COLORS = {TREATMENT: "#d95f02", CONTROL: "#1b9e77", REFERENCE: "#7570b3"}
+SHORT = {
+    TREATMENT: "Bandit\n(forecast-only)",
+    CONTROL: "Even-mix\n(no bandit)",
+    REFERENCE: "CSDI uniform\n(standard)",
+}
 FAMILIES = ("bernoulli", "uniform", "gap", "historical", "mix")
 FAMILY_COLORS = {
     "bernoulli": "#8da0cb",
@@ -125,39 +130,56 @@ def paired_stats(
     }
 
 
-def paired_arrays(runs: list[Run], key: str):
+def paired_arrays(
+    runs: list[Run], key: str, treatment: str = TREATMENT, control: str = CONTROL
+):
     """(seeds, treatment values, control values) over seeds with both arms."""
     by_seed: dict[int, dict[str, float]] = {}
     for run in runs:
         if key in run.metrics:
             by_seed.setdefault(run.seed, {})[run.arm] = run.metrics[key]
     seeds = sorted(
-        s for s, arms in by_seed.items() if TREATMENT in arms and CONTROL in arms
+        s for s, arms in by_seed.items() if treatment in arms and control in arms
     )
     return (
         seeds,
-        np.array([by_seed[s][TREATMENT] for s in seeds]),
-        np.array([by_seed[s][CONTROL] for s in seeds]),
+        np.array([by_seed[s][treatment] for s in seeds]),
+        np.array([by_seed[s][control] for s in seeds]),
     )
 
 
-def compute_stats(runs: list[Run]) -> dict:
-    out: dict = {"metrics": {}}
+def _comparison(runs: list[Run], treatment: str, control: str) -> dict:
+    out: dict = {}
     for metric in HEADLINE:
-        seeds, treat, control = paired_arrays(runs, metric.key)
+        seeds, treat, ctrl = paired_arrays(runs, metric.key, treatment, control)
         if not seeds:
             continue
-        out["metrics"][metric.key] = {
+        out[metric.key] = {
             "seeds": seeds,
             "treatment": treat.tolist(),
-            "control": control.tolist(),
-            **paired_stats(treat, control),
+            "control": ctrl.tolist(),
+            **paired_stats(treat, ctrl),
         }
+    return out
+
+
+def compute_stats(runs: list[Run]) -> dict:
+    # Primary: bandit vs even-mix. Secondary: each arm vs standard CSDI.
+    out: dict = {"metrics": _comparison(runs, TREATMENT, CONTROL)}
+    out["vs_reference"] = {
+        arm: _comparison(runs, arm, REFERENCE) for arm in (TREATMENT, CONTROL)
+    }
     out["arms"] = {
         arm: {
             "seeds": sorted(r.seed for r in runs if r.arm == arm),
             **{
-                m.key: _describe([r.metrics[m.key] for r in runs if r.arm == arm])
+                m.key: _describe(
+                    [
+                        r.metrics[m.key]
+                        for r in runs
+                        if r.arm == arm and m.key in r.metrics
+                    ]
+                )
                 for m in HEADLINE
             },
         }
@@ -165,12 +187,12 @@ def compute_stats(runs: list[Run]) -> dict:
     }
     # Sparse-context Chronos MAE does not depend on the imputer, so for a given
     # seed both arms must agree. A gap means the arms did not see the same data.
-    seeds, sparse_t, sparse_c = paired_arrays(runs, "sparse_mae")
-    out["data_check"] = {
-        "sparse_mae_max_abs_gap": float(np.abs(sparse_t - sparse_c).max())
-        if seeds
-        else None,
-    }
+    gaps = []
+    for other in (CONTROL, REFERENCE):
+        seeds, sparse_t, sparse_o = paired_arrays(runs, "sparse_mae", TREATMENT, other)
+        if seeds:
+            gaps.append(float(np.abs(sparse_t - sparse_o).max()))
+    out["data_check"] = {"sparse_mae_max_abs_gap": max(gaps) if gaps else None}
     return out
 
 
@@ -277,6 +299,30 @@ def build_report(runs: list[Run], stats: dict) -> str:
             f"MAE between arms = {gap:.3g} (should be ~0)."
         )
 
+    secondary = stats.get("vs_reference", {})
+    if any(secondary.get(arm) for arm in (TREATMENT, CONTROL)):
+        lines += [
+            "",
+            f"## Against standard CSDI ({ARMS[REFERENCE].label})",
+            "",
+            "Differences are `arm - CSDI uniform` within a seed; negative means the "
+            "arm beats ordinary CSDI masking.",
+            "",
+            "| Arm | Metric | Mean diff | % change | 95% t-CI | Wins | Sign-flip p |",
+            "|---|---|---|---|---|---|---|",
+        ]
+        for arm in (TREATMENT, CONTROL):
+            for metric in HEADLINE:
+                c = secondary.get(arm, {}).get(metric.key)
+                if c is None:
+                    continue
+                lines.append(
+                    f"| {ARMS[arm].label} | {metric.label} | {_fmt(c['mean_diff'], '+.4g')} "
+                    f"| {_fmt(c['mean_rel_change_pct'], '+.1f')}% "
+                    f"| [{_fmt(c['t_ci_low'], '+.3g')}, {_fmt(c['t_ci_high'], '+.3g')}] "
+                    f"| {c['wins']}/{c['n']} | {_fmt(c['p_signflip'], '.3f')} |"
+                )
+
     lines += [
         "",
         "## Per-arm summary",
@@ -298,15 +344,19 @@ def build_report(runs: list[Run], stats: dict) -> str:
         "",
         "## Per-seed values",
         "",
-        "| Seed | Base CRPS even-mix | Base CRPS bandit | Forecast MAE even-mix | Forecast MAE bandit |",
-        "|---|---|---|---|---|",
+        "| Seed | Base CRPS uniform | Base CRPS even-mix | Base CRPS bandit "
+        "| MASE uniform | MASE even-mix | MASE bandit "
+        "| MAE uniform | MAE even-mix | MAE bandit |",
+        "|---|---|---|---|---|---|---|---|---|---|",
     ]
     table = {(r.seed, r.arm): r.metrics for r in runs}
     for seed in sorted({r.seed for r in runs}):
         cells = [
-            _fmt(table[(seed, arm)][key]) if (seed, arm) in table else "-"
-            for key in ("base_crps", "forecast_mae")
-            for arm in (CONTROL, TREATMENT)
+            _fmt(table[(seed, arm)][key])
+            if (seed, arm) in table and key in table[(seed, arm)]
+            else "-"
+            for key in ("base_crps", "forecast_mase", "forecast_mae")
+            for arm in (REFERENCE, CONTROL, TREATMENT)
         ]
         lines.append(f"| {seed} | " + " | ".join(cells) + " |")
 
@@ -480,11 +530,13 @@ def fig_context(runs: list[Run], path: Path) -> Path | None:
         ("Seasonal naive", "seasonal_naive_mae", None),
         ("Chronos, sparse context", "sparse_mae", None),
         ("Chronos, linear fill", "linear_mae", None),
+        (ARMS[REFERENCE].label, "forecast_mae", REFERENCE),
         (ARMS[CONTROL].label, "forecast_mae", CONTROL),
         (ARMS[TREATMENT].label, "forecast_mae", TREATMENT),
     ]
     crps_rows = [
         ("Linear fill", "linear_crps", None),
+        (ARMS[REFERENCE].label, "base_crps", REFERENCE),
         (ARMS[CONTROL].label, "base_crps", CONTROL),
         (ARMS[TREATMENT].label, "base_crps", TREATMENT),
     ]
@@ -504,7 +556,7 @@ def fig_context(runs: list[Run], path: Path) -> Path | None:
                 values = _per_seed(runs, arm, key)
             else:  # reference value is arm-independent; dedupe per seed
                 values = {}
-                for a in (CONTROL, TREATMENT):
+                for a in (REFERENCE, CONTROL, TREATMENT):
                     values.update(
                         {
                             s: v
@@ -542,7 +594,7 @@ def fig_context(runs: list[Run], path: Path) -> Path | None:
 
 
 def fig_tradeoff(stats: dict, path: Path) -> Path | None:
-    if not all(m.key in stats["metrics"] for m in HEADLINE):
+    if not all(k in stats["metrics"] for k in ("base_crps", "forecast_mae")):
         return None
     crps, mae = stats["metrics"]["base_crps"], stats["metrics"]["forecast_mae"]
     if crps["seeds"] != mae["seeds"]:

@@ -1,6 +1,6 @@
 # Bandit vs even-mix forecast suite
 
-A 12-job experiment, run on [Modal](https://modal.com), that asks one question:
+An 18-job experiment, run on [Modal](https://modal.com), that asks one question:
 
 > On `electricity_mixed`, does a mask-curriculum **bandit rewarded only by
 > forecast quality** train a CSDI imputer that is better for imputation and for
@@ -11,10 +11,11 @@ A 12-job experiment, run on [Modal](https://modal.com), that asks one question:
 |---|---|---|
 | Treatment | `bandit_forecast` | Discounted-Thompson bandit over mask families, reward = forecast-only loss (`--mask-strategy bandit --reward-mode forecast_loss`) |
 | Control | `csdi_even_mix` | No bandit. Each training window draws one mask family uniformly at random from the same menu (`--mask-strategy even_mix`) |
+| Reference | `csdi_uniform` | Standard CSDI masking (`--mask-strategy uniform`). Shows whether either curriculum beats ordinary CSDI, so a bandit win over a weak `even_mix` is not mistaken for progress |
 
-Each arm runs on seeds 0 to 5, so 2 × 6 = **12 jobs**, one GPU container each,
-all in parallel. Both arms are scored on **base CRPS** and **forecast MAE**
-(lower is better for both).
+Each arm runs on seeds 0 to 5, so 3 × 6 = **18 jobs**, one GPU container each,
+all in parallel. Every arm is scored on **base CRPS**, **forecast MASE** and
+**forecast MAE** (lower is better for all).
 
 ## Files
 
@@ -49,30 +50,59 @@ plus the arm's flags. It is the full pipeline, not `--impute-only`:
 5. Write `results.json` (plus `imputed.npz`, `csdi.pt`, `training.log`, and for
    the bandit `bandit.png`).
 
-### The two arms
+### The arms
 
-Both use the **same mask-family menu** (`--arm-set family`): Bernoulli
+The bandit and `even_mix` use the **same mask-family menu** (`--arm-set family`): Bernoulli
 (rate 0.5), CSDI-uniform (per-window rate ~ U(0, 1)), gap, historical
 (circular shifts of the real missingness) and mix of Bernoulli and historical.
 
 **`bandit_forecast`** picks the family online:
 
-- Discounted Thompson sampling (`discount=0.95`, exploration `floor=0.1`),
-  with a prior that mildly favors the CSDI-uniform arm
-  (`uniform_prior_strength=2`, `uniform_prior_advantage=0.02`; other arms get strength 1 and mean 0).
+- Discounted Thompson sampling (`discount=0.95`, exploration `floor=0.1`).
+  See [Bandit settings](#bandit-settings) for the prior, noise and reward
+  transform the suite uses, and why.
 - 10% of training is warm-up with random arms; each chosen arm is then trained
-  for a burst of 200 optimizer steps before it is rewarded.
-- **Reward = forecast gain** (`--reward-mode forecast_loss`). Chronos-2 is
-  LoRA-fine-tuned once on the sparse train split (1000 steps, lr 1e-4). At each
-  reward step it forecasts held-out validation origins (3 origins, 4 channels)
-  from the sparse context versus the sparse context plus the **current CSDI
-  imputations**. Reward is `MAE(sparse) - MAE(sparse + imputed)`. There is no
+  for a burst of 100 optimizer steps (`--burst-batches 100`, about 48 bursts)
+  before it is rewarded.
+- **Reward = forecast gain** (`--reward-mode forecast_loss`). At each reward
+  step Chronos-2 forecasts held-out validation origins (10 origins, all 20
+  channels) from the sparse context versus the sparse context plus the
+  **current CSDI imputations** (mean of 4 CSDI draws per window). The gain is
+  `MAE(sparse) - MAE(sparse + imputed)`, and the bandit is credited with the
+  *change* in that gain over the burst (`--reward-transform delta`). There is no
   imputation-loss or SSL term in this reward, so the bandit optimizes forecasting
   and nothing else.
+- **Probe forecaster matches the final evaluation.** By default
+  (`--probe-finetune auto`) the probe's Chronos-2 is fine-tuned only when the
+  final evaluation is (`ENABLE_CHRONOS_FINETUNE`, currently off). The suite
+  therefore rewards and scores with the same zero-shot Chronos-2. Earlier
+  versions trained the probe (full weights, not LoRA) while scoring zero-shot.
+
+### Bandit settings
+
+The bandit flags live in `BANDIT_FLAGS` in `scripts/forecast_suite.py`:
+
+| Flag | Value | Why |
+|---|---|---|
+| `--prior-mode` | `flat` | No arm is favored. Every arm's prior mean is the discounted mean of *all* rewards seen so far (warm-up included), with strength 1 (`--flat-prior-strength`). The legacy `informed` prior gave uniform a head start, and a prior mean of 0 when rewards are negative made less-pulled arms look better just for being unpulled: in past runs the final "best" arm was the prior's favorite in 20 of 24. |
+| `--auto-noise` | on | The Thompson variance is the pooled reward variance instead of a fixed 0.05, which was about 10x the differences between arms, so picks were close to random. |
+| `--reward-transform` | `delta` | Credits each burst with the change in forecast gain over that burst. A raw score rises (or falls) with training progress whichever arm runs, so it credits whichever arm happens to run late. |
+| `--burst-batches` | `100` | About 48 reward steps instead of 24, so each of the 5 arms gets more than 2 to 4 effective pulls. |
+| `--forecast-probe-origins` / `-channels` / `-draws` | `10` / `20` / `4` | A less noisy reward (was 3 origins, 4 channels, 1 draw). Costs more probe compute per burst. |
+
+Even with these, gaps between mask families have been small (about 0.005 to
+0.03 in reward units). The `csdi_uniform` reference and a fixed-arm sweep (each
+family trained alone) are what tell you whether there is anything for the
+bandit to find. A paired reward (fork the model each burst and compare the
+candidate arm with a fixed reference arm) is the stronger fix for credit
+assignment and is not implemented yet.
 
 **`csdi_even_mix`** has no reward, no Thompson updates and no Chronos probe.
 For every training window it draws one family uniformly (each of the 5 gets 1/5
 of the time in expectation).
+
+**`csdi_uniform`** is plain CSDI: every training window gets the standard
+CSDI-uniform mask (per-window rate ~ U(0, 1)). No reward, no probe.
 
 The bandit job therefore does extra work (probe fine-tune and repeated probe
 forecasts) and uses validation data to steer training. Keep that in mind when
@@ -84,12 +114,16 @@ For a given seed, both arms share the same missingness mask, train/val/test
 split and normalizer (`seed` drives `artificial_observation_mask`). That makes
 the comparison **paired by seed**, and gives a built-in check: the
 zero-shot-on-sparse-context Chronos MAE does not depend on the imputer, so it
-must be identical across the two arms of a seed. The analysis reports this as
+must be identical across the arms of a seed. The analysis reports this as
 the "data check" and flags a mismatch.
 
 ## Metrics
 
 Both are computed per job and compared per seed. Lower is better.
+
+**Forecast MASE** is `forecast.zeroshot_csdi.mase`: the same forecasts scaled
+by the seasonal-naive error, so it is scale-free and the high-load electricity
+channels do not dominate it. Treat it as the primary forecast metric.
 
 **Forecast MAE** is `forecast.zeroshot_csdi.mae`: Chronos-2 point-forecast MAE
 (median quantile), in original units, when the context is the CSDI-completed
@@ -127,7 +161,7 @@ uv run --with modal modal setup        # once
 uv run --with modal modal run scripts/modal_forecast_suite.py \
     --run-name smoke --seeds 0 --quick
 
-# 2. The real 12-job run (blocks, downloads, then analyzes)
+# 2. The real 18-job run (blocks, downloads, then analyzes)
 uv run --with modal modal run scripts/modal_forecast_suite.py
 
 # 2b. Or detach, then fetch + analyze later
@@ -153,7 +187,7 @@ uv run --with modal modal run scripts/modal_forecast_suite.py::collect \
 - **Image** (`debian_slim`, Python 3.12): torch, numpy, scipy, pandas,
   transformers, accelerate, peft, chronos-forecasting and matplotlib pinned to
   the versions in `uv.lock`. Chronos-2 weights (`amazon/chronos-2` and the
-  `-small` smoke model) are downloaded at image build time so 12 parallel jobs
+  `-small` smoke model) are downloaded at image build time so 18 parallel jobs
   never hit the Hub. `src/`, `scripts/` and `data/electricity.npz` are mounted
   from your **working tree**, so uncommitted edits are what runs.
 - **Submission.** `main()` builds the job list (`build_jobs`) and calls
@@ -188,7 +222,8 @@ expected config (otherwise a bandit run with the wrong reward is rejected).
 ### Statistics
 
 For each metric, over seeds that have both arms, `diff = bandit - even_mix`
-(negative favors the bandit). Reported: mean difference, mean per-seed % change,
+(negative favors the bandit). The report also compares the bandit and
+`even_mix` each against `csdi_uniform` ("Against standard CSDI"). Reported: mean difference, mean per-seed % change,
 95% t-interval and bootstrap interval, bandit win count, paired effect size
 `d_z`, and an exact **sign-flip permutation p-value** (two-sided, on the mean
 difference).
@@ -220,10 +255,14 @@ its arm usage is close to even, a null result is expected.
 ## Tests
 
 ```bash
-uv run --extra research --extra chronos pytest tests/test_forecast_suite.py
+uv run --extra research --extra chronos pytest tests/test_forecast_suite.py \
+    tests/test_bandit_runner.py tests/test_bandit_masking.py tests/test_chronos_probe.py
 ```
 
-They check that the default suite is 12 unique jobs (6 seeds per arm); that each
+`test_forecast_suite.py` needs matplotlib and is skipped without it, so check
+the summary line says the tests ran rather than skipped.
+
+They check that the default suite is 18 unique jobs (6 seeds per arm, 3 arms); that each
 arm's argv is what you intend and **round-trips through the real runner's
 `parse_args`**; metric extraction (including rejection of legacy and
 impute-only results); `add_base_crps` against dense truth (perfect draws give
@@ -246,11 +285,21 @@ including partial results.
 
 ## Gotchas
 
-- The working tree is mounted, so the run reflects uncommitted changes. Check
-  `manifest.json` for the commit and dirty flag when reproducing.
+- The working tree is mounted, so uncommitted changes would be what runs. The
+  launcher refuses a dirty tree unless `--allow-dirty`; `manifest.json` records
+  the commit and dirty flag.
+- **Checkpoints are fingerprinted.** The runner writes `csdi.pt.meta.json`
+  (hash of the training-relevant args and of the training code) next to each
+  checkpoint and refuses to load one that does not match, naming what changed.
+  A Modal retry of the same job still reuses its checkpoint. Override with
+  `--allow-stale-checkpoint`. This is the failure that silently broke the old
+  seed-1 comparison.
+- **Cached volume results must come from the same commit.** A finished job is
+  skipped only if its `results.json` records the commit being launched;
+  otherwise the launch fails and asks for a new `--run-name` or `--force`.
 - Results from earlier cluster runs used a `uniform` (CSDI) control, not
   `even_mix`, and the legacy CRPS, so they are not directly comparable.
-- Re-running a `--run-name` reuses finished jobs. Use a new name, or `--force`,
-  after changing code.
-- GPU cost is 12 concurrent containers; the bandit arm takes longer than the
+- Re-running a `--run-name` reuses finished jobs from the same commit. Use a new
+  name, or `--force`, after changing code.
+- GPU cost is 18 concurrent containers; the bandit arm takes longer than the
   control because of the Chronos probe.

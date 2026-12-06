@@ -1,22 +1,28 @@
 """Shared definition of the bandit-vs-even-mix forecast suite (no Modal imports).
 
-The suite is 2 arms x 6 seeds = 12 jobs, all on the ``electricity_mixed`` preset
+The suite is 3 arms x 6 seeds = 18 jobs, all on the ``electricity_mixed`` preset
 (dense electricity + artificial mixed block / channel-gap missingness):
 
 - ``bandit_forecast``: discounted-Thompson bandit over the mask-family menu whose
   reward is the *forecast-only* loss (``--reward-mode forecast_loss``: Chronos-2
   forecast gain from adding the current CSDI imputations to the sparse context;
-  no SSL / probe-loss term).
+  no SSL / probe-loss term). Flat empirical prior, reward-scaled Thompson noise,
+  and a delta reward (change in gain over each burst) so arm credit is not
+  confounded with training progress. See ``BANDIT_FLAGS``.
 - ``csdi_even_mix``: no bandit. Every training window draws one arm of the same
-  menu uniformly at random (``--mask-strategy even_mix``).
+  menu uniformly at random (``--mask-strategy even_mix``). Primary control.
+- ``csdi_uniform``: plain CSDI masking (``--mask-strategy uniform``), the
+  standard reference. Shows whether either curriculum beats ordinary CSDI.
 
 Each job trains CSDI, imputes the series, backtests zero-shot Chronos-2, and
-writes ``results.json``. Two metrics are compared per seed (lower is better):
+writes ``results.json``. Headline metrics, compared per seed (lower is better):
 
 - **base CRPS**: CSDI CRPS on the base-missing cells vs dense ground truth
   (``imputation.base_all_csdi_crps``, normalized units),
-- **forecast MAE**: Chronos-2 MAE when forecasting from the CSDI-imputed context
-  (``forecast.zeroshot_csdi.mae``, original units).
+- **forecast MASE**: Chronos-2 MASE from the CSDI-imputed context
+  (``forecast.zeroshot_csdi.mase``; scale-free, so high-load channels do not
+  dominate),
+- **forecast MAE**: the same in original units (``forecast.zeroshot_csdi.mae``).
 
 For a given seed both arms see the same data, mask and train/val/test split, so
 the comparison is paired by seed.
@@ -40,6 +46,25 @@ SEEDS: tuple[int, ...] = (0, 1, 2, 3, 4, 5)
 # Treatment first, control second: paired differences are treatment - control.
 TREATMENT = "bandit_forecast"
 CONTROL = "csdi_even_mix"
+# Secondary comparison: standard CSDI masking.
+REFERENCE = "csdi_uniform"
+
+# Bandit settings for the suite (see docs/forecast_suite.md, "Bandit settings").
+BANDIT_FLAGS: tuple[str, ...] = (
+    "--prior-mode",
+    "flat",
+    "--auto-noise",
+    "--reward-transform",
+    "delta",
+    "--burst-batches",
+    "100",
+    "--forecast-probe-origins",
+    "10",
+    "--forecast-probe-channels",
+    "20",
+    "--forecast-probe-draws",
+    "4",
+)
 
 
 @dataclass(frozen=True)
@@ -55,14 +80,31 @@ ARMS: dict[str, Arm] = {
     TREATMENT: Arm(
         name=TREATMENT,
         label="Bandit (forecast-only reward)",
-        flags=("--mask-strategy", "bandit", "--reward-mode", "forecast_loss"),
-        expect=(("mask_strategy", "bandit"), ("reward_mode", "forecast_loss")),
+        flags=(
+            "--mask-strategy",
+            "bandit",
+            "--reward-mode",
+            "forecast_loss",
+            *BANDIT_FLAGS,
+        ),
+        expect=(
+            ("mask_strategy", "bandit"),
+            ("reward_mode", "forecast_loss"),
+            ("prior_mode", "flat"),
+            ("reward_transform", "delta"),
+        ),
     ),
     CONTROL: Arm(
         name=CONTROL,
         label="CSDI even-mix (no bandit)",
         flags=("--mask-strategy", "even_mix"),
         expect=(("mask_strategy", "even_mix"),),
+    ),
+    REFERENCE: Arm(
+        name=REFERENCE,
+        label="CSDI uniform (standard)",
+        flags=("--mask-strategy", "uniform"),
+        expect=(("mask_strategy", "uniform"),),
     ),
 }
 
@@ -74,9 +116,10 @@ class Metric:
     unit: str
 
 
-# The two headline metrics, lower is better for both.
+# Headline metrics, lower is better for all.
 HEADLINE = (
     Metric("base_crps", "Base CRPS", "normalized units"),
+    Metric("forecast_mase", "Forecast MASE", "scale-free"),
     Metric("forecast_mae", "Forecast MAE", "original units"),
 )
 METRIC_BY_KEY = {m.key: m for m in HEADLINE}
@@ -185,6 +228,7 @@ def extract_metrics(results: dict) -> dict[str, float]:
         "linear_crps": imputation.get("base_all_linear_crps"),
         "ssl_crps": imputation.get("ssl_crps"),
         "forecast_mase": forecast.get("zeroshot_csdi", {}).get("mase"),
+        "forecast_wql": forecast.get("zeroshot_csdi", {}).get("wql"),
         "sparse_mae": forecast.get("zeroshot_sparse", {}).get("mae"),
         "linear_mae": forecast.get("zeroshot_linear", {}).get("mae"),
         "oracle_mae": forecast.get("dense_oracle", {}).get("mae"),

@@ -24,6 +24,7 @@ from densiffusion.bandit_masking import (  # noqa: E402
     arm_theta,
     cap_targets_to_rate,
     load_replay_schedule,
+    make_policy,
     pick_arm,
     sample_capped_historical_ssl,
     sample_even_mix,
@@ -781,3 +782,142 @@ def test_replay_schedule_follows_history_without_thompson_updates():
     assert all(row["reward"] is None for row in replay.history)
     assert len(replay.policy.rewards) == 0
     assert replay.theta["rate"] == 0.75
+
+
+# ------------------------------------------------ flat prior, noise, delta reward
+def test_flat_prior_does_not_favor_less_pulled_arms():
+    """With rewards far below 0, a 0-mean prior makes unpulled arms look best;
+    the empirical prior centres every arm on the pooled reward instead."""
+    arms = DEFAULT_FAMILY_ARMS
+    flat = make_policy(arms, prior_mode="flat", flat_prior_strength=1.0)
+    zero = DiscreteMaskBandit(arms, prefer_uniform=False, prior_strength=1.0)
+    # Arm 0 is clearly best (-0.25); arms 1-3 are worse (-0.30); arm 4 unpulled.
+    for policy in (flat, zero):
+        for _ in range(4):
+            policy.update(0, -0.25)
+            for arm in (1, 2, 3):
+                policy.update(arm, -0.30)
+    assert int(np.argmax(zero.means())) == 4  # the unpulled arm "wins"
+    assert flat.best() == 0  # the best-rewarded arm wins
+    pooled = flat.current_prior_mean()
+    assert np.allclose(pooled, pooled[0])
+    assert -0.30 < pooled[0] < -0.25
+    # Unpulled arm sits at the pooled mean, i.e. "average", not optimistic.
+    assert flat.means()[4] == pytest.approx(pooled[4])
+
+
+def test_informed_prior_is_still_available():
+    policy = make_policy(DEFAULT_FAMILY_ARMS, prior_mode="informed")
+    uniform = [a.family for a in DEFAULT_FAMILY_ARMS].index("uniform")
+    assert policy.best() == uniform
+    with pytest.raises(ValueError):
+        make_policy(DEFAULT_FAMILY_ARMS, prior_mode="nope")
+
+
+def test_auto_noise_tracks_reward_variance():
+    policy = make_policy(DEFAULT_FAMILY_ARMS, prior_mode="flat", auto_noise=True)
+    assert policy.current_noise() == pytest.approx(0.05)  # no data yet
+    rng = np.random.default_rng(0)
+    rewards = -0.3 + 0.01 * rng.standard_normal(200)
+    for i, reward in enumerate(rewards):
+        policy.update(i % len(DEFAULT_FAMILY_ARMS), float(reward))
+    # Discounted variance of N(-0.3, 0.01^2) rewards: ~1e-4, far below 0.05.
+    assert 2e-5 < policy.current_noise() < 5e-4
+    fixed = make_policy(DEFAULT_FAMILY_ARMS, prior_mode="flat", auto_noise=False)
+    fixed.update(0, -0.3)
+    fixed.update(1, -0.2)
+    assert fixed.current_noise() == pytest.approx(0.05)
+
+
+def test_warmup_rewards_feed_the_pooled_prior_but_credit_no_arm():
+    values, available, validation_mask, _ = _setup(burst=2)
+    masks = MaskSampler(available)
+    rng = np.random.default_rng(1)
+    probe = Probe(
+        values[:4], masks.bernoulli(np.arange(4), rng, rate=0.3), available[:4]
+    )
+    controller = BanditMaskController(
+        masks,
+        probe,
+        burst_batches=2,
+        warmup_steps=4,
+        arms=DEFAULT_FAMILY_ARMS,
+        prior_mode="flat",
+        seed=0,
+    )
+    controller.begin(lambda _probe: 1.0)
+    controller.on_step(2, lambda _probe: 0.5)
+    assert controller.history[0]["reward"] is None
+    assert controller.history[0]["warmup_reward"] == pytest.approx(-0.5)
+    assert controller.policy.weight.sum() == 0  # no arm credited
+    assert controller.policy.current_prior_mean()[0] == pytest.approx(-0.5)
+
+
+def test_delta_transform_rewards_change_in_score():
+    _, available, _, _ = _setup(burst=2)
+    rng = np.random.default_rng(0)
+    values = np.where(available, rng.standard_normal(available.shape), 0.0)
+    masks = MaskSampler(available)
+    probe = Probe(
+        values[:4], masks.bernoulli(np.arange(4), rng, rate=0.3), available[:4]
+    )
+    controller = BanditMaskController(
+        masks,
+        probe,
+        burst_batches=2,
+        arms=DEFAULT_FAMILY_ARMS,
+        prior_mode="flat",
+        reward_transform="delta",
+        seed=0,
+    )
+    losses = iter([1.0, 0.7, 0.65])
+    controller.begin(lambda _probe: next(losses))  # score -1.0 at start
+    controller.on_step(2, lambda _probe: next(losses))  # -0.7: delta +0.3
+    controller.on_step(4, lambda _probe: next(losses))  # -0.65: delta +0.05
+    rewards = [row["reward"] for row in controller.history]
+    assert rewards == pytest.approx([0.3, 0.05])
+    assert [row["score"] for row in controller.history] == pytest.approx(
+        [-0.7, -0.65]
+    )
+
+
+def test_delta_transform_rejects_progress_style_rewards():
+    _, available, _, _ = _setup()
+    masks = MaskSampler(available)
+    rng = np.random.default_rng(0)
+    probe = Probe(
+        np.zeros((4, 16, 2)), masks.bernoulli(np.arange(4), rng, rate=0.3),
+        available[:4],
+    )
+    for mode in ("probe_progress", "grad_alignment"):
+        with pytest.raises(ValueError, match="delta"):
+            BanditMaskController(
+                masks, probe, reward_mode=mode, reward_transform="delta"
+            )
+
+
+def test_flat_controller_end_to_end_records_prior_and_noise():
+    values, available, validation_mask, _ = _setup(burst=2)
+    masks = MaskSampler(available)
+    rng = np.random.default_rng(2)
+    probe = Probe(
+        values[:4], masks.bernoulli(np.arange(4), rng, rate=0.3), available[:4]
+    )
+    controller = BanditMaskController(
+        masks,
+        probe,
+        burst_batches=2,
+        warmup_steps=2,
+        arms=DEFAULT_FAMILY_ARMS,
+        prior_mode="flat",
+        auto_noise=True,
+        reward_transform="delta",
+        seed=0,
+    )
+    _train(controller, values, available, validation_mask, epochs=4)
+    rows = controller.history
+    assert len(rows) == 6
+    assert rows[0]["reward"] is None and rows[0]["warmup_reward"] is not None
+    assert all(row["reward"] is not None for row in rows[1:])
+    assert all(np.isfinite(row["prior_mean"]) for row in rows)
+    assert all(row["noise"] > 0 for row in rows)

@@ -72,10 +72,11 @@ def write_suite(root: Path, values: dict[tuple[str, int], tuple[float, float]], 
 
 
 # ------------------------------------------------------------------ job matrix
-def test_default_suite_is_twelve_unique_jobs_six_seeds_per_arm():
+def test_default_suite_is_eighteen_unique_jobs_six_seeds_per_arm():
     jobs = suite.build_jobs()
-    assert len(jobs) == 12
-    assert len({j.run_id for j in jobs}) == 12
+    assert set(suite.ARMS) == {suite.TREATMENT, suite.CONTROL, suite.REFERENCE}
+    assert len(jobs) == 18
+    assert len({j.run_id for j in jobs}) == 18
     for arm in suite.ARMS:
         assert sorted(j.seed for j in jobs if j.arm == arm) == [0, 1, 2, 3, 4, 5]
 
@@ -89,8 +90,13 @@ def test_arms_use_the_requested_masking_and_reward():
 
     assert flag(bandit, "--mask-strategy") == "bandit"
     assert flag(bandit, "--reward-mode") == "forecast_loss"
+    assert flag(bandit, "--prior-mode") == "flat"
+    assert flag(bandit, "--reward-transform") == "delta"
+    assert "--auto-noise" in bandit
     assert flag(even, "--mask-strategy") == "even_mix"
     assert "--reward-mode" not in even
+    uniform = suite.Job(suite.REFERENCE, 3).argv("out")
+    assert flag(uniform, "--mask-strategy") == "uniform"
     for argv in (bandit, even):
         assert flag(argv, "--seed") == "3"
         assert flag(argv, "--preset") == "electricity_mixed"
@@ -282,3 +288,20 @@ def test_analyze_handles_partial_results_without_bandit_history(tmp_path):
     analysis.analyze(tmp_path)
     assert (tmp_path / "analysis/report.md").is_file()
     assert not (tmp_path / "analysis/fig_bandit.png").exists()
+
+
+def test_reference_arm_gets_its_own_paired_comparison(tmp_path):
+    values = {}
+    for seed in range(3):
+        values[(suite.REFERENCE, seed)] = (0.7, 7200.0)
+        values[(suite.CONTROL, seed)] = (0.6, 7000.0)
+        values[(suite.TREATMENT, seed)] = (0.5, 6500.0)
+    write_suite(tmp_path, values)
+    stats = analysis.compute_stats(suite.load_runs(tmp_path))
+    vs_ref = stats["vs_reference"][suite.TREATMENT]["base_crps"]
+    assert vs_ref["n"] == 3
+    assert vs_ref["mean_diff"] == pytest.approx(-0.2)
+    assert stats["metrics"]["base_crps"]["mean_diff"] == pytest.approx(-0.1)
+    assert "forecast_mase" in stats["metrics"]
+    report = analysis.build_report(suite.load_runs(tmp_path), stats)
+    assert "Against standard CSDI" in report
