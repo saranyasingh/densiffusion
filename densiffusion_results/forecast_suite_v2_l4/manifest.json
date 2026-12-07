@@ -1,0 +1,28 @@
+{
+  "run_name": "forecast_suite_v2_l4",
+  "volume": "densiffusion-forecast-suite",
+  "gpu": "L4",
+  "max_containers": 4,
+  "timeout_min": 90.0,
+  "quick": false,
+  "launched_utc": "2026-12-06T22:13:55+00:00",
+  "git": {
+    "commit": "fdbadb90c13c155e4b42b214e16c4f95565611fc",
+    "dirty": false
+  },
+  "allow_dirty": false,
+  "jobs": [
+    "bandit_forecast_seed0",
+    "csdi_even_mix_seed0",
+    "bandit_forecast_seed1",
+    "csdi_even_mix_seed1",
+    "bandit_forecast_seed2",
+    "csdi_even_mix_seed2",
+    "bandit_forecast_seed3",
+    "csdi_even_mix_seed3",
+    "bandit_forecast_seed4",
+    "csdi_even_mix_seed4",
+    "bandit_forecast_seed5",
+    "csdi_even_mix_seed5"
+  ]
+}

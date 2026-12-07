@@ -47,3 +47,21 @@ report are kept as a second view.
   anything, not that forecast rewards can never work.
 - If prediction 3 fails (no peek effect), the v1 numbers were not inflated and
   the 4x gap needs another explanation.
+
+## Outcome (full run, 2026-12-06 evening)
+
+Six seeds on L4, commit `fdbadb9`. Details:
+[forecast_suite_results.md](forecast_suite_results.md).
+
+| Prediction | Outcome | Right? |
+|---|---|---|
+| 1. Bandit vs even mix: tie | Tie on base CRPS, MASE and MAE. The bandit was better in 3 to 4 of 6 seeds, by about 6% on average (95% interval includes zero). | Yes |
+| 2. Fills barely help; the straight line is no better than CSDI | CSDI fills made forecasts worse than the gappy week on average (+2.8% bandit, +9.5% even mix). The straight line helped in every seed (−8.8% on average) and beat both CSDI fills. | No: fills hurt, and the straight line is clearly better |
+| 3. The peek was helping the fills | The whole-series (peek) CSDI fill was within 1.1% of the week-only one in every seed. | No |
+| 4. The 4x gap comes from poorly recorded last days | The gappy-to-complete gap is about 4.5x in every coverage bin (0–25% to 50–75% of the last day recorded). | No |
+| 5. The reward can't separate the families; picks stay near even | Kruskal-Wallis p = 0.77 over 288 rounds; final pick probabilities about 20% per family. Part of the reason is the bandit's inflated noise (warm-up rewards in `--auto-noise`). | Yes |
+
+Following the reading guide above: a tie with prediction 5 means the reward is
+too noisy to steer anything. Prediction 3 failed, so the v1 numbers were not
+inflated by the peek, and the 4x gap needs another explanation. It is not
+driven by recent coverage.

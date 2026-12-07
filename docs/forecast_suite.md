@@ -32,7 +32,7 @@ fair baselines, the team rule).
 
 | Problem in v1 | Why it matters | Fix in v2 |
 |---|---|---|
-| **Forecast contexts were filled from the whole series.** CSDI imputed all 26,304 hours at once and the forecast at each start point sliced its week out of that fill. Windows straddling the start point saw the next hours, and the straight-line fill (`np.interp` over the whole series) joined the last recorded value to the first one *after* the start point. | The filled contexts carried information from the forecast horizon, so "fills help forecasts" was inflated. | Each start point's context is filled **from that week alone** (`week_only_contexts`), with the same CSDI model. The old fills are still scored as `zeroshot_csdi_peek` / `zeroshot_linear_peek` so the size of the leak is measured, not guessed. |
+| **Forecast contexts were filled from the whole series.** CSDI imputed all 26,304 hours at once and the forecast at each start point sliced its week out of that fill. Windows straddling the start point saw the next hours, and the straight-line fill (`np.interp` over the whole series) joined the last recorded value to the first one *after* the start point. | The filled contexts could carry information from the forecast horizon. Measured in the full run, the effect was tiny for CSDI (at most 1.1% in any seed); the straight-line fill even looked 1 to 4% worse with it. | Each start point's context is filled **from that week alone** (`week_only_contexts`), with the same CSDI model. The old fills are still scored as `zeroshot_csdi_peek` / `zeroshot_linear_peek` so the size of the leak is measured, not guessed. |
 | **Overlapping windows were averaged.** Where two imputation windows covered an hour, their draws were averaged. | Averaging two draws shrinks the spread of the samples, which flatters CRPS and the median. | Each hidden hour takes its draws from the one covering window whose centre is nearest (`--window-combine central`, the new default; `average` keeps v1 behaviour). |
 | **The coach was not the judge.** The bandit's Chronos-2 was fine-tuned (all weights, not LoRA as v1's doc said) on the sparse train split, but the final test uses zero-shot Chronos-2. | The bandit learned to please a different forecaster from the one that scores it. | `--probe-finetune auto` (default): the coach is fine-tuned only if the final test is, so today both are the same zero-shot Chronos-2. |
 | **The reward was a level, not a change.** v1 rewarded `MAE(sparse) - MAE(imputed)` after each burst. | That number mostly tracks how trained the model is overall, so whichever family happens to be picked late gets credit for earlier training. | `--reward-transform delta`: reward = the change in that gain over the burst the family was trained on, i.e. how much the coach's MAE dropped. The history keeps the raw level (`score`) and the reward (`reward`, or `warmup_reward` during warm-up). |
@@ -145,7 +145,7 @@ The bandit flags live in `BANDIT_FLAGS` in `scripts/forecast_suite.py`:
 | Flag | Value | Why |
 |---|---|---|
 | `--prior-mode` | `flat` | No arm is favored. Every arm's prior mean is the discounted mean of *all* rewards seen so far (warm-up included), with strength 1 (`--flat-prior-strength`). The legacy `informed` prior gave uniform a head start, and a prior mean of 0 when rewards are negative made less-pulled arms look better just for being unpulled: in past runs the final "best" arm was the prior's favorite in 20 of 24. |
-| `--auto-noise` | on | The Thompson variance is the pooled reward variance instead of a fixed 0.05, which was about 10x the differences between arms, so picks were close to random. |
+| `--auto-noise` | on | The Thompson variance is the pooled reward variance instead of a fixed 0.05, which was about 10x the differences between arms, so picks were close to random. **Known problem (found in the full run):** the pool includes warm-up rewards, and the first one (the drop from an untrained model, 0.3 to 4.7) inflates the noise to 0.09 to 0.33 sd against a real reward spread of 0.01 to 0.02, and lifts the flat prior mean. The bandit's picks stayed near 20% per family. See [forecast_suite_results.md](forecast_suite_results.md). |
 | `--reward-transform` | `delta` | Credits each burst with the change in forecast gain over that burst. A raw score rises (or falls) with training progress whichever arm runs, so it credits whichever arm happens to run late. |
 | `--burst-batches` | `100` | About 48 reward steps instead of 24, so each of the 5 arms gets more than 2 to 4 effective pulls. Each burst moves the error less, so each reward is noisier; the report's reward-separability check shows whether that matters. |
 | `--forecast-probe-origins` / `-channels` / `-draws` | `10` / `20` / `4` | A less noisy reward (was 3 origins, 4 channels, 1 draw). Costs more probe compute per burst. |
@@ -239,13 +239,13 @@ uv run --with modal modal run --env Densiffusion \
     scripts/modal_forecast_suite.py::collect
 ```
 
-**Cost.** The first L4 pilot (before the clock fix) took 35 min (even mix)
-and 41 min (bandit) per job: about 9 and 14 min of training, 19 min filling
-the whole series with 16 draws, and the rest forecasting the 158 test weeks.
-The GPU was about 90% busy throughout. Grid windows add some fill work, so
-expect a little more. At about $1.06 per container-hour on an L4 (GPU, 4 CPUs
-and 32 GiB), the 12 jobs come to roughly $8 to $12. Rerun the pilot under a
-new `--run-name` after any change to the fills, and check it before the rest.
+**Cost.** On an L4, a bandit job takes about 54 min and an even-mix job
+about 43 min. That is about 9 min (even mix) or 18 to 20 min (bandit) of
+training, 19 min filling the whole series with 16 draws, and 14 min
+forecasting the 158 test weeks. The GPU is about 90% busy throughout. At about
+$1.06 per container-hour (GPU, 4 CPUs and 32 GiB), the 12 jobs cost about $10
+and take about 2.7 hours with 4 containers. Rerun the pilot under a new
+`--run-name` after any change to the fills, and check it before the rest.
 
 The local entrypoint must be named (`::main`, `::collect`): newer Modal
 clients refuse `modal run` on a file with several entrypoints.
@@ -372,7 +372,10 @@ last recorded value.
   (2026-12-06). The pilot exposed the off-clock week-only fill (see
   [What changed in v2](#what-changed-in-v2)); the fix was checked locally with
   the pilot's trained CSDI on 12 test weeks.
-- **Not yet verified:** a pilot with the clock fix, and the other seeds.
+- A second pilot with the clock fix, then the full 12 jobs, ran on L4 the
+  same day (commit `fdbadb9`). Results:
+  [forecast_suite_results.md](forecast_suite_results.md); raw files in
+  `densiffusion_results/forecast_suite_v2_l4/`.
 
 ## Gotchas
 
