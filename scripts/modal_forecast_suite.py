@@ -41,7 +41,9 @@ The full run reuses seed 0 from the pilot (same ``--run-name``). Fire-and-forget
     uv run --with modal modal run --env Densiffusion \\
         scripts/modal_forecast_suite.py::collect
 
-Options: ``--seeds 0-5`` (also ``0,2,4``), ``--arms bandit_forecast,csdi_even_mix``,
+Options: ``--seeds 0-5`` (also ``0,2,4``), ``--arms bandit_forecast,csdi_even_mix``
+(or the ``family_<name>`` arms of the fixed-family check), ``--extra
+csdi_even_mix_seed0`` (extra jobs by run id, run first),
 ``--force`` (recompute jobs already stored on the Volume), ``--out-dir``,
 ``--no-analyze``, ``--allow-dirty``, ``--run-name`` (default
 ``forecast_suite_v2``; do not reuse a name from before the look-ahead fix).
@@ -94,6 +96,7 @@ from forecast_suite import (  # noqa: E402
     SEEDS,
     Job,
     build_jobs,
+    parse_job_ids,
     parse_seeds,
 )
 
@@ -114,6 +117,7 @@ image = (
         "peft==0.21.3",
         "chronos-forecasting==2.3.2",
         "matplotlib==3.11.2",
+        "scikit-learn==1.9.1",
     )
     .env({"HF_HOME": "/opt/hf", "PYTHONUNBUFFERED": "1", "MPLBACKEND": "Agg"})
     .run_commands(
@@ -245,6 +249,7 @@ def main(
     out_dir: str = "outputs/modal_suite",
     analyze: bool = True,
     allow_dirty: bool = False,
+    extra: str = "",
 ):
     """Launch every (arm, seed) job in parallel, download results, analyze."""
     git_state = _git_state()
@@ -256,7 +261,9 @@ def main(
             "Commit them first, or pass --allow-dirty (recorded in manifest.json)."
         )
     jobs = build_jobs(
-        parse_seeds(seeds), [a.strip() for a in arms.split(",") if a.strip()]
+        parse_seeds(seeds),
+        [a.strip() for a in arms.split(",") if a.strip()],
+        extra=parse_job_ids(extra) if extra.strip() else (),
     )
     root = REPO / out_dir / run_name
     root.mkdir(parents=True, exist_ok=True)

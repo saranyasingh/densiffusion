@@ -254,7 +254,8 @@ clients refuse `modal run` on a file with several entrypoints.
 |---|---|
 | `--run-name` | Namespace on the Volume and locally (default `forecast_suite_v2`; do not reuse a v1 name, or its old results and checkpoints are picked up) |
 | `--seeds` | `0-5` (default), `0,2,4`, or `0-2,5` |
-| `--arms` | `bandit_forecast,csdi_even_mix` (default both) |
+| `--arms` | `bandit_forecast,csdi_even_mix` (default both); also `family_<name>` for the fixed-family check below |
+| `--extra` | Extra jobs by run id, run first, e.g. `csdi_even_mix_seed0` |
 | `--quick` | Tiny smoke configuration |
 | `--force` | Recompute jobs that already exist on the Volume |
 | `--out-dir` | Local results root (default `outputs/modal_suite`) |
@@ -263,11 +264,33 @@ clients refuse `modal run` on a file with several entrypoints.
 | `DENSIFFUSION_MODAL_GPU` (env) | GPU type, default `L4` (post on Ed before the team's first run on anything bigger) |
 | `DENSIFFUSION_MODAL_TIMEOUT_MIN` (env) | Per-job time limit in minutes, default 90 |
 
+### Fixed-family check
+
+Before any more bandit work: does any single mask family beat even mix? The
+arms `family_bernoulli`, `family_uniform`, `family_gap`, `family_historical`
+and `family_mix` train CSDI on one family of the same menu, with the same arm
+settings (`--mask-strategy even_mix --menu-families <name>`). If no family is
+at least 2% better than even mix in every seed, a bandit choosing among them
+has nothing to find.
+
+```bash
+uv run --with modal modal run --detach --env Densiffusion \
+    scripts/modal_forecast_suite.py::main --run-name family_check_l4 \
+    --arms family_bernoulli,family_uniform,family_gap,family_historical,family_mix \
+    --seeds 0-2 --extra csdi_even_mix_seed0 --no-analyze
+```
+
+That is 15 family jobs plus one even-mix job (seed 0) on the new commit. If
+that job matches `forecast_suite_v2_l4/csdi_even_mix_seed0` exactly, the
+even-mix results for seeds 1 and 2 from that run are valid controls too. About
+43 min per job, 4 rounds, about 3 hours and $11 on L4. The analysis script
+covers the bandit suite only, so this run is analyzed by hand.
+
 ### How the Modal side works
 
 - **Image** (`debian_slim`, Python 3.12): torch, numpy, scipy, pandas,
-  transformers, accelerate, peft, chronos-forecasting and matplotlib pinned to
-  the versions in `uv.lock`. Chronos-2 weights (`amazon/chronos-2` and the
+  transformers, accelerate, peft, chronos-forecasting, matplotlib and
+  scikit-learn (for the I-Score reward) pinned to the versions in `uv.lock`. Chronos-2 weights (`amazon/chronos-2` and the
   `-small` smoke model) are downloaded at image build time so 12 parallel jobs
   never hit the Hub. `src/`, `scripts/` and `data/electricity.npz` are mounted
   from your **working tree**, so uncommitted edits are what runs.

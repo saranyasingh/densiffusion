@@ -117,3 +117,19 @@ def test_new_bandit_flags_parse_and_validate(tmp_path):
     ):
         with pytest.raises(SystemExit):
             _args(tmp_path, *bad)
+
+
+def test_menu_families_restricts_the_even_mix_menu(tmp_path):
+    args = _args(tmp_path, "--mask-strategy", "even_mix", "--menu-families", "gap")
+    assert args.menu_families == ["gap"]
+    assert [arm.family for arm in runner.even_mix_menu(args)] == ["gap"]
+    full = _args(tmp_path, "--mask-strategy", "even_mix")
+    assert full.menu_families is None
+    assert len(runner.even_mix_menu(full)) == 5
+    for bad in (
+        ("--mask-strategy", "bandit", "--menu-families", "gap"),
+        ("--mask-strategy", "even_mix", "--menu-families", "nope"),
+        ("--mask-strategy", "even_mix", "--menu-families", "block"),
+    ):
+        with pytest.raises(SystemExit):
+            _args(tmp_path, *bad)

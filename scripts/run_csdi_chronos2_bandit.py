@@ -75,6 +75,7 @@ from densiffusion.bandit_masking import (
     DEFAULT_DISCRETE_RATES,
     DEFAULT_FAMILY_ARMS,
     DEFAULT_PRISTI_ARMS,
+    MASK_FAMILIES,
     PRIOR_MODES,
     REWARD_TRANSFORMS,
     BanditMaskController,
@@ -86,6 +87,7 @@ from densiffusion.bandit_masking import (
     build_sparse_ssl_probe,
     load_replay_schedule,
     make_policy,
+    only_families,
     sample_capped_historical_ssl,
     sample_even_mix,
     ssl_probe_loss,
@@ -509,11 +511,7 @@ def run(args) -> dict:
         )
         train_mask_sampler = controller.sampler
     elif args.mask_strategy == "even_mix":
-        even_mix_arms = arm_menu(
-            args.arm_set,
-            rates=tuple(args.discrete_rates),
-            include_uniform=args.include_uniform_arm,
-        )
+        even_mix_arms = even_mix_menu(args)
         LOGGER.info(
             "even_mix: per-window uniform draw over %d arms (%s)",
             len(even_mix_arms),
@@ -1480,6 +1478,18 @@ def plot_history(history: list[dict], path: Path) -> None:
     plt.close(fig)
 
 
+def even_mix_menu(args) -> tuple:
+    """Arms for ``--mask-strategy even_mix``, cut to ``--menu-families`` if set."""
+    menu = arm_menu(
+        args.arm_set,
+        rates=tuple(args.discrete_rates),
+        include_uniform=args.include_uniform_arm,
+    )
+    if args.menu_families:
+        menu = only_families(menu, args.menu_families)
+    return menu
+
+
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(
         description=__doc__.splitlines()[0], add_help=False
@@ -1674,6 +1684,16 @@ def parse_args(argv=None):
             "legacy Bernoulli rates, PriSTI paper point/block/hybrid, or "
             "combined family∪PriSTI. Default: combined for --imputer pristi "
             "on bandit/replay, else family"
+        ),
+    )
+    parser.add_argument(
+        "--menu-families",
+        nargs="+",
+        choices=MASK_FAMILIES,
+        default=None,
+        help=(
+            "With --mask-strategy even_mix, draw only from these families of the "
+            "arm menu (one family = train on that family alone)"
         ),
     )
     parser.add_argument(
@@ -1890,6 +1910,13 @@ def parse_args(argv=None):
             args.arm_set = "combined"
         else:
             args.arm_set = "family"
+    if args.menu_families is not None:
+        if args.mask_strategy != "even_mix":
+            parser.error("--menu-families is only valid with --mask-strategy even_mix")
+        try:
+            even_mix_menu(args)
+        except ValueError as exc:
+            parser.error(f"--menu-families: {exc} (--arm-set {args.arm_set})")
     return args
 
 

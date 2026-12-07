@@ -111,9 +111,25 @@ ARMS: dict[str, Arm] = {
         name=CONTROL,
         label="CSDI even-mix (no bandit)",
         flags=("--mask-strategy", "even_mix"),
-        expect=(("mask_strategy", "even_mix"),),
+        expect=(("mask_strategy", "even_mix"), ("menu_families", None)),
     ),
 }
+
+# Fixed-family check (not part of the default suite): CSDI trained on one family
+# of the same menu, with the same arm settings. If no family beats even mix by
+# the team rule, a bandit choosing among them has nothing to find.
+FAMILIES: tuple[str, ...] = ("bernoulli", "uniform", "gap", "historical", "mix")
+FAMILY_ARMS: dict[str, Arm] = {
+    f"family_{family}": Arm(
+        name=f"family_{family}",
+        label=f"CSDI, {family} family only",
+        flags=("--mask-strategy", "even_mix", "--menu-families", family),
+        expect=(("mask_strategy", "even_mix"), ("menu_families", [family])),
+    )
+    for family in FAMILIES
+}
+# Every arm a job or results folder may name.
+ALL_ARMS: dict[str, Arm] = {**ARMS, **FAMILY_ARMS}
 
 
 @dataclass(frozen=True)
@@ -161,7 +177,7 @@ class Job:
             device,
             "--seed",
             str(self.seed),
-            *ARMS[self.arm].flags,
+            *ALL_ARMS[self.arm].flags,
         ]
         if quick:
             argv.append("--quick")
@@ -171,16 +187,26 @@ class Job:
 def build_jobs(
     seeds: tuple[int, ...] | list[int] = SEEDS,
     arms: tuple[str, ...] | list[str] | None = None,
+    extra: tuple[Job, ...] | list[Job] = (),
 ) -> list[Job]:
-    """Seed-major job list so both arms of a seed are scheduled together."""
+    """Seed-major job list so both arms of a seed are scheduled together.
+
+    ``extra`` jobs (e.g. one control seed rerun as a check) go first, and are
+    not repeated if the arm x seed grid also contains them.
+    """
     arms = list(ARMS) if arms is None else list(arms)
-    unknown = [a for a in arms if a not in ARMS]
+    unknown = [a for a in arms if a not in ALL_ARMS]
     if unknown:
-        raise ValueError(f"unknown arms {unknown}; choose from {sorted(ARMS)}")
+        raise ValueError(f"unknown arms {unknown}; choose from {sorted(ALL_ARMS)}")
     seeds = [int(s) for s in seeds]
     if len(set(seeds)) != len(seeds):
         raise ValueError(f"duplicate seeds in {seeds}")
-    return [Job(arm, seed) for seed in seeds for arm in arms]
+    jobs = list(dict.fromkeys(extra))
+    return jobs + [
+        job
+        for job in (Job(arm, seed) for seed in seeds for arm in arms)
+        if job not in jobs
+    ]
 
 
 def parse_seeds(text: str) -> list[int]:
@@ -202,9 +228,19 @@ def parse_seeds(text: str) -> list[int]:
 
 def parse_run_id(name: str) -> tuple[str, int]:
     match = re.fullmatch(r"(?P<arm>.+)_seed(?P<seed>\d+)", name)
-    if match is None or match["arm"] not in ARMS:
+    if match is None or match["arm"] not in ALL_ARMS:
         raise ValueError(f"not a suite run directory: {name!r}")
     return match["arm"], int(match["seed"])
+
+
+def parse_job_ids(text: str) -> list[Job]:
+    """``"csdi_even_mix_seed0,family_gap_seed2"`` -> jobs."""
+    jobs = [
+        Job(*parse_run_id(part.strip())) for part in text.split(",") if part.strip()
+    ]
+    if not jobs:
+        raise ValueError(f"no jobs in {text!r}")
+    return jobs
 
 
 def extract_metrics(results: dict) -> dict[str, float]:
@@ -286,7 +322,7 @@ def validate_run(arm: str, seed: int, results: dict) -> None:
         raise ValueError(f"{arm}_seed{seed}: results were run with seed {args['seed']}")
     if args.get("preset", PRESET) != PRESET:
         raise ValueError(f"{arm}_seed{seed}: preset is {args['preset']!r}")
-    for key, want in ARMS[arm].expect:
+    for key, want in ALL_ARMS[arm].expect:
         if args.get(key) != want:
             raise ValueError(
                 f"{arm}_seed{seed}: args.{key}={args.get(key)!r}, expected {want!r}"
@@ -330,5 +366,5 @@ def load_runs(root: str | Path, *, validate: bool = True) -> list[Run]:
                 per_origin=list(results.get("forecast_per_origin") or []),
             )
         )
-    runs.sort(key=lambda r: (r.seed, list(ARMS).index(r.arm)))
+    runs.sort(key=lambda r: (r.seed, list(ALL_ARMS).index(r.arm)))
     return runs

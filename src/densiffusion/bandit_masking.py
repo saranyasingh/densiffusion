@@ -126,6 +126,23 @@ def arm_menu(
     raise ValueError(f"unknown arm_set {arm_set!r}")
 
 
+def only_families(
+    arms: Sequence[MaskArm], families: Sequence[str]
+) -> tuple[MaskArm, ...]:
+    """Keep the arms of ``arms`` whose family is in ``families``, in menu order.
+
+    Used to train on one family alone (``--menu-families gap``) with the same
+    arm settings the bandit and even mix use.
+    """
+    wanted = set(families)
+    if not wanted:
+        raise ValueError("families must be nonempty")
+    missing = sorted(wanted - {arm.family for arm in arms})
+    if missing:
+        raise ValueError(f"families {missing} are not on this menu")
+    return tuple(arm for arm in arms if arm.family in wanted)
+
+
 def pick_arm(
     arms: Sequence[MaskArm],
     rng: np.random.Generator | int,

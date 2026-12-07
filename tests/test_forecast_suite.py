@@ -47,7 +47,7 @@ def fake_per_origin(mae: float) -> list[dict]:
 
 def fake_results(arm: str, seed: int, *, crps: float, mae: float, history=True) -> dict:
     args = {"seed": seed, "preset": suite.PRESET}
-    args.update(dict(suite.ARMS[arm].expect))
+    args.update(dict(suite.ALL_ARMS[arm].expect))
     rows = []
     if arm == suite.TREATMENT and history:
         families = ["bernoulli", "uniform", "gap", "historical", "mix"]
@@ -145,13 +145,41 @@ def test_arms_use_the_requested_masking_and_reward():
 def test_job_argv_roundtrips_through_the_real_runner_parser():
     pytest.importorskip("torch")
     runner = _load("run_csdi_chronos2_bandit")
-    for arm in suite.ARMS:
+    for arm in suite.ALL_ARMS:
         args = runner.parse_args(suite.Job(arm, 2).argv("out", device="cpu"))
         assert args.seed == 2
         assert args.preset == "electricity_mixed"
         assert args.impute_only is False
-        for key, want in suite.ARMS[arm].expect:
+        for key, want in suite.ALL_ARMS[arm].expect:
             assert getattr(args, key) == want
+        if arm in suite.FAMILY_ARMS:
+            menu = runner.even_mix_menu(args)
+            assert [a.family for a in menu] == [arm.removeprefix("family_")]
+
+
+def test_family_arms_train_on_one_family_each_outside_the_default_suite():
+    families = ("bernoulli", "uniform", "gap", "historical", "mix")
+    assert list(suite.FAMILY_ARMS) == [f"family_{f}" for f in families]
+    assert len(suite.build_jobs()) == 12  # the bandit suite is unchanged
+    argv = suite.Job("family_gap", 1).argv("out")
+    assert argv[argv.index("--mask-strategy") + 1] == "even_mix"
+    assert argv[argv.index("--menu-families") + 1] == "gap"
+    assert "--menu-families" not in suite.Job(suite.CONTROL, 1).argv("out")
+
+
+def test_extra_jobs_run_first_and_are_not_repeated():
+    extra = suite.parse_job_ids("csdi_even_mix_seed0, family_gap_seed2")
+    assert extra == [suite.Job(suite.CONTROL, 0), suite.Job("family_gap", 2)]
+    jobs = suite.build_jobs([0, 1, 2], list(suite.FAMILY_ARMS), extra=extra[:1])
+    assert len(jobs) == 16
+    assert jobs[0] == suite.Job(suite.CONTROL, 0)
+    jobs = suite.build_jobs([0, 1, 2], list(suite.FAMILY_ARMS), extra=extra)
+    assert len(jobs) == 16 and len(set(jobs)) == 16
+    assert jobs[:2] == extra
+    with pytest.raises(ValueError):
+        suite.parse_job_ids("nope_seed1")
+    with pytest.raises(ValueError):
+        suite.parse_job_ids(" , ")
 
 
 def test_quick_flag_and_seed_parsing():
@@ -260,6 +288,28 @@ def test_load_runs_sorts_and_validates_arm_config(tmp_path):
     with pytest.raises(ValueError, match="reward_mode"):
         suite.load_runs(tmp_path)
     assert len(suite.load_runs(tmp_path, validate=False)) == 3
+
+
+def test_load_runs_tells_single_family_runs_from_the_even_mix_control(tmp_path):
+    write_suite(
+        tmp_path,
+        {("family_gap", 0): (0.5, 6000.0), (suite.CONTROL, 0): (0.6, 7000.0)},
+    )
+    runs = suite.load_runs(tmp_path)
+    assert [r.run_id for r in runs] == ["csdi_even_mix_seed0", "family_gap_seed0"]
+
+    # A full even-mix run filed as a single-family run is rejected, and vice versa.
+    path = tmp_path / "family_gap_seed0/results.json"
+    bad = json.loads(path.read_text())
+    bad["args"]["menu_families"] = None
+    path.write_text(json.dumps(bad))
+    with pytest.raises(ValueError, match="menu_families"):
+        suite.load_runs(tmp_path)
+    path = tmp_path / "csdi_even_mix_seed0/results.json"
+    path.write_text(json.dumps(fake_results("family_gap", 0, crps=0.6, mae=7000.0)))
+    (tmp_path / "family_gap_seed0").rename(tmp_path / "unused")
+    with pytest.raises(ValueError, match="menu_families"):
+        suite.load_runs(tmp_path)
 
 
 # ----------------------------------------------------------------- statistics

@@ -27,6 +27,7 @@ from densiffusion.bandit_masking import (  # noqa: E402
     cap_targets_to_rate,
     load_replay_schedule,
     make_policy,
+    only_families,
     pick_arm,
     sample_capped_historical_ssl,
     sample_even_mix,
@@ -136,6 +137,17 @@ def test_arm_menu_matches_bandit_defaults():
     rates = arm_menu("rates", rates=(0.2, 0.8), include_uniform=True)
     assert [arm.family for arm in rates] == ["bernoulli", "bernoulli", "uniform"]
     assert [arm.rate for arm in rates[:2]] == [0.2, 0.8]
+
+
+def test_only_families_keeps_the_named_arms_in_menu_order():
+    arms = arm_menu("family")
+    assert only_families(arms, ["gap"]) == (MaskArm("gap", rate=0.5),)
+    picked = only_families(arms, ["mix", "bernoulli"])
+    assert [arm.family for arm in picked] == ["bernoulli", "mix"]
+    with pytest.raises(ValueError, match="block"):
+        only_families(arms, ["block"])  # a real family, but not on this menu
+    with pytest.raises(ValueError):
+        only_families(arms, [])
 
 
 def test_even_mix_pick_is_seeded_and_covers_menu():
