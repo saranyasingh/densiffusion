@@ -286,6 +286,28 @@ even-mix results for seeds 1 and 2 from that run are valid controls too. About
 43 min per job, 4 rounds, about 3 hours and $11 on L4. The analysis script
 covers the bandit suite only, so this run is analyzed by hand.
 
+### I-Score bandit pilot
+
+`bandit_iscore` is the suite's bandit with one change: the reward is the drop
+in DR I-Score loss (`--reward-mode iscore_loss`, Näf et al.,
+arXiv:2106.03742) over each burst, instead of the forecast gain. The score
+fills the recorded validation series with CSDI and asks whether the filled
+cells look like recorded ones; it never reads dense truth or hides recorded
+cells. The probe fills on the training clock (`offset` = first validation
+hour, `grid` = `--stride`); before this fix its windows started at hour
+18,412, 28 hours off the 48-hour grid.
+
+```bash
+DENSIFFUSION_MODAL_TIMEOUT_MIN=150 uv run --with modal modal run --detach \
+    --env Densiffusion scripts/modal_forecast_suite.py::main \
+    --run-name iscore_pilot_l4 --arms bandit_iscore --seeds 0 --no-analyze
+```
+
+Each burst fills the whole validation period (4 draws, all channels) and fits
+the score's forests, so a job is slower than the forecast bandit; the longer
+timeout is for the pilot, which measures it. It keeps `--auto-noise`, so it has
+the same noise problem as the forecast bandit (see "Known problem" above).
+
 ### How the Modal side works
 
 - **Image** (`debian_slim`, Python 3.12): torch, numpy, scipy, pandas,

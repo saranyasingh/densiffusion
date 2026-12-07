@@ -167,6 +167,22 @@ def test_family_arms_train_on_one_family_each_outside_the_default_suite():
     assert "--menu-families" not in suite.Job(suite.CONTROL, 1).argv("out")
 
 
+def test_iscore_bandit_differs_from_the_forecast_bandit_only_in_its_reward():
+    forecast = suite.Job(suite.TREATMENT, 0).argv("out")
+    iscore = suite.Job("bandit_iscore", 0).argv("out")
+
+    def flag(argv, name):
+        return argv[argv.index(name) + 1]
+
+    assert flag(iscore, "--mask-strategy") == "bandit"
+    assert flag(iscore, "--reward-mode") == "iscore_loss"
+    for name in ("--prior-mode", "--reward-transform", "--burst-batches"):
+        assert flag(iscore, name) == flag(forecast, name)
+    assert "--auto-noise" in iscore
+    assert not any(a.startswith("--forecast-probe") for a in iscore)
+    assert "bandit_iscore" not in suite.ARMS  # not in the default suite
+
+
 def test_extra_jobs_run_first_and_are_not_repeated():
     extra = suite.parse_job_ids("csdi_even_mix_seed0, family_gap_seed2")
     assert extra == [suite.Job(suite.CONTROL, 0), suite.Job("family_gap", 2)]

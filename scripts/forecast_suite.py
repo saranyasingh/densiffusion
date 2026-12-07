@@ -60,7 +60,7 @@ TREATMENT = "bandit_forecast"
 CONTROL = "csdi_even_mix"
 
 # Bandit settings for the suite (see docs/forecast_suite.md, "Bandit settings").
-BANDIT_FLAGS: tuple[str, ...] = (
+BANDIT_POLICY_FLAGS: tuple[str, ...] = (
     "--prior-mode",
     "flat",
     "--auto-noise",
@@ -68,6 +68,9 @@ BANDIT_FLAGS: tuple[str, ...] = (
     "delta",
     "--burst-batches",
     "100",
+)
+BANDIT_FLAGS: tuple[str, ...] = (
+    *BANDIT_POLICY_FLAGS,
     "--forecast-probe-origins",
     "10",
     "--forecast-probe-channels",
@@ -128,8 +131,31 @@ FAMILY_ARMS: dict[str, Arm] = {
     )
     for family in FAMILIES
 }
+
+# I-Score pilot (not part of the default suite): the same bandit, rewarded by
+# the drop in DR I-Score loss of its fills of the recorded validation series
+# over each burst (no oracle, no hidden recorded cells).
+REWARD_ARMS: dict[str, Arm] = {
+    "bandit_iscore": Arm(
+        name="bandit_iscore",
+        label="Bandit (I-Score reward)",
+        flags=(
+            "--mask-strategy",
+            "bandit",
+            "--reward-mode",
+            "iscore_loss",
+            *BANDIT_POLICY_FLAGS,
+        ),
+        expect=(
+            ("mask_strategy", "bandit"),
+            ("reward_mode", "iscore_loss"),
+            ("prior_mode", "flat"),
+            ("reward_transform", "delta"),
+        ),
+    ),
+}
 # Every arm a job or results folder may name.
-ALL_ARMS: dict[str, Arm] = {**ARMS, **FAMILY_ARMS}
+ALL_ARMS: dict[str, Arm] = {**ARMS, **FAMILY_ARMS, **REWARD_ARMS}
 
 
 @dataclass(frozen=True)

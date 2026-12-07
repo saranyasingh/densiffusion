@@ -4,6 +4,7 @@ import importlib.util
 import sys
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 pytest.importorskip("torch")
@@ -133,3 +134,12 @@ def test_menu_families_restricts_the_even_mix_menu(tmp_path):
     ):
         with pytest.raises(SystemExit):
             _args(tmp_path, *bad)
+
+
+def test_iscore_probe_is_built_on_the_training_clock(tmp_path):
+    args = _args(tmp_path, "--mask-strategy", "bandit", "--reward-mode", "iscore_loss")
+    val = np.full((1, 200, 3), 1.0)
+    val[0, ::7, 0] = np.nan
+    probe = runner.build_iscore_probe(args, val_sparse=val, n_channels=3, offset=18412)
+    assert probe.offset == 18412
+    assert probe.grid == args.stride

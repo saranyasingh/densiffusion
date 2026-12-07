@@ -415,6 +415,7 @@ def run(args) -> dict:
                 observed[:, n_train : n_train + n_val], val_n, np.nan
             ),
             n_channels=n_channels,
+            offset=n_train,
         )
 
         def iscore_factory(_model, _config, _probe=iscore_probe, _seed=args.seed):
@@ -781,6 +782,8 @@ def run(args) -> dict:
             if iscore_probe.channels is None
             else list(iscore_probe.channels),
             "n_draws": int(iscore_probe.n_draws),
+            "offset": int(iscore_probe.offset),
+            "window_grid": iscore_probe.grid,
             "n_proj": int(iscore_probe.n_proj),
             "n_trees_per_proj": int(iscore_probe.n_trees_per_proj),
             "min_node_size": int(iscore_probe.min_node_size),
@@ -1077,11 +1080,13 @@ def build_chronos_probe(
     return probe, baseline
 
 
-def build_iscore_probe(args, *, val_sparse, n_channels) -> IScoreProbe:
+def build_iscore_probe(args, *, val_sparse, n_channels, offset: int) -> IScoreProbe:
     """DR I-Score probe over the recorded validation series.
 
-    ``val_sparse`` is ``(1, T_val, C)`` with ``NaN`` at base holes only. The
-    CSDI window is ``--window-length``, shortened to the series length if needed.
+    ``val_sparse`` is ``(1, T_val, C)`` with ``NaN`` at base holes only, and
+    starts at absolute hour ``offset``. The CSDI window is ``--window-length``,
+    shortened to the series length if needed; fill windows start on the
+    training grid (``--stride``), so each hour keeps its clock phase.
     """
     lags = tuple(int(x) for x in str(args.iscore_lags).split(",") if x.strip())
     n_keep = int(args.iscore_channels)
@@ -1104,6 +1109,8 @@ def build_iscore_probe(args, *, val_sparse, n_channels) -> IScoreProbe:
         min_node_size=int(args.iscore_min_node_size),
         max_proj_dim=int(args.iscore_max_proj_dim),
         max_patterns=int(args.iscore_max_patterns),
+        offset=int(offset),
+        grid=int(args.stride),
     )
 
 

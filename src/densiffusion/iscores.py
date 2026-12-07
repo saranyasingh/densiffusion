@@ -360,6 +360,10 @@ class IScoreProbe:
     ``lags`` sets the patch geometry (hours relative to each patch start).
     ``n_draws`` is the number of CSDI draws per cell, at least 2, so the
     score sees the spread of the imputed distribution, not a single sample.
+    ``offset`` is the absolute hour of the series' first row and ``grid`` the
+    training stride: CSDI reads the time of day from an hour's position in its
+    window, so fill windows start on that grid, as in training. ``grid=None``
+    starts them at the series' first row (only right if that is on the grid).
     """
 
     sparse: np.ndarray
@@ -373,6 +377,8 @@ class IScoreProbe:
     min_node_size: int = 10
     max_proj_dim: int | None = 6
     max_patterns: int | None = 8
+    offset: int = 0
+    grid: int | None = None
 
     def __post_init__(self) -> None:
         sparse = np.asarray(self.sparse, dtype=np.float64)
@@ -401,6 +407,10 @@ class IScoreProbe:
             raise ValueError("max_proj_dim must be positive")
         if self.max_patterns is not None and self.max_patterns < 1:
             raise ValueError("max_patterns must be positive")
+        if self.offset < 0:
+            raise ValueError("offset must be nonnegative")
+        if self.grid is not None and self.grid < 1:
+            raise ValueError("grid must be positive")
 
     def series(self) -> np.ndarray:
         """``(T, C')`` recorded series on the probe's channels."""
@@ -438,6 +448,8 @@ def iscore_probe_loss(
             window=probe.window,
             n_samples=probe.n_draws,
             seed=int(seed),
+            offset=int(probe.offset),
+            grid=probe.grid,
         )
     finally:
         model.train(training)
