@@ -240,9 +240,13 @@ def dr_iscore(
     if not np.isfinite(X_imp).all():
         raise ValueError("X_imp must be finite")
     recorded = ~np.isnan(X_na)
-    if not np.array_equal(
-        np.where(recorded[None], X_imp, 0.0),
-        np.where(recorded[None], np.nan_to_num(X_na), 0.0),
+    # Compare with plain equality, not np.array_equal: the per-row recorded
+    # mask has no draws axis, and np.where only broadcasts it against X_imp's
+    # (m, n, d), not the other way — np.array_equal then sees an (m, n, d) vs
+    # (1, n, d) shape mismatch and fails even when every value matches.
+    if not np.all(
+        np.where(recorded[None], X_imp, 0.0)
+        == np.where(recorded, np.nan_to_num(X_na), 0.0)
     ):
         raise ValueError("X_imp must equal X_na on recorded cells")
     if n_proj < 1 or n_trees_per_proj < 1 or min_node_size < 1:
