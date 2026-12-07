@@ -1,9 +1,14 @@
-# Forecast suite v2: results (2026-12-06)
+# Forecast suite v2: results (2026-12-06, 20 seeds added 2026-12-07)
 
 The bandit (forecast delta reward) against CSDI even mix, 6 paired seeds on
 `electricity_mixed`, scored with zero-shot Chronos-2 on 158 test weeks. Design
 and fixes: [forecast_suite.md](forecast_suite.md). Predictions written before
 the run: [forecast_suite_predictions.md](forecast_suite_predictions.md).
+
+**Update (2026-12-07):** 14 more seeds were run with the same code and
+settings. With 20 seeds the result is still a tie, and the bandit's average
+edge shrank. See [20 seeds](#update-20-seeds-2026-12-07). The sections after it
+are the original 6-seed write-up.
 
 - **Code:** commit `fdbadb9` (clean tree), Modal L4, `--run-name forecast_suite_v2_l4`.
 - **Raw results:** [`densiffusion_results/forecast_suite_v2_l4/`](../densiffusion_results/forecast_suite_v2_l4/)
@@ -13,7 +18,84 @@ the run: [forecast_suite_predictions.md](forecast_suite_predictions.md).
 - **Repeatability:** seed 0 reproduced the second pilot to the last digit for
   both arms, so the seed-to-seed swings come from the seed, not GPU noise.
 
-## Answer in four lines
+## Update: 20 seeds (2026-12-07)
+
+Seeds 6 to 19 were added to check whether the bandit's average edge holds up.
+They ran at the same commit as seeds 0 to 5 (`fdbadb9`, clean tree), on Modal
+L4 with the same settings, so all 20 seeds are pooled. Only the seed differs.
+
+- **Code:** commit `fdbadb9`, `--run-name forecast_suite_v2_seeds6_19_l4_samecode --seeds 6-19`.
+- **Raw results:** [`densiffusion_results/forecast_suite_v2_seeds6_19_l4_samecode/`](../densiffusion_results/forecast_suite_v2_seeds6_19_l4_samecode/)
+  (one folder per job). The report and figures over all 20 seeds are in its
+  [`analysis_20_seeds/`](../densiffusion_results/forecast_suite_v2_seeds6_19_l4_samecode/analysis_20_seeds/report.md) folder.
+- **Time and cost:** about 6 hours on 4 GPUs, about $24 for the 28 jobs
+  (bandit about 53 min and even mix about 42 min per job, as before).
+- **Interruptions:** Modal preempted the bandit jobs for seeds 9 and 19 after
+  their training had finished. Each restart loaded the saved final weights and
+  redid only the scoring, with the same fixed seeds, so the numbers match an
+  uninterrupted run. Their `results.json` files have no bandit history, so the
+  bandit-choice numbers below use 18 seeds. Their `training.log` files still
+  record every pick and reward.
+
+### Answer
+
+**Still a tie.** The 95% interval includes zero on every metric, and the
+bandit's edge shrank as seeds were added: seeds 0 to 5 averaged −6.0% (base
+CRPS) and −5.6% (MAE); seeds 6 to 19 averaged −2.0% and −0.5%.
+
+| Metric | Mean change | 95% t-interval | Bandit better in | Paired t-test p / sign-flip p | Team rule |
+|---|---|---|---|---|---|
+| Base CRPS | −3.2% | −8.1% to +1.8% | 12 of 20 | 0.20 / 0.15 | tie |
+| Forecast MASE | −2.0% | −7.0% to +2.9% | 11 of 20 | 0.40 / 0.33 | tie |
+| Forecast MAE | −2.0% | −7.0% to +2.9% | 11 of 20 | 0.40 / 0.31 | tie |
+
+Per-seed change, bandit vs even mix (negative favors the bandit; MASE changes
+equal the MAE changes):
+
+| Seed | Base CRPS | Forecast MAE |
+|---|---|---|
+| 0 | +4.5% | +7.6% |
+| 1 | −14.6% | −13.7% |
+| 2 | −14.5% | −9.1% |
+| 3 | +1.3% | −2.9% |
+| 4 | +4.3% | +5.5% |
+| 5 | −16.8% | −21.2% |
+| 6 | +7.4% | +8.5% |
+| 7 | −2.3% | +4.1% |
+| 8 | +8.5% | +12.5% |
+| 9 | −2.1% | −1.7% |
+| 10 | −12.6% | −13.2% |
+| 11 | −12.6% | −10.7% |
+| 12 | −3.0% | −3.1% |
+| 13 | +15.0% | +17.2% |
+| 14 | −22.9% | −18.7% |
+| 15 | −13.0% | −8.2% |
+| 16 | +6.9% | +4.1% |
+| 17 | −7.0% | −6.6% |
+| 18 | +11.2% | +8.9% |
+| 19 | −0.8% | +0.1% |
+
+### What changed from the 6-seed answer
+
+- **The edge is smaller and not proven.** The interval rules out the bandit
+  being more than about 2 to 3% worse than even mix. It does not rule out a
+  real edge of up to about 7 to 8%. With the seed-to-seed spread seen here (sd
+  about 10.6%), narrowing the interval to ±2% would take about 110 seed pairs
+  in total, about 90 more than now (about $150 on L4).
+- **The bandit is no steadier.** Over 20 seeds its base CRPS varies as much as
+  even mix's (sd 0.088 vs 0.091; range 0.95 to 1.25 vs 1.01 to 1.34).
+- **The bandit still did not learn a schedule.** Its reward cannot tell the
+  mask families apart (Kruskal-Wallis p = 0.86 over 864 rounds, 18 seeds). It
+  spent 21%, 21%, 21%, 17% and 21% of its bursts on bernoulli, uniform, gap,
+  historical and mix. Any edge does not come from its choices.
+- **The fill results hold.** Against forecasting from the gappy week, the
+  straight-line fill helps in all 20 seeds (mean −9.5%; seed 18 is −1.95%, just
+  short of the 2% bar). The CSDI fills hurt on average (bandit +5.9%, even mix
+  +8.6%) and help in only 4 and 3 of 20 seeds. The straight line beats the
+  CSDI fill in 18 of 20 seeds (bandit) and 20 of 20 (even mix).
+- **The look-ahead stays small** for CSDI: at most 1.5% in any seed.
+
+## Answer in four lines (first 6 seeds)
 
 1. **Bandit vs even mix is a tie by the team rule** on base CRPS, MASE and MAE.
    The bandit is about 6% better on average, but it flips direction between
@@ -170,4 +252,4 @@ pure chance), which may be a weak signal; the reward test does not support it.
   small edge and steadiness come from burst training, not from its choices.
 - **Bandit noise fix.** Pool only post-warm-up rewards for `--auto-noise` and
   the empirical prior, with a test. Worth doing before any further bandit run.
-- **More seeds** only if the bursty control leaves the question open.
+- **More seeds:** done, see [20 seeds](#update-20-seeds-2026-12-07). Still a tie.

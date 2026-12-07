@@ -1,0 +1,3136 @@
+{
+  "protocol": "selfsup",
+  "ssl_mask_rate": 0.25,
+  "observed_fraction": 0.4427501520681265,
+  "natural_missing": false,
+  "imputation": {
+    "csdi_crps": 0.6115938548712287,
+    "linear_crps": 0.8453312865487761,
+    "csdi_beats_linear": true,
+    "ssl_crps": 0.12982828110480052,
+    "policy": "skip_fully_missing_windows_linear_fallback",
+    "n_windows": 547,
+    "n_windows_skipped_fully_missing": 0,
+    "windows_skipped_fraction": 0.0,
+    "n_hidden_cells": 293158,
+    "n_hidden_cells_csdi": 293158,
+    "n_hidden_cells_linear_fallback": 0,
+    "hidden_cells_linear_fallback_fraction": 0.0,
+    "skipped_window_starts_sample": [],
+    "skipped_window_starts_truncated": false,
+    "base_all_csdi_crps": 1.0893324210789093,
+    "base_all_linear_crps": 1.0218698140269833,
+    "base_all_n_cells": 293158,
+    "base_test_csdi_crps": 1.1650936828210163,
+    "base_test_linear_crps": 1.0505330439351441,
+    "base_test_n_cells": 43588
+  },
+  "forecast": {
+    "zeroshot_sparse": {
+      "mae": 7052.119223117426,
+      "rmse": 24785.566696686663,
+      "smape": 0.2327756537904375,
+      "mase": 2.2539065552645954,
+      "wql": 3154.0306831089633,
+      "sql": 1.0080502338731647
+    },
+    "zeroshot_csdi": {
+      "mae": 7679.80159133557,
+      "rmse": 30656.424421367166,
+      "smape": 0.2711339019086527,
+      "mase": 2.4545182238412213,
+      "wql": 3587.6501835597805,
+      "sql": 1.1466380545885129
+    },
+    "zeroshot_linear": {
+      "mae": 5964.282049808422,
+      "rmse": 20337.724632320267,
+      "smape": 0.21203386629477688,
+      "mase": 1.906226197288769,
+      "wql": 2689.0988126646203,
+      "sql": 0.8594547610242673
+    },
+    "zeroshot_csdi_peek": {
+      "mae": 7733.34939618493,
+      "rmse": 30886.57652050365,
+      "smape": 0.27262555024488805,
+      "mase": 2.471632476245571,
+      "wql": 3623.7565346566985,
+      "sql": 1.1581778965635683
+    },
+    "zeroshot_linear_peek": {
+      "mae": 6152.81578767833,
+      "rmse": 21008.46246601946,
+      "smape": 0.2160269510260757,
+      "mase": 1.9664828966197365,
+      "wql": 2816.7664326821855,
+      "sql": 0.9002582240044945
+    },
+    "dense_oracle": {
+      "mae": 1543.7090879416164,
+      "rmse": 4735.291306213651,
+      "smape": 0.06123906579872309,
+      "mase": 0.49338020567313423,
+      "wql": 615.9583669731329,
+      "sql": 0.1968645958990337
+    },
+    "seasonal_naive": {
+      "mae": 6300.26430341034,
+      "rmse": 21673.294393412434,
+      "smape": 0.22280238220631968,
+      "mase": 2.01360847201883
+    },
+    "last_value": {
+      "mae": 11389.55450949367,
+      "rmse": 39236.481338778925,
+      "smape": 0.40652675807983035,
+      "mase": 3.6401811651651608
+    },
+    "oracle_seasonal_naive": {
+      "mae": 1969.237091244726,
+      "rmse": 6027.428753725309,
+      "smape": 0.07712232756471635,
+      "mase": 0.6293819273895686
+    },
+    "oracle_last_value": {
+      "mae": 11489.56102320675,
+      "rmse": 40445.73992148789,
+      "smape": 0.392707040572813,
+      "mase": 3.6721439453870506
+    }
+  },
+  "seasonal_scale": 3128.8427670815963,
+  "n_origins": 158,
+  "forecast_per_origin": [
+    {
+      "origin": 22525,
+      "context_observed_share": 0.40922619047619047,
+      "last_season_observed_share": 0.5,
+      "mae": {
+        "seasonal_naive": 10629.692004504504,
+        "last_value": 15727.447916666666,
+        "oracle_seasonal_naive": 2792.54375,
+        "oracle_last_value": 16187.96875,
+        "zeroshot_sparse": 8996.465617370606,
+        "zeroshot_csdi": 9300.030981445312,
+        "zeroshot_linear": 8347.003439585367,
+        "zeroshot_csdi_peek": 9343.54292271932,
+        "zeroshot_linear_peek": 7294.592748260498,
+        "dense_oracle": 1725.3316350301106
+      }
+    },
+    {
+      "origin": 22549,
+      "context_observed_share": 0.4056547619047619,
+      "last_season_observed_share": 0.475,
+      "mae": {
+        "seasonal_naive": 7363.475480769232,
+        "last_value": 13899.983333333334,
+        "oracle_seasonal_naive": 2028.5479166666667,
+        "oracle_last_value": 14258.1875,
+        "zeroshot_sparse": 9137.636646270752,
+        "zeroshot_csdi": 9948.313079833984,
+        "zeroshot_linear": 7284.963641866048,
+        "zeroshot_csdi_peek": 10028.833975219726,
+        "zeroshot_linear_peek": 7805.869299062093,
+        "dense_oracle": 1779.4406244913737
+      }
+    },
+    {
+      "origin": 22573,
+      "context_observed_share": 0.4044642857142857,
+      "last_season_observed_share": 0.48333333333333334,
+      "mae": {
+        "seasonal_naive": 7739.106141718641,
+        "last_value": 15012.939583333333,
+        "oracle_seasonal_naive": 1856.00625,
+        "oracle_last_value": 15247.014583333334,
+        "zeroshot_sparse": 9830.30663655599,
+        "zeroshot_csdi": 10038.224074808757,
+        "zeroshot_linear": 8647.078750101726,
+        "zeroshot_csdi_peek": 10245.950159200032,
+        "zeroshot_linear_peek": 7747.508791097005,
+        "dense_oracle": 1718.412557474772
+      }
+    },
+    {
+      "origin": 22597,
+      "context_observed_share": 0.40714285714285714,
+      "last_season_observed_share": 0.5,
+      "mae": {
+        "seasonal_naive": 7221.193818681319,
+        "last_value": 14158.2125,
+        "oracle_seasonal_naive": 2009.7854166666666,
+        "oracle_last_value": 15416.120833333332,
+        "zeroshot_sparse": 8621.524011739095,
+        "zeroshot_csdi": 9872.852938842774,
+        "zeroshot_linear": 6697.820496368408,
+        "zeroshot_csdi_peek": 10037.496534729004,
+        "zeroshot_linear_peek": 7088.287320963542,
+        "dense_oracle": 1986.3345306396484
+      }
+    },
+    {
+      "origin": 22621,
+      "context_observed_share": 0.4107142857142857,
+      "last_season_observed_share": 0.5,
+      "mae": {
+        "seasonal_naive": 6579.484775641025,
+        "last_value": 13256.835416666667,
+        "oracle_seasonal_naive": 1860.2270833333334,
+        "oracle_last_value": 13884.147916666667,
+        "zeroshot_sparse": 8323.968493652344,
+        "zeroshot_csdi": 9005.887216186524,
+        "zeroshot_linear": 7532.568337758382,
+        "zeroshot_csdi_peek": 9144.778247070313,
+        "zeroshot_linear_peek": 7469.578111012776,
+        "dense_oracle": 1255.0347895304362
+      }
+    },
+    {
+      "origin": 22645,
+      "context_observed_share": 0.41904761904761906,
+      "last_season_observed_share": 0.475,
+      "mae": {
+        "seasonal_naive": 8186.172115384615,
+        "last_value": 13302.114583333334,
+        "oracle_seasonal_naive": 2951.075,
+        "oracle_last_value": 14361.585416666667,
+        "zeroshot_sparse": 9232.734099578858,
+        "zeroshot_csdi": 10576.9518157959,
+        "zeroshot_linear": 9610.90197982788,
+        "zeroshot_csdi_peek": 10443.077345275879,
+        "zeroshot_linear_peek": 9062.771827697754,
+        "dense_oracle": 2419.664265950521
+      }
+    },
+    {
+      "origin": 22669,
+      "context_observed_share": 0.49047619047619045,
+      "last_season_observed_share": 0.5,
+      "mae": {
+        "seasonal_naive": 7452.838656444906,
+        "last_value": 13405.760416666666,
+        "oracle_seasonal_naive": 2254.5333333333333,
+        "oracle_last_value": 13561.522916666667,
+        "zeroshot_sparse": 9185.773839060466,
+        "zeroshot_csdi": 10163.016291809083,
+        "zeroshot_linear": 6248.041266886393,
+        "zeroshot_csdi_peek": 10123.386548105876,
+        "zeroshot_linear_peek": 7176.963484446208,
+        "dense_oracle": 1907.4962493896485
+      }
+    },
+    {
+      "origin": 22693,
+      "context_observed_share": 0.4869047619047619,
+      "last_season_observed_share": 0.475,
+      "mae": {
+        "seasonal_naive": 7829.351923076924,
+        "last_value": 15209.885416666666,
+        "oracle_seasonal_naive": 2809.6041666666665,
+        "oracle_last_value": 15233.85625,
+        "zeroshot_sparse": 9504.674816385905,
+        "zeroshot_csdi": 10204.30391515096,
+        "zeroshot_linear": 7024.984696451823,
+        "zeroshot_csdi_peek": 10201.827811431885,
+        "zeroshot_linear_peek": 7425.614223225912,
+        "dense_oracle": 2388.573898824056
+      }
+    },
+    {
+      "origin": 22717,
+      "context_observed_share": 0.49047619047619045,
+      "last_season_observed_share": 0.5,
+      "mae": {
+        "seasonal_naive": 7812.056068087318,
+        "last_value": 13854.5625,
+        "oracle_seasonal_naive": 2567.727083333333,
+        "oracle_last_value": 14434.758333333333,
+        "zeroshot_sparse": 9992.614507548014,
+        "zeroshot_csdi": 10509.287484232585,
+        "zeroshot_linear": 8249.48428141276,
+        "zeroshot_csdi_peek": 10488.106993865968,
+        "zeroshot_linear_peek": 8615.364891306559,
+        "dense_oracle": 2073.2829966227214
+      }
+    },
+    {
+      "origin": 22741,
+      "context_observed_share": 0.4928571428571429,
+      "last_season_observed_share": 0.5,
+      "mae": {
+        "seasonal_naive": 10636.71810897436,
+        "last_value": 15970.5125,
+        "oracle_seasonal_naive": 2905.1541666666667,
+        "oracle_last_value": 16639.695833333335,
+        "zeroshot_sparse": 11676.54940516154,
+        "zeroshot_csdi": 12514.075555419922,
+        "zeroshot_linear": 9280.436402384441,
+        "zeroshot_csdi_peek": 12496.692791493733,
+        "zeroshot_linear_peek": 9814.247077433269,
+        "dense_oracle": 2659.615571085612
+      }
+    },
+    {
+      "origin": 22765,
+      "context_observed_share": 0.4919642857142857,
+      "last_season_observed_share": 0.49375,
+      "mae": {
+        "seasonal_naive": 9580.80625,
+        "last_value": 16110.175,
+        "oracle_seasonal_naive": 1420.3458333333333,
+        "oracle_last_value": 16980.808333333334,
+        "zeroshot_sparse": 11412.454286702474,
+        "zeroshot_csdi": 12130.050486755372,
+        "zeroshot_linear": 8699.649312591553,
+        "zeroshot_csdi_peek": 12029.358981323243,
+        "zeroshot_linear_peek": 9271.025155131023,
+        "dense_oracle": 1508.30290629069
+      }
+    },
+    {
+      "origin": 22789,
+      "context_observed_share": 0.4875,
+      "last_season_observed_share": 0.46875,
+      "mae": {
+        "seasonal_naive": 10310.42794871795,
+        "last_value": 16650.15,
+        "oracle_seasonal_naive": 2106.6625,
+        "oracle_last_value": 17512.345833333333,
+        "zeroshot_sparse": 12591.75028966268,
+        "zeroshot_csdi": 13452.466494496663,
+        "zeroshot_linear": 9914.110990142823,
+        "zeroshot_csdi_peek": 13491.512870534261,
+        "zeroshot_linear_peek": 10427.72192738851,
+        "dense_oracle": 1738.243490600586
+      }
+    },
+    {
+      "origin": 22813,
+      "context_observed_share": 0.49107142857142855,
+      "last_season_observed_share": 0.5,
+      "mae": {
+        "seasonal_naive": 9775.790393049932,
+        "last_value": 16670.26875,
+        "oracle_seasonal_naive": 1547.93125,
+        "oracle_last_value": 17443.93125,
+        "zeroshot_sparse": 11772.191176605225,
+        "zeroshot_csdi": 12428.839806365966,
+        "zeroshot_linear": 8433.332228597004,
+        "zeroshot_csdi_peek": 12237.347441864014,
+        "zeroshot_linear_peek": 9100.334140777588,
+        "dense_oracle": 1602.4152297973633
+      }
+    },
+    {
+      "origin": 22837,
+      "context_observed_share": 0.4880952380952381,
+      "last_season_observed_share": 0.4791666666666667,
+      "mae": {
+        "seasonal_naive": 8328.818108974358,
+        "last_value": 16724.479166666668,
+        "oracle_seasonal_naive": 1701.04375,
+        "oracle_last_value": 17316.479166666668,
+        "zeroshot_sparse": 10843.88289489746,
+        "zeroshot_csdi": 11183.666194661459,
+        "zeroshot_linear": 7674.348781840006,
+        "zeroshot_csdi_peek": 11314.316049957275,
+        "zeroshot_linear_peek": 7971.109996287028,
+        "dense_oracle": 1930.199803161621
+      }
+    },
+    {
+      "origin": 22861,
+      "context_observed_share": 0.4797619047619048,
+      "last_season_observed_share": 0.4166666666666667,
+      "mae": {
+        "seasonal_naive": 7489.751277777777,
+        "last_value": 15783.120833333332,
+        "oracle_seasonal_naive": 2327.016666666667,
+        "oracle_last_value": 16402.375,
+        "zeroshot_sparse": 9698.334623718261,
+        "zeroshot_csdi": 10245.34305343628,
+        "zeroshot_linear": 7060.495431772868,
+        "zeroshot_csdi_peek": 10268.853400421143,
+        "zeroshot_linear_peek": 7844.57346089681,
+        "dense_oracle": 2166.2951924641925
+      }
+    },
+    {
+      "origin": 22885,
+      "context_observed_share": 0.4797619047619048,
+      "last_season_observed_share": 0.5,
+      "mae": {
+        "seasonal_naive": 7690.4475961538465,
+        "last_value": 16571.966666666667,
+        "oracle_seasonal_naive": 2783.9,
+        "oracle_last_value": 17137.475,
+        "zeroshot_sparse": 10049.15171991984,
+        "zeroshot_csdi": 10516.63225962321,
+        "zeroshot_linear": 7214.900408172607,
+        "zeroshot_csdi_peek": 10656.608738708495,
+        "zeroshot_linear_peek": 7644.723209126791,
+        "dense_oracle": 1519.5501612345377
+      }
+    },
+    {
+      "origin": 22909,
+      "context_observed_share": 0.4797619047619048,
+      "last_season_observed_share": 0.5,
+      "mae": {
+        "seasonal_naive": 8963.159775641025,
+        "last_value": 16404.4125,
+        "oracle_seasonal_naive": 2386.579166666667,
+        "oracle_last_value": 17209.9875,
+        "zeroshot_sparse": 11011.418248494467,
+        "zeroshot_csdi": 11828.484380849202,
+        "zeroshot_linear": 8960.039788564047,
+        "zeroshot_csdi_peek": 11969.449271647136,
+        "zeroshot_linear_peek": 9253.885281880697,
+        "dense_oracle": 2113.3270757039386
+      }
+    },
+    {
+      "origin": 22933,
+      "context_observed_share": 0.4773809523809524,
+      "last_season_observed_share": 0.47708333333333336,
+      "mae": {
+        "seasonal_naive": 7618.511217948719,
+        "last_value": 15976.51875,
+        "oracle_seasonal_naive": 3096.4020833333334,
+        "oracle_last_value": 15900.835416666667,
+        "zeroshot_sparse": 9439.306947072348,
+        "zeroshot_csdi": 10229.183540344238,
+        "zeroshot_linear": 7483.897460683187,
+        "zeroshot_csdi_peek": 10207.980417633056,
+        "zeroshot_linear_peek": 7664.97339960734,
+        "dense_oracle": 2068.7994420369464
+      }
+    },
+    {
+      "origin": 22957,
+      "context_observed_share": 0.47827380952380955,
+      "last_season_observed_share": 0.475,
+      "mae": {
+        "seasonal_naive": 8432.810096153846,
+        "last_value": 15463.733333333334,
+        "oracle_seasonal_naive": 1690.4229166666667,
+        "oracle_last_value": 15924.545833333334,
+        "zeroshot_sparse": 10584.723755900066,
+        "zeroshot_csdi": 10958.245997365315,
+        "zeroshot_linear": 8199.70243810018,
+        "zeroshot_csdi_peek": 11256.83763224284,
+        "zeroshot_linear_peek": 8733.102930704752,
+        "dense_oracle": 1465.0676813761393
+      }
+    },
+    {
+      "origin": 22981,
+      "context_observed_share": 0.47827380952380955,
+      "last_season_observed_share": 0.5,
+      "mae": {
+        "seasonal_naive": 9309.043901593901,
+        "last_value": 16099.3,
+        "oracle_seasonal_naive": 2058.3958333333335,
+        "oracle_last_value": 17128.229166666668,
+        "zeroshot_sparse": 11005.766272226969,
+        "zeroshot_csdi": 12506.514438883463,
+        "zeroshot_linear": 8476.126380666097,
+        "zeroshot_csdi_peek": 12183.113293202718,
+        "zeroshot_linear_peek": 9097.867067972818,
+        "dense_oracle": 1597.4336552937825
+      }
+    },
+    {
+      "origin": 23005,
+      "context_observed_share": 0.48125,
+      "last_season_observed_share": 0.5,
+      "mae": {
+        "seasonal_naive": 8181.305929487179,
+        "last_value": 16104.464583333332,
+        "oracle_seasonal_naive": 2639.9479166666665,
+        "oracle_last_value": 16544.897916666665,
+        "zeroshot_sparse": 10186.36560897827,
+        "zeroshot_csdi": 10651.903081512452,
+        "zeroshot_linear": 7572.668936920166,
+        "zeroshot_csdi_peek": 10615.340450541178,
+        "zeroshot_linear_peek": 8135.262542978922,
+        "dense_oracle": 2764.3813507080076
+      }
+    },
+    {
+      "origin": 23029,
+      "context_observed_share": 0.49315476190476193,
+      "last_season_observed_share": 0.5,
+      "mae": {
+        "seasonal_naive": 9098.41875,
+        "last_value": 17314.812500000004,
+        "oracle_seasonal_naive": 3027.6354166666665,
+        "oracle_last_value": 18717.791666666668,
+        "zeroshot_sparse": 11170.056941477458,
+        "zeroshot_csdi": 11763.46235071818,
+        "zeroshot_linear": 7669.430079142253,
+        "zeroshot_csdi_peek": 11840.024364217123,
+        "zeroshot_linear_peek": 8242.621123250325,
+        "dense_oracle": 1677.3157023111978
+      }
+    },
+    {
+      "origin": 23053,
+      "context_observed_share": 0.49315476190476193,
+      "last_season_observed_share": 0.5,
+      "mae": {
+        "seasonal_naive": 8188.177724358973,
+        "last_value": 17474.758333333335,
+        "oracle_seasonal_naive": 3232.05,
+        "oracle_last_value": 18498.375,
+        "zeroshot_sparse": 10682.541029866536,
+        "zeroshot_csdi": 11370.33567276001,
+        "zeroshot_linear": 8066.889793141683,
+        "zeroshot_csdi_peek": 11337.833731079101,
+        "zeroshot_linear_peek": 8328.127539316813,
+        "dense_oracle": 2388.6060536702475
+      }
+    },
+    {
+      "origin": 23077,
+      "context_observed_share": 0.49315476190476193,
+      "last_season_observed_share": 0.5,
+      "mae": {
+        "seasonal_naive": 6137.05673076923,
+        "last_value": 14185.935416666667,
+        "oracle_seasonal_naive": 2638.327083333333,
+        "oracle_last_value": 14968.439583333333,
+        "zeroshot_sparse": 9366.843874867756,
+        "zeroshot_csdi": 9941.61626103719,
+        "zeroshot_linear": 7622.830619557699,
+        "zeroshot_csdi_peek": 9697.023455810548,
+        "zeroshot_linear_peek": 7536.288949584961,
+        "dense_oracle": 1474.9012227376302
+      }
+    },
+    {
+      "origin": 23101,
+      "context_observed_share": 0.49642857142857144,
+      "last_season_observed_share": 0.5,
+      "mae": {
+        "seasonal_naive": 7528.761217948717,
+        "last_value": 14652.795833333334,
+        "oracle_seasonal_naive": 1484.9604166666666,
+        "oracle_last_value": 14994.520833333334,
+        "zeroshot_sparse": 9189.28404006958,
+        "zeroshot_csdi": 9585.674151865642,
+        "zeroshot_linear": 6667.58627726237,
+        "zeroshot_csdi_peek": 9480.71420542399,
+        "zeroshot_linear_peek": 6940.885622151693,
+        "dense_oracle": 1374.0793299357097
+      }
+    },
+    {
+      "origin": 23125,
+      "context_observed_share": 0.49702380952380953,
+      "last_season_observed_share": 0.4791666666666667,
+      "mae": {
+        "seasonal_naive": 7516.420032051281,
+        "last_value": 14702.352083333333,
+        "oracle_seasonal_naive": 1485.8229166666667,
+        "oracle_last_value": 15842.639583333334,
+        "zeroshot_sparse": 9678.10069656372,
+        "zeroshot_csdi": 10131.765904490154,
+        "zeroshot_linear": 7165.158664449056,
+        "zeroshot_csdi_peek": 10170.394984690349,
+        "zeroshot_linear_peek": 7486.528757476806,
+        "dense_oracle": 1084.2365549723306
+      }
+    },
+    {
+      "origin": 23149,
+      "context_observed_share": 0.49702380952380953,
+      "last_season_observed_share": 0.5,
+      "mae": {
+        "seasonal_naive": 7583.920115663323,
+        "last_value": 14284.827083333334,
+        "oracle_seasonal_naive": 1197.8625,
+        "oracle_last_value": 15523.722916666668,
+        "zeroshot_sparse": 9638.918258158366,
+        "zeroshot_csdi": 10079.134359995523,
+        "zeroshot_linear": 7386.065413665771,
+        "zeroshot_csdi_peek": 10164.422811889648,
+        "zeroshot_linear_peek": 7579.425369517008,
+        "dense_oracle": 1193.3368631998699
+      }
+    },
+    {
+      "origin": 23173,
+      "context_observed_share": 0.49702380952380953,
+      "last_season_observed_share": 0.5,
+      "mae": {
+        "seasonal_naive": 8079.154006410256,
+        "last_value": 14695.5375,
+        "oracle_seasonal_naive": 1360.11875,
+        "oracle_last_value": 15872.029166666667,
+        "zeroshot_sparse": 9922.390992736817,
+        "zeroshot_csdi": 10834.600000762939,
+        "zeroshot_linear": 7731.550302378337,
+        "zeroshot_csdi_peek": 11075.057189178468,
+        "zeroshot_linear_peek": 8072.027734375,
+        "dense_oracle": 1358.9927642822265
+      }
+    },
+    {
+      "origin": 23197,
+      "context_observed_share": 0.49702380952380953,
+      "last_season_observed_share": 0.5,
+      "mae": {
+        "seasonal_naive": 7789.246474358974,
+        "last_value": 15517.720833333333,
+        "oracle_seasonal_naive": 2274.9083333333333,
+        "oracle_last_value": 16790.4375,
+        "zeroshot_sparse": 9349.429463450115,
+        "zeroshot_csdi": 10182.46365331014,
+        "zeroshot_linear": 6660.301893361409,
+        "zeroshot_csdi_peek": 10237.287116495769,
+        "zeroshot_linear_peek": 7220.97986907959,
+        "dense_oracle": 2024.1112014770508
+      }
+    },
+    {
+      "origin": 23221,
+      "context_observed_share": 0.46130952380952384,
+      "last_season_observed_share": 0.25,
+      "mae": {
+        "seasonal_naive": 14302.111378205129,
+        "last_value": 22334.075,
+        "oracle_seasonal_naive": 3146.883333333333,
+        "oracle_last_value": 15559.604166666666,
+        "zeroshot_sparse": 12302.715555826822,
+        "zeroshot_csdi": 12083.324447886149,
+        "zeroshot_linear": 15701.125955708821,
+        "zeroshot_csdi_peek": 11867.830000305175,
+        "zeroshot_linear_peek": 14702.564599863688,
+        "dense_oracle": 2903.765441385905
+      }
+    },
+    {
+      "origin": 23245,
+      "context_observed_share": 0.40773809523809523,
+      "last_season_observed_share": 0.125,
+      "mae": {
+        "seasonal_naive": 19826.598065476188,
+        "last_value": 17762.977083333335,
+        "oracle_seasonal_naive": 3601.94375,
+        "oracle_last_value": 18463.24375,
+        "zeroshot_sparse": 12403.10922088623,
+        "zeroshot_csdi": 12725.266926829021,
+        "zeroshot_linear": 15712.886429850261,
+        "zeroshot_csdi_peek": 12870.952666982015,
+        "zeroshot_linear_peek": 12860.39762318929,
+        "dense_oracle": 2878.550500488281
+      }
+    },
+    {
+      "origin": 23269,
+      "context_observed_share": 0.40773809523809523,
+      "last_season_observed_share": 0.5,
+      "mae": {
+        "seasonal_naive": 8761.360737179488,
+        "last_value": 18220.9875,
+        "oracle_seasonal_naive": 1704.7354166666667,
+        "oracle_last_value": 19987.054166666665,
+        "zeroshot_sparse": 11151.005118815105,
+        "zeroshot_csdi": 12287.100635019939,
+        "zeroshot_linear": 8740.505192820232,
+        "zeroshot_csdi_peek": 12374.881786346436,
+        "zeroshot_linear_peek": 9319.01614964803,
+        "dense_oracle": 1571.0040883382162
+      }
+    },
+    {
+      "origin": 23293,
+      "context_observed_share": 0.40714285714285714,
+      "last_season_observed_share": 0.475,
+      "mae": {
+        "seasonal_naive": 8082.054326923075,
+        "last_value": 17765.075,
+        "oracle_seasonal_naive": 2394.116666666667,
+        "oracle_last_value": 19041.579166666666,
+        "zeroshot_sparse": 10383.208765411377,
+        "zeroshot_csdi": 11141.435772196452,
+        "zeroshot_linear": 7713.600174713135,
+        "zeroshot_csdi_peek": 11165.097472635905,
+        "zeroshot_linear_peek": 8161.191991424561,
+        "dense_oracle": 1681.4486913045248
+      }
+    },
+    {
+      "origin": 23317,
+      "context_observed_share": 0.40595238095238095,
+      "last_season_observed_share": 0.49166666666666664,
+      "mae": {
+        "seasonal_naive": 7615.695350780647,
+        "last_value": 15703.55,
+        "oracle_seasonal_naive": 2221.795833333333,
+        "oracle_last_value": 16575.033333333333,
+        "zeroshot_sparse": 9670.041776784261,
+        "zeroshot_csdi": 11264.564710235596,
+        "zeroshot_linear": 8566.081533813476,
+        "zeroshot_csdi_peek": 11271.228576405843,
+        "zeroshot_linear_peek": 8738.862285868327,
+        "dense_oracle": 1523.5140335083008
+      }
+    },
+    {
+      "origin": 23341,
+      "context_observed_share": 0.4050595238095238,
+      "last_season_observed_share": 0.49375,
+      "mae": {
+        "seasonal_naive": 7801.127403846153,
+        "last_value": 15866.802083333334,
+        "oracle_seasonal_naive": 1520.3854166666667,
+        "oracle_last_value": 16859.147916666665,
+        "zeroshot_sparse": 9814.471931966145,
+        "zeroshot_csdi": 10782.17500737508,
+        "zeroshot_linear": 7671.930519358317,
+        "zeroshot_csdi_peek": 11040.764606984456,
+        "zeroshot_linear_peek": 8079.52477162679,
+        "dense_oracle": 1508.7074066162108
+      }
+    },
+    {
+      "origin": 23365,
+      "context_observed_share": 0.40267857142857144,
+      "last_season_observed_share": 0.48333333333333334,
+      "mae": {
+        "seasonal_naive": 8119.390765224361,
+        "last_value": 15780.970833333333,
+        "oracle_seasonal_naive": 3033.102083333333,
+        "oracle_last_value": 16481.704166666666,
+        "zeroshot_sparse": 9127.008570607502,
+        "zeroshot_csdi": 11026.535386912028,
+        "zeroshot_linear": 10030.659525807698,
+        "zeroshot_csdi_peek": 10647.63524169922,
+        "zeroshot_linear_peek": 11909.220502726237,
+        "dense_oracle": 2468.8224177042644
+      }
+    },
+    {
+      "origin": 23389,
+      "context_observed_share": 0.43839285714285714,
+      "last_season_observed_share": 0.5,
+      "mae": {
+        "seasonal_naive": 7888.265384615384,
+        "last_value": 16514.28541666667,
+        "oracle_seasonal_naive": 2585.1270833333333,
+        "oracle_last_value": 17027.164583333335,
+        "zeroshot_sparse": 10178.141986338298,
+        "zeroshot_csdi": 10910.571358235677,
+        "zeroshot_linear": 7385.692528788249,
+        "zeroshot_csdi_peek": 11179.64658610026,
+        "zeroshot_linear_peek": 7760.743526967367,
+        "dense_oracle": 2004.961006673177
+      }
+    },
+    {
+      "origin": 23413,
+      "context_observed_share": 0.4895833333333333,
+      "last_season_observed_share": 0.48333333333333334,
+      "mae": {
+        "seasonal_naive": 7081.733974358974,
+        "last_value": 16671.072916666668,
+        "oracle_seasonal_naive": 2060.9416666666666,
+        "oracle_last_value": 18201.772916666665,
+        "zeroshot_sparse": 10291.515559387208,
+        "zeroshot_csdi": 10664.566550445557,
+        "zeroshot_linear": 6807.285226949056,
+        "zeroshot_csdi_peek": 10758.396403503419,
+        "zeroshot_linear_peek": 7426.674606831869,
+        "dense_oracle": 1562.1563451131185
+      }
+    },
+    {
+      "origin": 23437,
+      "context_observed_share": 0.4895833333333333,
+      "last_season_observed_share": 0.5,
+      "mae": {
+        "seasonal_naive": 6867.198237179486,
+        "last_value": 15130.610416666666,
+        "oracle_seasonal_naive": 2190.0041666666666,
+        "oracle_last_value": 16017.61875,
+        "zeroshot_sparse": 9333.14808807373,
+        "zeroshot_csdi": 9912.897747802734,
+        "zeroshot_linear": 7347.910951487223,
+        "zeroshot_csdi_peek": 9852.520277404785,
+        "zeroshot_linear_peek": 7573.914498138428,
+        "dense_oracle": 2152.717877197266
+      }
+    },
+    {
+      "origin": 23461,
+      "context_observed_share": 0.4693452380952381,
+      "last_season_observed_share": 0.3333333333333333,
+      "mae": {
+        "seasonal_naive": 7481.100929487179,
+        "last_value": 14827.510416666666,
+        "oracle_seasonal_naive": 1607.3666666666666,
+        "oracle_last_value": 15809.789583333333,
+        "zeroshot_sparse": 8980.412229156495,
+        "zeroshot_csdi": 9625.325455729168,
+        "zeroshot_linear": 6610.456853485108,
+        "zeroshot_csdi_peek": 9683.536084238689,
+        "zeroshot_linear_peek": 7046.419787343343,
+        "dense_oracle": 1649.5317006429036
+      }
+    },
+    {
+      "origin": 23485,
+      "context_observed_share": 0.46845238095238095,
+      "last_season_observed_share": 0.48541666666666666,
+      "mae": {
+        "seasonal_naive": 8214.479350961537,
+        "last_value": 13955.09375,
+        "oracle_seasonal_naive": 2173.9625,
+        "oracle_last_value": 14352.310416666667,
+        "zeroshot_sparse": 9508.928638966878,
+        "zeroshot_csdi": 10573.482293701172,
+        "zeroshot_linear": 7943.0087417602535,
+        "zeroshot_csdi_peek": 10720.508113861084,
+        "zeroshot_linear_peek": 8294.073671722412,
+        "dense_oracle": 1893.075967915853
+      }
+    },
+    {
+      "origin": 23509,
+      "context_observed_share": 0.4693452380952381,
+      "last_season_observed_share": 0.5,
+      "mae": {
+        "seasonal_naive": 8051.708974358975,
+        "last_value": 15169.791666666666,
+        "oracle_seasonal_naive": 1445.48125,
+        "oracle_last_value": 15076.095833333333,
+        "zeroshot_sparse": 9410.04612681071,
+        "zeroshot_csdi": 10387.633792114259,
+        "zeroshot_linear": 6320.511015828451,
+        "zeroshot_csdi_peek": 10527.075760650634,
+        "zeroshot_linear_peek": 7373.4274782816565,
+        "dense_oracle": 1378.3197901407877
+      }
+    },
+    {
+      "origin": 23533,
+      "context_observed_share": 0.47172619047619047,
+      "last_season_observed_share": 0.5,
+      "mae": {
+        "seasonal_naive": 7369.130769230769,
+        "last_value": 15210.152083333332,
+        "oracle_seasonal_naive": 1887.3645833333333,
+        "oracle_last_value": 15574.097916666668,
+        "zeroshot_sparse": 9032.9164604187,
+        "zeroshot_csdi": 9614.596249898275,
+        "zeroshot_linear": 6273.069785308838,
+        "zeroshot_csdi_peek": 9744.544203440348,
+        "zeroshot_linear_peek": 6732.634310658773,
+        "dense_oracle": 1467.1008021036785
+      }
+    },
+    {
+      "origin": 23557,
+      "context_observed_share": 0.4479166666666667,
+      "last_season_observed_share": 0.3333333333333333,
+      "mae": {
+        "seasonal_naive": 7313.733700980391,
+        "last_value": 14853.908333333333,
+        "oracle_seasonal_naive": 2355.702083333333,
+        "oracle_last_value": 15863.104166666666,
+        "zeroshot_sparse": 9418.056526438395,
+        "zeroshot_csdi": 10238.584967803956,
+        "zeroshot_linear": 6841.02852452596,
+        "zeroshot_csdi_peek": 10494.734402720134,
+        "zeroshot_linear_peek": 7209.995884195963,
+        "dense_oracle": 1780.5950480143229
+      }
+    },
+    {
+      "origin": 23581,
+      "context_observed_share": 0.45029761904761906,
+      "last_season_observed_share": 0.5,
+      "mae": {
+        "seasonal_naive": 7208.454166666667,
+        "last_value": 15172.966666666667,
+        "oracle_seasonal_naive": 1744.9958333333334,
+        "oracle_last_value": 15667.725,
+        "zeroshot_sparse": 8626.887384796142,
+        "zeroshot_csdi": 9586.124558003743,
+        "zeroshot_linear": 6874.667438252767,
+        "zeroshot_csdi_peek": 9623.068145751953,
+        "zeroshot_linear_peek": 7214.840482076009,
+        "dense_oracle": 1765.4620854695638
+      }
+    },
+    {
+      "origin": 23605,
+      "context_observed_share": 0.44970238095238096,
+      "last_season_observed_share": 0.49583333333333335,
+      "mae": {
+        "seasonal_naive": 7031.485737179488,
+        "last_value": 15258.739583333334,
+        "oracle_seasonal_naive": 2137.1770833333335,
+        "oracle_last_value": 14064.772916666667,
+        "zeroshot_sparse": 8528.10451889038,
+        "zeroshot_csdi": 9496.40283203125,
+        "zeroshot_linear": 6489.044487508138,
+        "zeroshot_csdi_peek": 9499.802416229248,
+        "zeroshot_linear_peek": 6833.699970245361,
+        "dense_oracle": 1397.995684305827
+      }
+    },
+    {
+      "origin": 23629,
+      "context_observed_share": 0.47351190476190474,
+      "last_season_observed_share": 0.5,
+      "mae": {
+        "seasonal_naive": 7349.228685897436,
+        "last_value": 14112.775,
+        "oracle_seasonal_naive": 1815.1729166666667,
+        "oracle_last_value": 13984.925,
+        "zeroshot_sparse": 9089.982371266682,
+        "zeroshot_csdi": 10145.562988535563,
+        "zeroshot_linear": 7114.706147003174,
+        "zeroshot_csdi_peek": 10101.70713857015,
+        "zeroshot_linear_peek": 7521.053737894694,
+        "dense_oracle": 1619.3151926676433
+      }
+    },
+    {
+      "origin": 23653,
+      "context_observed_share": 0.47559523809523807,
+      "last_season_observed_share": 0.5,
+      "mae": {
+        "seasonal_naive": 7825.74967948718,
+        "last_value": 14567.2375,
+        "oracle_seasonal_naive": 2431.3458333333333,
+        "oracle_last_value": 14188.495833333332,
+        "zeroshot_sparse": 9117.390950012206,
+        "zeroshot_csdi": 9993.759004465739,
+        "zeroshot_linear": 6774.250372314453,
+        "zeroshot_csdi_peek": 10081.264887491861,
+        "zeroshot_linear_peek": 7209.285958607991,
+        "dense_oracle": 1558.86761525472
+      }
+    },
+    {
+      "origin": 23677,
+      "context_observed_share": 0.475,
+      "last_season_observed_share": 0.49583333333333335,
+      "mae": {
+        "seasonal_naive": 6524.013728632477,
+        "last_value": 14229.920833333334,
+        "oracle_seasonal_naive": 1530.9875,
+        "oracle_last_value": 14534.179166666667,
+        "zeroshot_sparse": 8937.189723968506,
+        "zeroshot_csdi": 9246.995679219564,
+        "zeroshot_linear": 6181.551068115235,
+        "zeroshot_csdi_peek": 9488.85529683431,
+        "zeroshot_linear_peek": 6806.887405649821,
+        "dense_oracle": 1392.83869527181
+      }
+    },
+    {
+      "origin": 23701,
+      "context_observed_share": 0.475,
+      "last_season_observed_share": 0.5,
+      "mae": {
+        "seasonal_naive": 6684.229326923077,
+        "last_value": 13476.975,
+        "oracle_seasonal_naive": 1997.2333333333333,
+        "oracle_last_value": 14746.225,
+        "zeroshot_sparse": 8848.973952992757,
+        "zeroshot_csdi": 9900.638713328044,
+        "zeroshot_linear": 6735.532809956869,
+        "zeroshot_csdi_peek": 9845.289484405517,
+        "zeroshot_linear_peek": 7011.122111256917,
+        "dense_oracle": 1575.3765421549479
+      }
+    },
+    {
+      "origin": 23725,
+      "context_observed_share": 0.4988095238095238,
+      "last_season_observed_share": 0.5,
+      "mae": {
+        "seasonal_naive": 6357.094230769231,
+        "last_value": 13878.760416666666,
+        "oracle_seasonal_naive": 2027.2395833333333,
+        "oracle_last_value": 15405.860416666666,
+        "zeroshot_sparse": 8407.058638763428,
+        "zeroshot_csdi": 8745.251250712077,
+        "zeroshot_linear": 6121.319482676188,
+        "zeroshot_csdi_peek": 8765.09899927775,
+        "zeroshot_linear_peek": 6330.488238779703,
+        "dense_oracle": 1889.0882202148437
+      }
+    },
+    {
+      "origin": 23749,
+      "context_observed_share": 0.4988095238095238,
+      "last_season_observed_share": 0.5,
+      "mae": {
+        "seasonal_naive": 5734.693108974359,
+        "last_value": 13229.51875,
+        "oracle_seasonal_naive": 1678.5666666666666,
+        "oracle_last_value": 14045.797916666666,
+        "zeroshot_sparse": 7956.990278625488,
+        "zeroshot_csdi": 8648.358924865723,
+        "zeroshot_linear": 5775.181558481852,
+        "zeroshot_csdi_peek": 8702.505740102131,
+        "zeroshot_linear_peek": 6023.507424418131,
+        "dense_oracle": 1675.2530899047852
+      }
+    },
+    {
+      "origin": 23773,
+      "context_observed_share": 0.4577380952380952,
+      "last_season_observed_share": 0.20833333333333334,
+      "mae": {
+        "seasonal_naive": 10065.603846153846,
+        "last_value": 17645.608333333334,
+        "oracle_seasonal_naive": 1397.1229166666667,
+        "oracle_last_value": 13920.145833333334,
+        "zeroshot_sparse": 8211.921444447835,
+        "zeroshot_csdi": 7724.3112673441565,
+        "zeroshot_linear": 12131.350927480062,
+        "zeroshot_csdi_peek": 7912.549774169922,
+        "zeroshot_linear_peek": 15144.484160868327,
+        "dense_oracle": 1414.382378133138
+      }
+    },
+    {
+      "origin": 23797,
+      "context_observed_share": 0.42797619047619045,
+      "last_season_observed_share": 0.2916666666666667,
+      "mae": {
+        "seasonal_naive": 12314.839833333333,
+        "last_value": 12379.602083333333,
+        "oracle_seasonal_naive": 1508.4729166666666,
+        "oracle_last_value": 13217.314583333333,
+        "zeroshot_sparse": 7003.633440653483,
+        "zeroshot_csdi": 7388.429387919108,
+        "zeroshot_linear": 5028.033861033122,
+        "zeroshot_csdi_peek": 7616.905104064941,
+        "zeroshot_linear_peek": 5211.872858428955,
+        "dense_oracle": 1482.6478846232096
+      }
+    },
+    {
+      "origin": 23821,
+      "context_observed_share": 0.42738095238095236,
+      "last_season_observed_share": 0.49583333333333335,
+      "mae": {
+        "seasonal_naive": 6427.802884615386,
+        "last_value": 12516.8375,
+        "oracle_seasonal_naive": 1588.7854166666666,
+        "oracle_last_value": 12650.916666666666,
+        "zeroshot_sparse": 7229.957701365153,
+        "zeroshot_csdi": 7945.876128641764,
+        "zeroshot_linear": 5645.680402882894,
+        "zeroshot_csdi_peek": 8101.486450703939,
+        "zeroshot_linear_peek": 6191.482731119791,
+        "dense_oracle": 1316.4396667480469
+      }
+    },
+    {
+      "origin": 23845,
+      "context_observed_share": 0.425,
+      "last_season_observed_share": 0.4791666666666667,
+      "mae": {
+        "seasonal_naive": 6367.901068376068,
+        "last_value": 13063.397916666667,
+        "oracle_seasonal_naive": 1687.46875,
+        "oracle_last_value": 12218.977083333333,
+        "zeroshot_sparse": 8083.511892700195,
+        "zeroshot_csdi": 8637.110268402099,
+        "zeroshot_linear": 8213.341633605956,
+        "zeroshot_csdi_peek": 8729.711303710938,
+        "zeroshot_linear_peek": 5976.050746409098,
+        "dense_oracle": 1528.7350026448569
+      }
+    },
+    {
+      "origin": 23869,
+      "context_observed_share": 0.4232142857142857,
+      "last_season_observed_share": 0.4875,
+      "mae": {
+        "seasonal_naive": 5981.597641025641,
+        "last_value": 12841.254166666668,
+        "oracle_seasonal_naive": 1900.68125,
+        "oracle_last_value": 13774.770833333334,
+        "zeroshot_sparse": 7287.620820109049,
+        "zeroshot_csdi": 8225.176311238607,
+        "zeroshot_linear": 5510.439954630534,
+        "zeroshot_csdi_peek": 8075.028964996338,
+        "zeroshot_linear_peek": 5909.120471445719,
+        "dense_oracle": 1901.8305709838867
+      }
+    },
+    {
+      "origin": 23893,
+      "context_observed_share": 0.4232142857142857,
+      "last_season_observed_share": 0.5,
+      "mae": {
+        "seasonal_naive": 5216.938461538462,
+        "last_value": 11766.30625,
+        "oracle_seasonal_naive": 2001.6895833333333,
+        "oracle_last_value": 11960.552083333334,
+        "zeroshot_sparse": 6891.121274312337,
+        "zeroshot_csdi": 7463.039450581869,
+        "zeroshot_linear": 5135.826723480224,
+        "zeroshot_csdi_peek": 7569.650525156657,
+        "zeroshot_linear_peek": 5322.226616668701,
+        "dense_oracle": 1285.564771525065
+      }
+    },
+    {
+      "origin": 23917,
+      "context_observed_share": 0.3755952380952381,
+      "last_season_observed_share": 0.16666666666666666,
+      "mae": {
+        "seasonal_naive": 8125.473646723648,
+        "last_value": 12040.51875,
+        "oracle_seasonal_naive": 1281.3916666666667,
+        "oracle_last_value": 12114.43125,
+        "zeroshot_sparse": 6354.0294629414875,
+        "zeroshot_csdi": 7547.257244110107,
+        "zeroshot_linear": 9406.162208557129,
+        "zeroshot_csdi_peek": 7686.624069722494,
+        "zeroshot_linear_peek": 8907.681564076742,
+        "dense_oracle": 1364.617660522461
+      }
+    },
+    {
+      "origin": 23941,
+      "context_observed_share": 0.39345238095238094,
+      "last_season_observed_share": 0.3333333333333333,
+      "mae": {
+        "seasonal_naive": 6743.071538461537,
+        "last_value": 11400.8875,
+        "oracle_seasonal_naive": 1101.2479166666667,
+        "oracle_last_value": 11578.679166666667,
+        "zeroshot_sparse": 5755.117077891032,
+        "zeroshot_csdi": 7582.942723592122,
+        "zeroshot_linear": 6235.492370605469,
+        "zeroshot_csdi_peek": 7763.431243896484,
+        "zeroshot_linear_peek": 7042.499538675944,
+        "dense_oracle": 949.2449544270834
+      }
+    },
+    {
+      "origin": 23965,
+      "context_observed_share": 0.4232142857142857,
+      "last_season_observed_share": 0.5,
+      "mae": {
+        "seasonal_naive": 5822.850801282052,
+        "last_value": 11842.758333333333,
+        "oracle_seasonal_naive": 1490.2,
+        "oracle_last_value": 11995.591666666667,
+        "zeroshot_sparse": 6614.535828399658,
+        "zeroshot_csdi": 7692.96340713501,
+        "zeroshot_linear": 5727.845762125651,
+        "zeroshot_csdi_peek": 7615.982766469319,
+        "zeroshot_linear_peek": 5853.2433565775555,
+        "dense_oracle": 1385.9230697631835
+      }
+    },
+    {
+      "origin": 23989,
+      "context_observed_share": 0.42023809523809524,
+      "last_season_observed_share": 0.475,
+      "mae": {
+        "seasonal_naive": 6945.336698717948,
+        "last_value": 12150.814583333333,
+        "oracle_seasonal_naive": 2100.1979166666665,
+        "oracle_last_value": 12356.347916666668,
+        "zeroshot_sparse": 7233.821300252279,
+        "zeroshot_csdi": 8341.07379175822,
+        "zeroshot_linear": 5884.924039967855,
+        "zeroshot_csdi_peek": 8768.63426361084,
+        "zeroshot_linear_peek": 6467.681849924723,
+        "dense_oracle": 1256.8916122436524
+      }
+    },
+    {
+      "origin": 24013,
+      "context_observed_share": 0.42232142857142857,
+      "last_season_observed_share": 0.49375,
+      "mae": {
+        "seasonal_naive": 6108.037604166665,
+        "last_value": 12231.035416666668,
+        "oracle_seasonal_naive": 1570.0583333333334,
+        "oracle_last_value": 13106.55625,
+        "zeroshot_sparse": 7523.3095603942875,
+        "zeroshot_csdi": 8278.21607869466,
+        "zeroshot_linear": 5977.248485056559,
+        "zeroshot_csdi_peek": 8477.969837697347,
+        "zeroshot_linear_peek": 6359.32080485026,
+        "dense_oracle": 1314.8849090576173
+      }
+    },
+    {
+      "origin": 24037,
+      "context_observed_share": 0.42351190476190476,
+      "last_season_observed_share": 0.49583333333333335,
+      "mae": {
+        "seasonal_naive": 5744.24375,
+        "last_value": 11896.8125,
+        "oracle_seasonal_naive": 2228.3479166666666,
+        "oracle_last_value": 13057.804166666667,
+        "zeroshot_sparse": 6949.890547688802,
+        "zeroshot_csdi": 7808.70446395874,
+        "zeroshot_linear": 5530.823752593994,
+        "zeroshot_csdi_peek": 7827.321548461914,
+        "zeroshot_linear_peek": 5694.53267695109,
+        "dense_oracle": 1561.1430974324544
+      }
+    },
+    {
+      "origin": 24061,
+      "context_observed_share": 0.41785714285714287,
+      "last_season_observed_share": 0.46041666666666664,
+      "mae": {
+        "seasonal_naive": 5986.877025058276,
+        "last_value": 11833.191666666668,
+        "oracle_seasonal_naive": 1780.3375,
+        "oracle_last_value": 12417.375,
+        "zeroshot_sparse": 7133.53925298055,
+        "zeroshot_csdi": 8144.569576009115,
+        "zeroshot_linear": 6157.088693745931,
+        "zeroshot_csdi_peek": 8119.709468078613,
+        "zeroshot_linear_peek": 6526.264905548096,
+        "dense_oracle": 1472.6261967976889
+      }
+    },
+    {
+      "origin": 24085,
+      "context_observed_share": 0.4654761904761905,
+      "last_season_observed_share": 0.5,
+      "mae": {
+        "seasonal_naive": 5968.551442307692,
+        "last_value": 11462.708333333334,
+        "oracle_seasonal_naive": 1756.5208333333333,
+        "oracle_last_value": 11659.791666666666,
+        "zeroshot_sparse": 7457.578027089437,
+        "zeroshot_csdi": 7845.756339518229,
+        "zeroshot_linear": 5930.312633005778,
+        "zeroshot_csdi_peek": 7977.823476155599,
+        "zeroshot_linear_peek": 6835.765848032634,
+        "dense_oracle": 1271.2080673217774
+      }
+    },
+    {
+      "origin": 24109,
+      "context_observed_share": 0.44761904761904764,
+      "last_season_observed_share": 0.20833333333333334,
+      "mae": {
+        "seasonal_naive": 11626.695673076923,
+        "last_value": 18175.908333333333,
+        "oracle_seasonal_naive": 2644.570833333333,
+        "oracle_last_value": 13156.983333333334,
+        "zeroshot_sparse": 9820.365043640137,
+        "zeroshot_csdi": 9416.172352091471,
+        "zeroshot_linear": 13421.514231109619,
+        "zeroshot_csdi_peek": 9391.540602874757,
+        "zeroshot_linear_peek": 13820.332274373372,
+        "dense_oracle": 2381.709977722168
+      }
+    },
+    {
+      "origin": 24133,
+      "context_observed_share": 0.444047619047619,
+      "last_season_observed_share": 0.475,
+      "mae": {
+        "seasonal_naive": 12856.689166666667,
+        "last_value": 14672.8125,
+        "oracle_seasonal_naive": 1954.8291666666667,
+        "oracle_last_value": 13409.9,
+        "zeroshot_sparse": 9303.755569203695,
+        "zeroshot_csdi": 9230.390065511068,
+        "zeroshot_linear": 5950.3491264343265,
+        "zeroshot_csdi_peek": 9583.403024800618,
+        "zeroshot_linear_peek": 6880.600203450521,
+        "dense_oracle": 1947.360055541992
+      }
+    },
+    {
+      "origin": 24157,
+      "context_observed_share": 0.44761904761904764,
+      "last_season_observed_share": 0.5,
+      "mae": {
+        "seasonal_naive": 6875.992467948717,
+        "last_value": 14393.63125,
+        "oracle_seasonal_naive": 1984.95625,
+        "oracle_last_value": 14963.922916666666,
+        "zeroshot_sparse": 8702.724181111653,
+        "zeroshot_csdi": 9268.780595906575,
+        "zeroshot_linear": 6299.72962214152,
+        "zeroshot_csdi_peek": 9481.370589701335,
+        "zeroshot_linear_peek": 6647.507484944662,
+        "dense_oracle": 1527.195174153646
+      }
+    },
+    {
+      "origin": 24181,
+      "context_observed_share": 0.4485119047619048,
+      "last_season_observed_share": 0.5,
+      "mae": {
+        "seasonal_naive": 5840.362980769231,
+        "last_value": 13460.6625,
+        "oracle_seasonal_naive": 1897.8729166666667,
+        "oracle_last_value": 13857.354166666666,
+        "zeroshot_sparse": 8483.407661183675,
+        "zeroshot_csdi": 8950.165898386638,
+        "zeroshot_linear": 7396.614429473877,
+        "zeroshot_csdi_peek": 8975.958115386962,
+        "zeroshot_linear_peek": 6281.508590952555,
+        "dense_oracle": 1526.268239847819
+      }
+    },
+    {
+      "origin": 24205,
+      "context_observed_share": 0.425,
+      "last_season_observed_share": 0.33125,
+      "mae": {
+        "seasonal_naive": 5118.662179487179,
+        "last_value": 11466.014583333334,
+        "oracle_seasonal_naive": 3549.9895833333335,
+        "oracle_last_value": 11986.83125,
+        "zeroshot_sparse": 6369.7919802347815,
+        "zeroshot_csdi": 6884.874031575521,
+        "zeroshot_linear": 4860.63829981486,
+        "zeroshot_csdi_peek": 7000.114910888672,
+        "zeroshot_linear_peek": 5063.079396057129,
+        "dense_oracle": 2249.353320821126
+      }
+    },
+    {
+      "origin": 24229,
+      "context_observed_share": 0.4238095238095238,
+      "last_season_observed_share": 0.45208333333333334,
+      "mae": {
+        "seasonal_naive": 5579.760505083997,
+        "last_value": 10897.595833333333,
+        "oracle_seasonal_naive": 2059.9354166666667,
+        "oracle_last_value": 11057.5875,
+        "zeroshot_sparse": 7381.261850992839,
+        "zeroshot_csdi": 7580.52901763916,
+        "zeroshot_linear": 5350.019043477377,
+        "zeroshot_csdi_peek": 7569.158013153076,
+        "zeroshot_linear_peek": 5874.684652201335,
+        "dense_oracle": 1332.0843383789063
+      }
+    },
+    {
+      "origin": 24253,
+      "context_observed_share": 0.4238095238095238,
+      "last_season_observed_share": 0.5,
+      "mae": {
+        "seasonal_naive": 6188.7439579002075,
+        "last_value": 10909.2,
+        "oracle_seasonal_naive": 1517.25,
+        "oracle_last_value": 11304.654166666667,
+        "zeroshot_sparse": 6985.083316294352,
+        "zeroshot_csdi": 8047.441364796957,
+        "zeroshot_linear": 7992.699184417725,
+        "zeroshot_csdi_peek": 7998.978678385417,
+        "zeroshot_linear_peek": 9678.636323801677,
+        "dense_oracle": 1294.323152669271
+      }
+    },
+    {
+      "origin": 24277,
+      "context_observed_share": 0.4648809523809524,
+      "last_season_observed_share": 0.49583333333333335,
+      "mae": {
+        "seasonal_naive": 6332.315865384616,
+        "last_value": 11811.945833333333,
+        "oracle_seasonal_naive": 1523.125,
+        "oracle_last_value": 11922.066666666668,
+        "zeroshot_sparse": 7585.034082794189,
+        "zeroshot_csdi": 7999.675562032064,
+        "zeroshot_linear": 5569.436164601644,
+        "zeroshot_csdi_peek": 8133.010423278809,
+        "zeroshot_linear_peek": 6045.393884277344,
+        "dense_oracle": 1246.9576202392577
+      }
+    },
+    {
+      "origin": 24301,
+      "context_observed_share": 0.46845238095238095,
+      "last_season_observed_share": 0.5,
+      "mae": {
+        "seasonal_naive": 5489.109604700855,
+        "last_value": 11445.660416666668,
+        "oracle_seasonal_naive": 1880.6020833333334,
+        "oracle_last_value": 12569.58125,
+        "zeroshot_sparse": 7111.250790150961,
+        "zeroshot_csdi": 7458.017079162598,
+        "zeroshot_linear": 5433.717086791992,
+        "zeroshot_csdi_peek": 7578.836226145427,
+        "zeroshot_linear_peek": 5687.785698445638,
+        "dense_oracle": 1449.3424662272134
+      }
+    },
+    {
+      "origin": 24325,
+      "context_observed_share": 0.46785714285714286,
+      "last_season_observed_share": 0.49583333333333335,
+      "mae": {
+        "seasonal_naive": 5985.251602564103,
+        "last_value": 11414.702083333334,
+        "oracle_seasonal_naive": 1666.7166666666667,
+        "oracle_last_value": 11545.602083333333,
+        "zeroshot_sparse": 7211.345095825195,
+        "zeroshot_csdi": 7562.2270233154295,
+        "zeroshot_linear": 5590.395473225912,
+        "zeroshot_csdi_peek": 7629.237914276123,
+        "zeroshot_linear_peek": 5800.365443674723,
+        "dense_oracle": 1273.1111282348634
+      }
+    },
+    {
+      "origin": 24349,
+      "context_observed_share": 0.46190476190476193,
+      "last_season_observed_share": 0.4583333333333333,
+      "mae": {
+        "seasonal_naive": 5312.414360119048,
+        "last_value": 11090.852083333333,
+        "oracle_seasonal_naive": 1892.6416666666667,
+        "oracle_last_value": 10821.477083333333,
+        "zeroshot_sparse": 6522.981548309326,
+        "zeroshot_csdi": 7237.015198008219,
+        "zeroshot_linear": 5249.027991231283,
+        "zeroshot_csdi_peek": 7333.641018931071,
+        "zeroshot_linear_peek": 5150.0414919535315,
+        "dense_oracle": 1467.921821085612
+      }
+    },
+    {
+      "origin": 24373,
+      "context_observed_share": 0.4830357142857143,
+      "last_season_observed_share": 0.4791666666666667,
+      "mae": {
+        "seasonal_naive": 4988.282692307693,
+        "last_value": 10614.858333333334,
+        "oracle_seasonal_naive": 3032.452083333333,
+        "oracle_last_value": 10648.741666666667,
+        "zeroshot_sparse": 6168.640071105957,
+        "zeroshot_csdi": 7304.5125005086265,
+        "zeroshot_linear": 5283.165764109293,
+        "zeroshot_csdi_peek": 7323.979012044271,
+        "zeroshot_linear_peek": 5088.810762532552,
+        "dense_oracle": 2417.8533198038735
+      }
+    },
+    {
+      "origin": 24397,
+      "context_observed_share": 0.48928571428571427,
+      "last_season_observed_share": 0.49583333333333335,
+      "mae": {
+        "seasonal_naive": 3996.650543478261,
+        "last_value": 8083.210416666667,
+        "oracle_seasonal_naive": 2553.3104166666667,
+        "oracle_last_value": 8078.797916666666,
+        "zeroshot_sparse": 5067.030095672608,
+        "zeroshot_csdi": 5572.562490590413,
+        "zeroshot_linear": 4703.137018076579,
+        "zeroshot_csdi_peek": 5682.347634633382,
+        "zeroshot_linear_peek": 4604.364310709635,
+        "dense_oracle": 1623.6046518961589
+      }
+    },
+    {
+      "origin": 24421,
+      "context_observed_share": 0.48601190476190476,
+      "last_season_observed_share": 0.47708333333333336,
+      "mae": {
+        "seasonal_naive": 5195.973878205128,
+        "last_value": 8330.397916666667,
+        "oracle_seasonal_naive": 1810.8416666666667,
+        "oracle_last_value": 8329.527083333332,
+        "zeroshot_sparse": 5275.344157155355,
+        "zeroshot_csdi": 6197.817148081462,
+        "zeroshot_linear": 4324.38024520874,
+        "zeroshot_csdi_peek": 6080.979868825277,
+        "zeroshot_linear_peek": 4688.837439727783,
+        "dense_oracle": 1300.8321741739908
+      }
+    },
+    {
+      "origin": 24445,
+      "context_observed_share": 0.4842261904761905,
+      "last_season_observed_share": 0.48333333333333334,
+      "mae": {
+        "seasonal_naive": 6217.148037868993,
+        "last_value": 10044.952083333334,
+        "oracle_seasonal_naive": 2455.9791666666665,
+        "oracle_last_value": 10344.95625,
+        "zeroshot_sparse": 6685.786834462484,
+        "zeroshot_csdi": 6821.654138946533,
+        "zeroshot_linear": 5013.37813059489,
+        "zeroshot_csdi_peek": 6954.698540751139,
+        "zeroshot_linear_peek": 5359.212788899739,
+        "dense_oracle": 1460.6077158610026
+      }
+    },
+    {
+      "origin": 24469,
+      "context_observed_share": 0.4830357142857143,
+      "last_season_observed_share": 0.49166666666666664,
+      "mae": {
+        "seasonal_naive": 6655.449230769231,
+        "last_value": 10946.652083333332,
+        "oracle_seasonal_naive": 2172.9791666666665,
+        "oracle_last_value": 12870.002083333333,
+        "zeroshot_sparse": 7837.192577870687,
+        "zeroshot_csdi": 8093.308193969727,
+        "zeroshot_linear": 6402.1083819071455,
+        "zeroshot_csdi_peek": 8235.122366333007,
+        "zeroshot_linear_peek": 6806.314170583089,
+        "dense_oracle": 1589.8982930501302
+      }
+    },
+    {
+      "origin": 24493,
+      "context_observed_share": 0.4836309523809524,
+      "last_season_observed_share": 0.5,
+      "mae": {
+        "seasonal_naive": 6872.423397435897,
+        "last_value": 11114.739583333334,
+        "oracle_seasonal_naive": 1897.625,
+        "oracle_last_value": 13257.422916666666,
+        "zeroshot_sparse": 7601.553218841553,
+        "zeroshot_csdi": 7728.074663035075,
+        "zeroshot_linear": 5162.885475667318,
+        "zeroshot_csdi_peek": 8092.162957000733,
+        "zeroshot_linear_peek": 5447.873233540853,
+        "dense_oracle": 1460.1160471598307
+      }
+    },
+    {
+      "origin": 24517,
+      "context_observed_share": 0.4895833333333333,
+      "last_season_observed_share": 0.5,
+      "mae": {
+        "seasonal_naive": 5785.070512820513,
+        "last_value": 11819.185416666667,
+        "oracle_seasonal_naive": 1558.0666666666666,
+        "oracle_last_value": 11748.44375,
+        "zeroshot_sparse": 7689.1529563903805,
+        "zeroshot_csdi": 8145.686886088053,
+        "zeroshot_linear": 5383.95226872762,
+        "zeroshot_csdi_peek": 8454.116624196371,
+        "zeroshot_linear_peek": 5874.375807952881,
+        "dense_oracle": 1737.4539006551106
+      }
+    },
+    {
+      "origin": 24541,
+      "context_observed_share": 0.4889880952380952,
+      "last_season_observed_share": 0.475,
+      "mae": {
+        "seasonal_naive": 6757.109775641025,
+        "last_value": 13329.439583333333,
+        "oracle_seasonal_naive": 2492.2291666666665,
+        "oracle_last_value": 13056.339583333332,
+        "zeroshot_sparse": 8120.771586863199,
+        "zeroshot_csdi": 9099.42809677124,
+        "zeroshot_linear": 5601.2479777018225,
+        "zeroshot_csdi_peek": 9151.270152537028,
+        "zeroshot_linear_peek": 6282.333391062419,
+        "dense_oracle": 2471.125581359863
+      }
+    },
+    {
+      "origin": 24565,
+      "context_observed_share": 0.4889880952380952,
+      "last_season_observed_share": 0.49583333333333335,
+      "mae": {
+        "seasonal_naive": 6129.906623931624,
+        "last_value": 13628.7375,
+        "oracle_seasonal_naive": 2163.8479166666666,
+        "oracle_last_value": 12738.55,
+        "zeroshot_sparse": 7868.482024383545,
+        "zeroshot_csdi": 8640.524164581298,
+        "zeroshot_linear": 5603.768403371175,
+        "zeroshot_csdi_peek": 8559.357946268718,
+        "zeroshot_linear_peek": 5952.329033660889,
+        "dense_oracle": 1700.7884343465169
+      }
+    },
+    {
+      "origin": 24589,
+      "context_observed_share": 0.46845238095238095,
+      "last_season_observed_share": 0.3333333333333333,
+      "mae": {
+        "seasonal_naive": 9155.119551282052,
+        "last_value": 15589.88125,
+        "oracle_seasonal_naive": 1728.44375,
+        "oracle_last_value": 12549.264583333334,
+        "zeroshot_sparse": 9483.783023834229,
+        "zeroshot_csdi": 8124.406755574544,
+        "zeroshot_linear": 11769.257145690917,
+        "zeroshot_csdi_peek": 8443.460619354248,
+        "zeroshot_linear_peek": 13993.881037139892,
+        "dense_oracle": 1725.5108240763345
+      }
+    },
+    {
+      "origin": 24613,
+      "context_observed_share": 0.46190476190476193,
+      "last_season_observed_share": 0.4375,
+      "mae": {
+        "seasonal_naive": 13742.538872354497,
+        "last_value": 13675.270833333334,
+        "oracle_seasonal_naive": 2478.789583333333,
+        "oracle_last_value": 15234.270833333334,
+        "zeroshot_sparse": 9218.064408111572,
+        "zeroshot_csdi": 9611.851478068034,
+        "zeroshot_linear": 6811.482578277588,
+        "zeroshot_csdi_peek": 9597.889919535319,
+        "zeroshot_linear_peek": 7085.299962361653,
+        "dense_oracle": 2198.646721903483
+      }
+    },
+    {
+      "origin": 24637,
+      "context_observed_share": 0.4625,
+      "last_season_observed_share": 0.49583333333333335,
+      "mae": {
+        "seasonal_naive": 5325.631805555556,
+        "last_value": 11846.772916666667,
+        "oracle_seasonal_naive": 3036.7479166666667,
+        "oracle_last_value": 12717.81875,
+        "zeroshot_sparse": 7151.504418690999,
+        "zeroshot_csdi": 7775.246168263753,
+        "zeroshot_linear": 5396.839652760824,
+        "zeroshot_csdi_peek": 7943.271476491293,
+        "zeroshot_linear_peek": 5962.517980448405,
+        "dense_oracle": 1769.7179733276366
+      }
+    },
+    {
+      "origin": 24661,
+      "context_observed_share": 0.4589285714285714,
+      "last_season_observed_share": 0.475,
+      "mae": {
+        "seasonal_naive": 6566.206730769231,
+        "last_value": 12124.63125,
+        "oracle_seasonal_naive": 1586.5083333333334,
+        "oracle_last_value": 12892.864583333334,
+        "zeroshot_sparse": 7956.580896250407,
+        "zeroshot_csdi": 8470.082682037353,
+        "zeroshot_linear": 8573.604646555583,
+        "zeroshot_csdi_peek": 8477.726931254068,
+        "zeroshot_linear_peek": 6518.9911549886065,
+        "dense_oracle": 1211.70246480306
+      }
+    },
+    {
+      "origin": 24685,
+      "context_observed_share": 0.45863095238095236,
+      "last_season_observed_share": 0.4979166666666667,
+      "mae": {
+        "seasonal_naive": 6427.50417966043,
+        "last_value": 12585.610416666666,
+        "oracle_seasonal_naive": 2278.8333333333335,
+        "oracle_last_value": 11119.727083333333,
+        "zeroshot_sparse": 8184.34445139567,
+        "zeroshot_csdi": 8445.211726379395,
+        "zeroshot_linear": 5764.1093915303545,
+        "zeroshot_csdi_peek": 8642.760152435303,
+        "zeroshot_linear_peek": 6240.5916219075525,
+        "dense_oracle": 2048.3732187906903
+      }
+    },
+    {
+      "origin": 24709,
+      "context_observed_share": 0.462202380952381,
+      "last_season_observed_share": 0.5,
+      "mae": {
+        "seasonal_naive": 5489.065132783882,
+        "last_value": 11404.85625,
+        "oracle_seasonal_naive": 2534.4333333333334,
+        "oracle_last_value": 12436.247916666667,
+        "zeroshot_sparse": 6899.664053853353,
+        "zeroshot_csdi": 7592.768794250488,
+        "zeroshot_linear": 5113.689059702555,
+        "zeroshot_csdi_peek": 7691.110720570882,
+        "zeroshot_linear_peek": 5593.232568105062,
+        "dense_oracle": 1862.2579849243164
+      }
+    },
+    {
+      "origin": 24733,
+      "context_observed_share": 0.46279761904761907,
+      "last_season_observed_share": 0.5,
+      "mae": {
+        "seasonal_naive": 5398.022275641025,
+        "last_value": 10819.554166666667,
+        "oracle_seasonal_naive": 2052.79375,
+        "oracle_last_value": 11104.129166666668,
+        "zeroshot_sparse": 6279.2266888936365,
+        "zeroshot_csdi": 7106.469198862712,
+        "zeroshot_linear": 7062.741182454427,
+        "zeroshot_csdi_peek": 7123.067136128743,
+        "zeroshot_linear_peek": 7564.844851430257,
+        "dense_oracle": 1690.8848205566405
+      }
+    },
+    {
+      "origin": 24757,
+      "context_observed_share": 0.48660714285714285,
+      "last_season_observed_share": 0.5,
+      "mae": {
+        "seasonal_naive": 4798.96185897436,
+        "last_value": 13748.35625,
+        "oracle_seasonal_naive": 1889.13125,
+        "oracle_last_value": 9996.05625,
+        "zeroshot_sparse": 5894.503737894694,
+        "zeroshot_csdi": 6265.328973388672,
+        "zeroshot_linear": 3967.8818517049153,
+        "zeroshot_csdi_peek": 6330.905569712321,
+        "zeroshot_linear_peek": 4085.7728017171225,
+        "dense_oracle": 1572.455268351237
+      }
+    },
+    {
+      "origin": 24781,
+      "context_observed_share": 0.4919642857142857,
+      "last_season_observed_share": 0.475,
+      "mae": {
+        "seasonal_naive": 4393.424519230769,
+        "last_value": 10653.039583333333,
+        "oracle_seasonal_naive": 1560.85,
+        "oracle_last_value": 12117.96875,
+        "zeroshot_sparse": 6113.598812611898,
+        "zeroshot_csdi": 6669.044965108235,
+        "zeroshot_linear": 4638.612516530355,
+        "zeroshot_csdi_peek": 6764.721492258707,
+        "zeroshot_linear_peek": 4977.2399462382,
+        "dense_oracle": 1383.598726908366
+      }
+    },
+    {
+      "origin": 24805,
+      "context_observed_share": 0.43898809523809523,
+      "last_season_observed_share": 0.125,
+      "mae": {
+        "seasonal_naive": 8497.134788634788,
+        "last_value": 14432.072916666666,
+        "oracle_seasonal_naive": 1399.8166666666666,
+        "oracle_last_value": 10278.70625,
+        "zeroshot_sparse": 6583.162409718831,
+        "zeroshot_csdi": 6561.11665318807,
+        "zeroshot_linear": 10280.615461730957,
+        "zeroshot_csdi_peek": 6611.352944691976,
+        "zeroshot_linear_peek": 11452.462496439615,
+        "dense_oracle": 1251.6020523071288
+      }
+    },
+    {
+      "origin": 24829,
+      "context_observed_share": 0.4425595238095238,
+      "last_season_observed_share": 0.5,
+      "mae": {
+        "seasonal_naive": 9820.747916666667,
+        "last_value": 10115.866666666667,
+        "oracle_seasonal_naive": 1665.9145833333334,
+        "oracle_last_value": 10328.616666666667,
+        "zeroshot_sparse": 6941.297263844808,
+        "zeroshot_csdi": 6978.327164459229,
+        "zeroshot_linear": 4967.561909230551,
+        "zeroshot_csdi_peek": 7214.425371805827,
+        "zeroshot_linear_peek": 5208.676778411866,
+        "dense_oracle": 1583.871691385905
+      }
+    },
+    {
+      "origin": 24853,
+      "context_observed_share": 0.39285714285714285,
+      "last_season_observed_share": 0.15,
+      "mae": {
+        "seasonal_naive": 6442.318452380952,
+        "last_value": 11250.641666666666,
+        "oracle_seasonal_naive": 2188.383333333333,
+        "oracle_last_value": 14275.208333333334,
+        "zeroshot_sparse": 7039.433452351888,
+        "zeroshot_csdi": 7575.224092102051,
+        "zeroshot_linear": 4986.315493520101,
+        "zeroshot_csdi_peek": 7580.483252461751,
+        "zeroshot_linear_peek": 5272.474764506022,
+        "dense_oracle": 1278.338254292806
+      }
+    },
+    {
+      "origin": 24877,
+      "context_observed_share": 0.3913690476190476,
+      "last_season_observed_share": 0.4895833333333333,
+      "mae": {
+        "seasonal_naive": 4147.664341401842,
+        "last_value": 9738.61875,
+        "oracle_seasonal_naive": 2679.022916666667,
+        "oracle_last_value": 10664.122916666667,
+        "zeroshot_sparse": 6313.095608774821,
+        "zeroshot_csdi": 6380.968364206949,
+        "zeroshot_linear": 6412.396067301433,
+        "zeroshot_csdi_peek": 6517.2889404296875,
+        "zeroshot_linear_peek": 4549.324212137858,
+        "dense_oracle": 1968.6229263305663
+      }
+    },
+    {
+      "origin": 24901,
+      "context_observed_share": 0.38779761904761906,
+      "last_season_observed_share": 0.475,
+      "mae": {
+        "seasonal_naive": 4515.910737179487,
+        "last_value": 9603.783333333333,
+        "oracle_seasonal_naive": 2151.3104166666667,
+        "oracle_last_value": 10392.679166666667,
+        "zeroshot_sparse": 5268.537695566813,
+        "zeroshot_csdi": 6056.503030395508,
+        "zeroshot_linear": 4124.910573577881,
+        "zeroshot_csdi_peek": 6150.360326385498,
+        "zeroshot_linear_peek": 4608.38174870809,
+        "dense_oracle": 1943.3872599283854
+      }
+    },
+    {
+      "origin": 24925,
+      "context_observed_share": 0.38779761904761906,
+      "last_season_observed_share": 0.5,
+      "mae": {
+        "seasonal_naive": 3244.5806089743587,
+        "last_value": 6890.004166666667,
+        "oracle_seasonal_naive": 2872.175,
+        "oracle_last_value": 6953.275,
+        "zeroshot_sparse": 3941.8156967163086,
+        "zeroshot_csdi": 4475.37846069336,
+        "zeroshot_linear": 3360.2786661783853,
+        "zeroshot_csdi_peek": 4618.0426025390625,
+        "zeroshot_linear_peek": 3387.007845052083,
+        "dense_oracle": 1819.8611536661783
+      }
+    },
+    {
+      "origin": 24949,
+      "context_observed_share": 0.3886904761904762,
+      "last_season_observed_share": 0.48125,
+      "mae": {
+        "seasonal_naive": 4310.533828671329,
+        "last_value": 7182.4625,
+        "oracle_seasonal_naive": 1959.0375,
+        "oracle_last_value": 7219.025,
+        "zeroshot_sparse": 4059.8808649698894,
+        "zeroshot_csdi": 4933.2190083821615,
+        "zeroshot_linear": 3215.3814598083495,
+        "zeroshot_csdi_peek": 5016.678394317627,
+        "zeroshot_linear_peek": 4209.879983774821,
+        "dense_oracle": 1562.8696034749348
+      }
+    },
+    {
+      "origin": 24973,
+      "context_observed_share": 0.41636904761904764,
+      "last_season_observed_share": 0.31875,
+      "mae": {
+        "seasonal_naive": 3560.424102564102,
+        "last_value": 6472.454166666666,
+        "oracle_seasonal_naive": 1921.2541666666666,
+        "oracle_last_value": 6206.0375,
+        "zeroshot_sparse": 3728.6770164489744,
+        "zeroshot_csdi": 4694.715400695801,
+        "zeroshot_linear": 3397.008118947347,
+        "zeroshot_csdi_peek": 4778.579325866699,
+        "zeroshot_linear_peek": 3840.748589070638,
+        "dense_oracle": 1449.9881586710612
+      }
+    },
+    {
+      "origin": 24997,
+      "context_observed_share": 0.4160714285714286,
+      "last_season_observed_share": 0.4979166666666667,
+      "mae": {
+        "seasonal_naive": 4674.115903846154,
+        "last_value": 7230.4625,
+        "oracle_seasonal_naive": 1953.1291666666666,
+        "oracle_last_value": 7128.079166666666,
+        "zeroshot_sparse": 4576.786646525065,
+        "zeroshot_csdi": 5302.099516296386,
+        "zeroshot_linear": 4203.706930033366,
+        "zeroshot_csdi_peek": 5416.543960316976,
+        "zeroshot_linear_peek": 4292.857479349772,
+        "dense_oracle": 1662.8678649902345
+      }
+    },
+    {
+      "origin": 25021,
+      "context_observed_share": 0.44226190476190474,
+      "last_season_observed_share": 0.3333333333333333,
+      "mae": {
+        "seasonal_naive": 6053.278525641026,
+        "last_value": 9913.591666666667,
+        "oracle_seasonal_naive": 1935.05,
+        "oracle_last_value": 7807.641666666666,
+        "zeroshot_sparse": 5539.2367426554365,
+        "zeroshot_csdi": 5831.061679077148,
+        "zeroshot_linear": 7197.214754486084,
+        "zeroshot_csdi_peek": 5813.636470540365,
+        "zeroshot_linear_peek": 8140.490351867676,
+        "dense_oracle": 1311.3236165364583
+      }
+    },
+    {
+      "origin": 25045,
+      "context_observed_share": 0.39613095238095236,
+      "last_season_observed_share": 0.16666666666666666,
+      "mae": {
+        "seasonal_naive": 7544.196583333334,
+        "last_value": 8639.235416666666,
+        "oracle_seasonal_naive": 2398.4270833333335,
+        "oracle_last_value": 7867.097916666667,
+        "zeroshot_sparse": 4558.538918558756,
+        "zeroshot_csdi": 4911.224525960287,
+        "zeroshot_linear": 3713.7249608357747,
+        "zeroshot_csdi_peek": 4919.503505452474,
+        "zeroshot_linear_peek": 3645.026505279541,
+        "dense_oracle": 1564.6982157389323
+      }
+    },
+    {
+      "origin": 25069,
+      "context_observed_share": 0.399702380952381,
+      "last_season_observed_share": 0.5,
+      "mae": {
+        "seasonal_naive": 4049.9897435897433,
+        "last_value": 6118.566666666667,
+        "oracle_seasonal_naive": 2504.6979166666665,
+        "oracle_last_value": 6191.858333333334,
+        "zeroshot_sparse": 4588.181643168132,
+        "zeroshot_csdi": 5202.272886403402,
+        "zeroshot_linear": 3983.433566538493,
+        "zeroshot_csdi_peek": 5051.827814992269,
+        "zeroshot_linear_peek": 4241.402308909098,
+        "dense_oracle": 1696.0083010355631
+      }
+    },
+    {
+      "origin": 25093,
+      "context_observed_share": 0.399702380952381,
+      "last_season_observed_share": 0.5,
+      "mae": {
+        "seasonal_naive": 4271.296474358975,
+        "last_value": 7570.747916666666,
+        "oracle_seasonal_naive": 2056.16875,
+        "oracle_last_value": 10010.29375,
+        "zeroshot_sparse": 4651.353412882487,
+        "zeroshot_csdi": 5055.387549845377,
+        "zeroshot_linear": 4773.362465413412,
+        "zeroshot_csdi_peek": 5106.275354003907,
+        "zeroshot_linear_peek": 3638.348686472575,
+        "dense_oracle": 1810.665138244629
+      }
+    },
+    {
+      "origin": 25117,
+      "context_observed_share": 0.4023809523809524,
+      "last_season_observed_share": 0.5,
+      "mae": {
+        "seasonal_naive": 3551.132852564103,
+        "last_value": 7161.664583333333,
+        "oracle_seasonal_naive": 1074.6958333333334,
+        "oracle_last_value": 6990.29375,
+        "zeroshot_sparse": 4251.9358446757,
+        "zeroshot_csdi": 5406.8534749348955,
+        "zeroshot_linear": 3378.8384610493977,
+        "zeroshot_csdi_peek": 5149.037531280517,
+        "zeroshot_linear_peek": 3713.6398722330728,
+        "dense_oracle": 1299.6735356648762
+      }
+    },
+    {
+      "origin": 25141,
+      "context_observed_share": 0.4226190476190476,
+      "last_season_observed_share": 0.46041666666666664,
+      "mae": {
+        "seasonal_naive": 4711.070192307691,
+        "last_value": 8038.191666666667,
+        "oracle_seasonal_naive": 1629.16875,
+        "oracle_last_value": 8095.716666666666,
+        "zeroshot_sparse": 5210.7209108988445,
+        "zeroshot_csdi": 5705.414732106527,
+        "zeroshot_linear": 3965.156845347087,
+        "zeroshot_csdi_peek": 5875.36695429484,
+        "zeroshot_linear_peek": 4402.130685679118,
+        "dense_oracle": 1273.2930084228515
+      }
+    },
+    {
+      "origin": 25165,
+      "context_observed_share": 0.38125,
+      "last_season_observed_share": 0.20833333333333334,
+      "mae": {
+        "seasonal_naive": 3925.314389920424,
+        "last_value": 7121.316666666667,
+        "oracle_seasonal_naive": 1962.35,
+        "oracle_last_value": 7443.3625,
+        "zeroshot_sparse": 5503.255541737874,
+        "zeroshot_csdi": 4750.87010828654,
+        "zeroshot_linear": 6109.63134689331,
+        "zeroshot_csdi_peek": 4993.5774948120115,
+        "zeroshot_linear_peek": 6418.245115661621,
+        "dense_oracle": 1322.4422515869142
+      }
+    },
+    {
+      "origin": 25189,
+      "context_observed_share": 0.4050595238095238,
+      "last_season_observed_share": 0.5,
+      "mae": {
+        "seasonal_naive": 4840.074305555555,
+        "last_value": 7086.966666666666,
+        "oracle_seasonal_naive": 1064.2416666666666,
+        "oracle_last_value": 7275.4375,
+        "zeroshot_sparse": 4649.204893747966,
+        "zeroshot_csdi": 4909.116351064046,
+        "zeroshot_linear": 3786.3407234191895,
+        "zeroshot_csdi_peek": 5191.985071818034,
+        "zeroshot_linear_peek": 4049.9371826171873,
+        "dense_oracle": 872.8742296854655
+      }
+    },
+    {
+      "origin": 25213,
+      "context_observed_share": 0.44970238095238096,
+      "last_season_observed_share": 0.4791666666666667,
+      "mae": {
+        "seasonal_naive": 4129.03125,
+        "last_value": 7630.795833333334,
+        "oracle_seasonal_naive": 1749.1166666666666,
+        "oracle_last_value": 7224.679166666667,
+        "zeroshot_sparse": 4408.564903004964,
+        "zeroshot_csdi": 5354.194540405273,
+        "zeroshot_linear": 3639.2129069010416,
+        "zeroshot_csdi_peek": 5406.055940500895,
+        "zeroshot_linear_peek": 3777.5791224161785,
+        "dense_oracle": 1326.6180374145508
+      }
+    },
+    {
+      "origin": 25237,
+      "context_observed_share": 0.4473214285714286,
+      "last_season_observed_share": 0.48333333333333334,
+      "mae": {
+        "seasonal_naive": 3355.779986368995,
+        "last_value": 6987.664583333333,
+        "oracle_seasonal_naive": 1393.16875,
+        "oracle_last_value": 6466.96875,
+        "zeroshot_sparse": 4390.375248972575,
+        "zeroshot_csdi": 4683.820340220133,
+        "zeroshot_linear": 3070.096869913737,
+        "zeroshot_csdi_peek": 4757.499678293864,
+        "zeroshot_linear_peek": 3377.3615725199384,
+        "dense_oracle": 1048.0856651306153
+      }
+    },
+    {
+      "origin": 25261,
+      "context_observed_share": 0.44702380952380955,
+      "last_season_observed_share": 0.4979166666666667,
+      "mae": {
+        "seasonal_naive": 3634.3290064102557,
+        "last_value": 6741.36875,
+        "oracle_seasonal_naive": 1408.425,
+        "oracle_last_value": 6915.939583333334,
+        "zeroshot_sparse": 4313.153899129232,
+        "zeroshot_csdi": 5094.885078684489,
+        "zeroshot_linear": 3470.5455861409505,
+        "zeroshot_csdi_peek": 5213.78799870809,
+        "zeroshot_linear_peek": 3678.5176429748535,
+        "dense_oracle": 1128.4063944498698
+      }
+    },
+    {
+      "origin": 25285,
+      "context_observed_share": 0.44702380952380955,
+      "last_season_observed_share": 0.5,
+      "mae": {
+        "seasonal_naive": 4052.023923992674,
+        "last_value": 7088.00625,
+        "oracle_seasonal_naive": 1345.7583333333334,
+        "oracle_last_value": 7072.75625,
+        "zeroshot_sparse": 4475.229521433513,
+        "zeroshot_csdi": 4987.243072509766,
+        "zeroshot_linear": 3419.7899383544923,
+        "zeroshot_csdi_peek": 5110.7670557657875,
+        "zeroshot_linear_peek": 3761.920732116699,
+        "dense_oracle": 1040.4138168334962
+      }
+    },
+    {
+      "origin": 25309,
+      "context_observed_share": 0.45,
+      "last_season_observed_share": 0.48125,
+      "mae": {
+        "seasonal_naive": 3873.1979166666665,
+        "last_value": 6920.335416666667,
+        "oracle_seasonal_naive": 1389.9916666666666,
+        "oracle_last_value": 6922.09375,
+        "zeroshot_sparse": 4417.556741841634,
+        "zeroshot_csdi": 5061.651130167643,
+        "zeroshot_linear": 3566.190449523926,
+        "zeroshot_csdi_peek": 5111.8873247782385,
+        "zeroshot_linear_peek": 4158.352437845866,
+        "dense_oracle": 1182.533037821452
+      }
+    },
+    {
+      "origin": 25333,
+      "context_observed_share": 0.4895833333333333,
+      "last_season_observed_share": 0.48541666666666666,
+      "mae": {
+        "seasonal_naive": 4291.723173076923,
+        "last_value": 7049.958333333333,
+        "oracle_seasonal_naive": 1539.8979166666666,
+        "oracle_last_value": 7180.65,
+        "zeroshot_sparse": 4954.250431315104,
+        "zeroshot_csdi": 5453.1013130187985,
+        "zeroshot_linear": 3694.2500216166177,
+        "zeroshot_csdi_peek": 5526.098670959473,
+        "zeroshot_linear_peek": 3988.0267250061033,
+        "dense_oracle": 1149.0602081298828
+      }
+    },
+    {
+      "origin": 25357,
+      "context_observed_share": 0.4895833333333333,
+      "last_season_observed_share": 0.5,
+      "mae": {
+        "seasonal_naive": 4324.774519230769,
+        "last_value": 7914.541666666667,
+        "oracle_seasonal_naive": 1430.2208333333333,
+        "oracle_last_value": 7754.745833333333,
+        "zeroshot_sparse": 5504.96769358317,
+        "zeroshot_csdi": 6160.970390065511,
+        "zeroshot_linear": 4162.553427378337,
+        "zeroshot_csdi_peek": 6243.284191131592,
+        "zeroshot_linear_peek": 4287.531001536051,
+        "dense_oracle": 1366.9829406738281
+      }
+    },
+    {
+      "origin": 25381,
+      "context_observed_share": 0.49255952380952384,
+      "last_season_observed_share": 0.5,
+      "mae": {
+        "seasonal_naive": 3923.854807692308,
+        "last_value": 8094.683333333333,
+        "oracle_seasonal_naive": 1869.6625,
+        "oracle_last_value": 7970.145833333333,
+        "zeroshot_sparse": 4973.300937906901,
+        "zeroshot_csdi": 5498.648801167806,
+        "zeroshot_linear": 3745.1419474283853,
+        "zeroshot_csdi_peek": 5579.683191426595,
+        "zeroshot_linear_peek": 3994.2982632954913,
+        "dense_oracle": 1173.971901957194
+      }
+    },
+    {
+      "origin": 25405,
+      "context_observed_share": 0.4857142857142857,
+      "last_season_observed_share": 0.4354166666666667,
+      "mae": {
+        "seasonal_naive": 4540.821428571428,
+        "last_value": 8045.441666666667,
+        "oracle_seasonal_naive": 1419.1833333333334,
+        "oracle_last_value": 7198.025,
+        "zeroshot_sparse": 4665.690525054932,
+        "zeroshot_csdi": 5399.282080332438,
+        "zeroshot_linear": 3457.422114054362,
+        "zeroshot_csdi_peek": 5487.683263142903,
+        "zeroshot_linear_peek": 3817.4698974609373,
+        "dense_oracle": 957.520228322347
+      }
+    },
+    {
+      "origin": 25429,
+      "context_observed_share": 0.4851190476190476,
+      "last_season_observed_share": 0.49375,
+      "mae": {
+        "seasonal_naive": 3441.6669438669437,
+        "last_value": 7064.345833333334,
+        "oracle_seasonal_naive": 1487.3875,
+        "oracle_last_value": 6756.1125,
+        "zeroshot_sparse": 4471.008731333414,
+        "zeroshot_csdi": 4877.047812906901,
+        "zeroshot_linear": 3533.482173156738,
+        "zeroshot_csdi_peek": 4934.159294382731,
+        "zeroshot_linear_peek": 3720.9124618530273,
+        "dense_oracle": 1234.2399134318034
+      }
+    },
+    {
+      "origin": 25453,
+      "context_observed_share": 0.4824404761904762,
+      "last_season_observed_share": 0.48125,
+      "mae": {
+        "seasonal_naive": 3324.0980769230764,
+        "last_value": 6677.435416666666,
+        "oracle_seasonal_naive": 991.1270833333333,
+        "oracle_last_value": 6613.860416666666,
+        "zeroshot_sparse": 4100.1206021626795,
+        "zeroshot_csdi": 4808.727837626139,
+        "zeroshot_linear": 3238.3323064168294,
+        "zeroshot_csdi_peek": 4937.061577351888,
+        "zeroshot_linear_peek": 3561.0041114807127,
+        "dense_oracle": 678.6911198933919
+      }
+    },
+    {
+      "origin": 25477,
+      "context_observed_share": 0.48273809523809524,
+      "last_season_observed_share": 0.48333333333333334,
+      "mae": {
+        "seasonal_naive": 3647.113141025641,
+        "last_value": 6488.064583333334,
+        "oracle_seasonal_naive": 1010.2791666666667,
+        "oracle_last_value": 6549.272916666667,
+        "zeroshot_sparse": 4469.002300516764,
+        "zeroshot_csdi": 4795.974287668864,
+        "zeroshot_linear": 3445.338393656413,
+        "zeroshot_csdi_peek": 4959.239306894938,
+        "zeroshot_linear_peek": 3708.241790517171,
+        "dense_oracle": 994.5048281351725
+      }
+    },
+    {
+      "origin": 25501,
+      "context_observed_share": 0.4836309523809524,
+      "last_season_observed_share": 0.49166666666666664,
+      "mae": {
+        "seasonal_naive": 4118.284935897435,
+        "last_value": 6648.85,
+        "oracle_seasonal_naive": 1386.8354166666666,
+        "oracle_last_value": 6585.35,
+        "zeroshot_sparse": 4526.34371770223,
+        "zeroshot_csdi": 5256.354884592692,
+        "zeroshot_linear": 3689.2181882222494,
+        "zeroshot_csdi_peek": 5176.088287353516,
+        "zeroshot_linear_peek": 3951.877456665039,
+        "dense_oracle": 1036.4661916097004
+      }
+    },
+    {
+      "origin": 25525,
+      "context_observed_share": 0.4836309523809524,
+      "last_season_observed_share": 0.5,
+      "mae": {
+        "seasonal_naive": 3680.165101809955,
+        "last_value": 6710.675,
+        "oracle_seasonal_naive": 1119.3166666666666,
+        "oracle_last_value": 7039.15,
+        "zeroshot_sparse": 4640.684115600586,
+        "zeroshot_csdi": 5092.411397552491,
+        "zeroshot_linear": 3594.6167780558267,
+        "zeroshot_csdi_peek": 5138.738743336996,
+        "zeroshot_linear_peek": 3703.2252502441406,
+        "dense_oracle": 950.7080663045248
+      }
+    },
+    {
+      "origin": 25549,
+      "context_observed_share": 0.4836309523809524,
+      "last_season_observed_share": 0.5,
+      "mae": {
+        "seasonal_naive": 3615.911698717949,
+        "last_value": 7393.522916666667,
+        "oracle_seasonal_naive": 1541.74375,
+        "oracle_last_value": 7111.122916666666,
+        "zeroshot_sparse": 4349.891187795003,
+        "zeroshot_csdi": 5043.94933497111,
+        "zeroshot_linear": 3030.408229827881,
+        "zeroshot_csdi_peek": 5000.746478780111,
+        "zeroshot_linear_peek": 3415.8883377075194,
+        "dense_oracle": 962.4988327026367
+      }
+    },
+    {
+      "origin": 25573,
+      "context_observed_share": 0.48988095238095236,
+      "last_season_observed_share": 0.4791666666666667,
+      "mae": {
+        "seasonal_naive": 3635.2692307692314,
+        "last_value": 6562.766666666666,
+        "oracle_seasonal_naive": 1300.4854166666667,
+        "oracle_last_value": 6397.2625,
+        "zeroshot_sparse": 4644.494355265299,
+        "zeroshot_csdi": 4832.764221191406,
+        "zeroshot_linear": 3367.65521774292,
+        "zeroshot_csdi_peek": 4927.615405782064,
+        "zeroshot_linear_peek": 3518.6662086486817,
+        "dense_oracle": 985.9639943440756
+      }
+    },
+    {
+      "origin": 25597,
+      "context_observed_share": 0.4907738095238095,
+      "last_season_observed_share": 0.5,
+      "mae": {
+        "seasonal_naive": 3214.5717530657744,
+        "last_value": 6865.397916666667,
+        "oracle_seasonal_naive": 1198.3020833333333,
+        "oracle_last_value": 6504.660416666667,
+        "zeroshot_sparse": 4104.504659271241,
+        "zeroshot_csdi": 4588.123617045085,
+        "zeroshot_linear": 3103.628042856852,
+        "zeroshot_csdi_peek": 4593.808257802328,
+        "zeroshot_linear_peek": 3166.8984835306806,
+        "dense_oracle": 1109.9448801676433
+      }
+    },
+    {
+      "origin": 25621,
+      "context_observed_share": 0.493452380952381,
+      "last_season_observed_share": 0.5,
+      "mae": {
+        "seasonal_naive": 3074.706730769231,
+        "last_value": 6159.766666666666,
+        "oracle_seasonal_naive": 841.0645833333333,
+        "oracle_last_value": 6018.4,
+        "zeroshot_sparse": 4061.1487012227376,
+        "zeroshot_csdi": 4429.097023264567,
+        "zeroshot_linear": 3263.8778694152834,
+        "zeroshot_csdi_peek": 4503.623637898763,
+        "zeroshot_linear_peek": 3341.0343930562335,
+        "dense_oracle": 796.4536092122396
+      }
+    },
+    {
+      "origin": 25645,
+      "context_observed_share": 0.4901785714285714,
+      "last_season_observed_share": 0.46041666666666664,
+      "mae": {
+        "seasonal_naive": 3502.153044871795,
+        "last_value": 6424.25625,
+        "oracle_seasonal_naive": 861.5229166666667,
+        "oracle_last_value": 6158.052083333333,
+        "zeroshot_sparse": 4084.3737937927244,
+        "zeroshot_csdi": 4537.289367930094,
+        "zeroshot_linear": 3070.3170570373536,
+        "zeroshot_csdi_peek": 4713.297600301107,
+        "zeroshot_linear_peek": 3311.1648544311524,
+        "dense_oracle": 658.8566551208496
+      }
+    },
+    {
+      "origin": 25669,
+      "context_observed_share": 0.4913690476190476,
+      "last_season_observed_share": 0.5,
+      "mae": {
+        "seasonal_naive": 3686.6902009702007,
+        "last_value": 6079.479166666667,
+        "oracle_seasonal_naive": 1205.61875,
+        "oracle_last_value": 6214.979166666667,
+        "zeroshot_sparse": 4140.935769144694,
+        "zeroshot_csdi": 4754.1409978230795,
+        "zeroshot_linear": 3157.6135693868,
+        "zeroshot_csdi_peek": 4790.709938303629,
+        "zeroshot_linear_peek": 3367.714907582601,
+        "dense_oracle": 988.261750793457
+      }
+    },
+    {
+      "origin": 25693,
+      "context_observed_share": 0.4913690476190476,
+      "last_season_observed_share": 0.5,
+      "mae": {
+        "seasonal_naive": 3513.952083333333,
+        "last_value": 6626.708333333333,
+        "oracle_seasonal_naive": 1260.8958333333333,
+        "oracle_last_value": 6508.316666666667,
+        "zeroshot_sparse": 4502.259444681803,
+        "zeroshot_csdi": 5123.341098276774,
+        "zeroshot_linear": 3412.252884419759,
+        "zeroshot_csdi_peek": 5104.130811055501,
+        "zeroshot_linear_peek": 3390.8389205932617,
+        "dense_oracle": 966.2337999979655
+      }
+    },
+    {
+      "origin": 25717,
+      "context_observed_share": 0.4913690476190476,
+      "last_season_observed_share": 0.5,
+      "mae": {
+        "seasonal_naive": 3437.911698717949,
+        "last_value": 6801.120833333333,
+        "oracle_seasonal_naive": 1549.5833333333333,
+        "oracle_last_value": 6818.858333333334,
+        "zeroshot_sparse": 4254.439348347982,
+        "zeroshot_csdi": 4784.863818359375,
+        "zeroshot_linear": 3377.255259958903,
+        "zeroshot_csdi_peek": 4783.257321929932,
+        "zeroshot_linear_peek": 3541.1415453592936,
+        "dense_oracle": 1313.276773071289
+      }
+    },
+    {
+      "origin": 25741,
+      "context_observed_share": 0.4705357142857143,
+      "last_season_observed_share": 0.3333333333333333,
+      "mae": {
+        "seasonal_naive": 4396.138205128204,
+        "last_value": 6490.34375,
+        "oracle_seasonal_naive": 1580.8854166666667,
+        "oracle_last_value": 6421.372916666666,
+        "zeroshot_sparse": 4335.909545135498,
+        "zeroshot_csdi": 5221.400317637125,
+        "zeroshot_linear": 3566.6291984558106,
+        "zeroshot_csdi_peek": 5223.487903594971,
+        "zeroshot_linear_peek": 3992.636821746826,
+        "dense_oracle": 1219.0492919921876
+      }
+    },
+    {
+      "origin": 25765,
+      "context_observed_share": 0.4705357142857143,
+      "last_season_observed_share": 0.5,
+      "mae": {
+        "seasonal_naive": 3031.2290064102563,
+        "last_value": 5948.916666666667,
+        "oracle_seasonal_naive": 1516.39375,
+        "oracle_last_value": 6150.308333333333,
+        "zeroshot_sparse": 3713.7439069112143,
+        "zeroshot_csdi": 4009.6526186625165,
+        "zeroshot_linear": 3010.0175704956055,
+        "zeroshot_csdi_peek": 4059.655726369222,
+        "zeroshot_linear_peek": 3180.868330891927,
+        "dense_oracle": 1120.7160519917807
+      }
+    },
+    {
+      "origin": 25789,
+      "context_observed_share": 0.4669642857142857,
+      "last_season_observed_share": 0.475,
+      "mae": {
+        "seasonal_naive": 3621.1118589743587,
+        "last_value": 6214.595833333334,
+        "oracle_seasonal_naive": 1030.1375,
+        "oracle_last_value": 6240.804166666667,
+        "zeroshot_sparse": 4141.004810587565,
+        "zeroshot_csdi": 4762.560213470459,
+        "zeroshot_linear": 3176.2115041097004,
+        "zeroshot_csdi_peek": 4807.234347279867,
+        "zeroshot_linear_peek": 3402.568463134766,
+        "dense_oracle": 752.0109293619792
+      }
+    },
+    {
+      "origin": 25813,
+      "context_observed_share": 0.4595238095238095,
+      "last_season_observed_share": 0.4083333333333333,
+      "mae": {
+        "seasonal_naive": 4081.0194733194735,
+        "last_value": 6454.1125,
+        "oracle_seasonal_naive": 1124.0666666666666,
+        "oracle_last_value": 6412.975,
+        "zeroshot_sparse": 4292.255602518718,
+        "zeroshot_csdi": 4133.460950978597,
+        "zeroshot_linear": 4762.6818880716955,
+        "zeroshot_csdi_peek": 4548.068126678467,
+        "zeroshot_linear_peek": 5073.42133992513,
+        "dense_oracle": 999.839867401123
+      }
+    },
+    {
+      "origin": 25837,
+      "context_observed_share": 0.4577380952380952,
+      "last_season_observed_share": 0.4875,
+      "mae": {
+        "seasonal_naive": 5327.4956111111105,
+        "last_value": 6558.229166666667,
+        "oracle_seasonal_naive": 1693.85,
+        "oracle_last_value": 6577.308333333333,
+        "zeroshot_sparse": 4599.6913192749025,
+        "zeroshot_csdi": 5011.187719726562,
+        "zeroshot_linear": 3575.6890312194823,
+        "zeroshot_csdi_peek": 4991.471936543782,
+        "zeroshot_linear_peek": 3979.548503367106,
+        "dense_oracle": 1341.363924153646
+      }
+    },
+    {
+      "origin": 25861,
+      "context_observed_share": 0.4577380952380952,
+      "last_season_observed_share": 0.5,
+      "mae": {
+        "seasonal_naive": 3837.6522435897436,
+        "last_value": 6577.61875,
+        "oracle_seasonal_naive": 1396.65625,
+        "oracle_last_value": 7574.702083333334,
+        "zeroshot_sparse": 4615.113824462891,
+        "zeroshot_csdi": 4920.519996897379,
+        "zeroshot_linear": 3411.8226776123047,
+        "zeroshot_csdi_peek": 4985.652837880452,
+        "zeroshot_linear_peek": 3675.934299214681,
+        "dense_oracle": 1123.4135976155599
+      }
+    },
+    {
+      "origin": 25885,
+      "context_observed_share": 0.45416666666666666,
+      "last_season_observed_share": 0.475,
+      "mae": {
+        "seasonal_naive": 3335.626762820513,
+        "last_value": 7047.19375,
+        "oracle_seasonal_naive": 1990.6333333333334,
+        "oracle_last_value": 6753.527083333333,
+        "zeroshot_sparse": 4172.445926411947,
+        "zeroshot_csdi": 4606.749697113037,
+        "zeroshot_linear": 3341.705722808838,
+        "zeroshot_csdi_peek": 4728.8535209655765,
+        "zeroshot_linear_peek": 3533.6595560709634,
+        "dense_oracle": 1338.9270314534506
+      }
+    },
+    {
+      "origin": 25909,
+      "context_observed_share": 0.47559523809523807,
+      "last_season_observed_share": 0.48333333333333334,
+      "mae": {
+        "seasonal_naive": 3610.675625144375,
+        "last_value": 6044.322916666667,
+        "oracle_seasonal_naive": 1326.075,
+        "oracle_last_value": 5992.514583333334,
+        "zeroshot_sparse": 4102.456439717611,
+        "zeroshot_csdi": 4650.700783030192,
+        "zeroshot_linear": 3011.0117663065594,
+        "zeroshot_csdi_peek": 4558.966032918294,
+        "zeroshot_linear_peek": 3367.216830190023,
+        "dense_oracle": 1109.8417556762695
+      }
+    },
+    {
+      "origin": 25933,
+      "context_observed_share": 0.4732142857142857,
+      "last_season_observed_share": 0.48333333333333334,
+      "mae": {
+        "seasonal_naive": 3368.2229166666666,
+        "last_value": 6532.333333333333,
+        "oracle_seasonal_naive": 1183.4520833333333,
+        "oracle_last_value": 6382.316666666667,
+        "zeroshot_sparse": 3997.695418548584,
+        "zeroshot_csdi": 4479.917325846354,
+        "zeroshot_linear": 3000.432908376058,
+        "zeroshot_csdi_peek": 4481.4561833699545,
+        "zeroshot_linear_peek": 3194.1669375101724,
+        "dense_oracle": 906.6023361206055
+      }
+    },
+    {
+      "origin": 25957,
+      "context_observed_share": 0.4636904761904762,
+      "last_season_observed_share": 0.4083333333333333,
+      "mae": {
+        "seasonal_naive": 3709.3545192307693,
+        "last_value": 6810.641666666666,
+        "oracle_seasonal_naive": 921.4375,
+        "oracle_last_value": 6455.191666666667,
+        "zeroshot_sparse": 4556.836507415772,
+        "zeroshot_csdi": 4354.786177317302,
+        "zeroshot_linear": 4891.345575205485,
+        "zeroshot_csdi_peek": 4614.32712987264,
+        "zeroshot_linear_peek": 4742.198488616943,
+        "dense_oracle": 834.7216420491536
+      }
+    },
+    {
+      "origin": 25981,
+      "context_observed_share": 0.4172619047619048,
+      "last_season_observed_share": 0.08333333333333333,
+      "mae": {
+        "seasonal_naive": 7161.5233333333335,
+        "last_value": 6606.439583333334,
+        "oracle_seasonal_naive": 1017.46875,
+        "oracle_last_value": 6583.60625,
+        "zeroshot_sparse": 3936.8937260945636,
+        "zeroshot_csdi": 4902.472677357991,
+        "zeroshot_linear": 5790.936858622233,
+        "zeroshot_csdi_peek": 4917.265255737305,
+        "zeroshot_linear_peek": 3716.2113993326825,
+        "dense_oracle": 971.5444829305013
+      }
+    },
+    {
+      "origin": 26005,
+      "context_observed_share": 0.4166666666666667,
+      "last_season_observed_share": 0.48333333333333334,
+      "mae": {
+        "seasonal_naive": 3552.20048076923,
+        "last_value": 6517.602083333333,
+        "oracle_seasonal_naive": 1361.8625,
+        "oracle_last_value": 6843.94375,
+        "zeroshot_sparse": 4186.049123128255,
+        "zeroshot_csdi": 4777.46459681193,
+        "zeroshot_linear": 3514.3319796244305,
+        "zeroshot_csdi_peek": 4806.328774770101,
+        "zeroshot_linear_peek": 3664.228608194987,
+        "dense_oracle": 1001.5874308268229
+      }
+    },
+    {
+      "origin": 26029,
+      "context_observed_share": 0.4166666666666667,
+      "last_season_observed_share": 0.5,
+      "mae": {
+        "seasonal_naive": 3304.446955128205,
+        "last_value": 6555.322916666667,
+        "oracle_seasonal_naive": 958.6625,
+        "oracle_last_value": 6467.589583333333,
+        "zeroshot_sparse": 4339.899031066894,
+        "zeroshot_csdi": 5232.138650258382,
+        "zeroshot_linear": 3553.385206858317,
+        "zeroshot_csdi_peek": 5165.822271474202,
+        "zeroshot_linear_peek": 3488.881300354004,
+        "dense_oracle": 977.7226816813151
+      }
+    },
+    {
+      "origin": 26053,
+      "context_observed_share": 0.42023809523809524,
+      "last_season_observed_share": 0.5,
+      "mae": {
+        "seasonal_naive": 3520.6299679487183,
+        "last_value": 7110.979166666667,
+        "oracle_seasonal_naive": 1489.11875,
+        "oracle_last_value": 6707.225,
+        "zeroshot_sparse": 4048.517597961426,
+        "zeroshot_csdi": 5114.615036265055,
+        "zeroshot_linear": 3245.0434506734214,
+        "zeroshot_csdi_peek": 5166.731987253825,
+        "zeroshot_linear_peek": 3443.9994995117186,
+        "dense_oracle": 1085.4869206746419
+      }
+    },
+    {
+      "origin": 26077,
+      "context_observed_share": 0.4220238095238095,
+      "last_season_observed_share": 0.49583333333333335,
+      "mae": {
+        "seasonal_naive": 3491.0319764957267,
+        "last_value": 6494.266666666666,
+        "oracle_seasonal_naive": 1062.7708333333333,
+        "oracle_last_value": 6570.333333333333,
+        "zeroshot_sparse": 4480.924452209472,
+        "zeroshot_csdi": 5359.2604771931965,
+        "zeroshot_linear": 3727.0244244893393,
+        "zeroshot_csdi_peek": 5300.949443054199,
+        "zeroshot_linear_peek": 3809.532402801514,
+        "dense_oracle": 1104.546597290039
+      }
+    },
+    {
+      "origin": 26101,
+      "context_observed_share": 0.42083333333333334,
+      "last_season_observed_share": 0.475,
+      "mae": {
+        "seasonal_naive": 3732.646703296703,
+        "last_value": 6945.210416666667,
+        "oracle_seasonal_naive": 1202.6354166666667,
+        "oracle_last_value": 6876.914583333333,
+        "zeroshot_sparse": 3956.9964553833006,
+        "zeroshot_csdi": 4800.682754516602,
+        "zeroshot_linear": 3541.206787109375,
+        "zeroshot_csdi_peek": 4876.467665100097,
+        "zeroshot_linear_peek": 3825.1303937276202,
+        "dense_oracle": 1011.7469253540039
+      }
+    },
+    {
+      "origin": 26125,
+      "context_observed_share": 0.4336309523809524,
+      "last_season_observed_share": 0.4979166666666667,
+      "mae": {
+        "seasonal_naive": 5590.420352564102,
+        "last_value": 11062.991666666667,
+        "oracle_seasonal_naive": 5900.139583333334,
+        "oracle_last_value": 11910.370833333332,
+        "zeroshot_sparse": 5984.325685628255,
+        "zeroshot_csdi": 7311.920628102621,
+        "zeroshot_linear": 5584.3498634338375,
+        "zeroshot_csdi_peek": 7258.4505704243975,
+        "zeroshot_linear_peek": 5503.653874715169,
+        "dense_oracle": 5643.867013549805
+      }
+    },
+    {
+      "origin": 26149,
+      "context_observed_share": 0.4217261904761905,
+      "last_season_observed_share": 0.0,
+      "mae": {
+        "seasonal_naive": 11334.527083333332,
+        "last_value": 11334.527083333332,
+        "oracle_seasonal_naive": 8186.760416666667,
+        "oracle_last_value": 5387.152083333333,
+        "zeroshot_sparse": 3949.8796480814617,
+        "zeroshot_csdi": 7050.469625345866,
+        "zeroshot_linear": 11239.225966389973,
+        "zeroshot_csdi_peek": 4071.981765238444,
+        "zeroshot_linear_peek": 6339.791448465983,
+        "dense_oracle": 2585.586779785156
+      }
+    },
+    {
+      "origin": 26173,
+      "context_observed_share": 0.42410714285714285,
+      "last_season_observed_share": 0.5,
+      "mae": {
+        "seasonal_naive": 6141.5004504504495,
+        "last_value": 7455.5,
+        "oracle_seasonal_naive": 6644.14375,
+        "oracle_last_value": 6609.983333333334,
+        "zeroshot_sparse": 4368.008424123128,
+        "zeroshot_csdi": 4982.3534990946455,
+        "zeroshot_linear": 2916.58748143514,
+        "zeroshot_csdi_peek": 4975.109743754069,
+        "zeroshot_linear_peek": 3227.9049026489256,
+        "dense_oracle": 972.2832280476888
+      }
+    },
+    {
+      "origin": 26197,
+      "context_observed_share": 0.4205357142857143,
+      "last_season_observed_share": 0.475,
+      "mae": {
+        "seasonal_naive": 3346.4583333333335,
+        "last_value": 6525.845833333334,
+        "oracle_seasonal_naive": 1097.2666666666667,
+        "oracle_last_value": 6618.404166666666,
+        "zeroshot_sparse": 4189.21393661499,
+        "zeroshot_csdi": 5162.313246154785,
+        "zeroshot_linear": 3527.8932286580402,
+        "zeroshot_csdi_peek": 5221.165830230713,
+        "zeroshot_linear_peek": 3673.6065320332846,
+        "dense_oracle": 1128.8438087463378
+      }
+    },
+    {
+      "origin": 26221,
+      "context_observed_share": 0.37202380952380953,
+      "last_season_observed_share": 0.16041666666666668,
+      "mae": {
+        "seasonal_naive": 6025.769754851005,
+        "last_value": 10035.483333333334,
+        "oracle_seasonal_naive": 1522.5666666666666,
+        "oracle_last_value": 7084.933333333333,
+        "zeroshot_sparse": 4286.325424194336,
+        "zeroshot_csdi": 4732.885528055826,
+        "zeroshot_linear": 7261.496360524496,
+        "zeroshot_csdi_peek": 4865.487739562988,
+        "zeroshot_linear_peek": 6902.420834859212,
+        "dense_oracle": 1136.6302429199218
+      }
+    },
+    {
+      "origin": 26245,
+      "context_observed_share": 0.3693452380952381,
+      "last_season_observed_share": 0.47708333333333336,
+      "mae": {
+        "seasonal_naive": 6290.445341614906,
+        "last_value": 6844.80625,
+        "oracle_seasonal_naive": 1386.3645833333333,
+        "oracle_last_value": 6883.910416666667,
+        "zeroshot_sparse": 4266.890308125814,
+        "zeroshot_csdi": 4893.488477071126,
+        "zeroshot_linear": 3228.240768178304,
+        "zeroshot_csdi_peek": 5205.98278503418,
+        "zeroshot_linear_peek": 3355.6746236165363,
+        "dense_oracle": 1155.508822631836
+      }
+    },
+    {
+      "origin": 26269,
+      "context_observed_share": 0.37023809523809526,
+      "last_season_observed_share": 0.48125,
+      "mae": {
+        "seasonal_naive": 3238.153455128205,
+        "last_value": 6560.277083333333,
+        "oracle_seasonal_naive": 1301.3916666666667,
+        "oracle_last_value": 6552.989583333333,
+        "zeroshot_sparse": 3735.9962125142415,
+        "zeroshot_csdi": 4615.893254343669,
+        "zeroshot_linear": 3526.2536956787108,
+        "zeroshot_csdi_peek": 5291.508408864339,
+        "zeroshot_linear_peek": 3470.4178433736165,
+        "dense_oracle": 1106.4361404418946
+      }
+    },
+    {
+      "origin": 26280,
+      "context_observed_share": 0.37023809523809526,
+      "last_season_observed_share": 0.48125,
+      "mae": {
+        "seasonal_naive": 2753.29625,
+        "last_value": 7230.014583333334,
+        "oracle_seasonal_naive": 2494.2458333333334,
+        "oracle_last_value": 6855.039583333333,
+        "zeroshot_sparse": 2806.0763989766438,
+        "zeroshot_csdi": 3894.947387949626,
+        "zeroshot_linear": 7068.634309387207,
+        "zeroshot_csdi_peek": 4181.447856394449,
+        "zeroshot_linear_peek": 3279.7251897176106,
+        "dense_oracle": 1867.232182820638
+      }
+    }
+  ],
+  "forecast_protocol": {
+    "fill": "week_only",
+    "window_grid": 48,
+    "window_combine": "central",
+    "context_fill_samples": 16,
+    "peek_arms": [
+      "zeroshot_csdi_peek",
+      "zeroshot_linear_peek"
+    ],
+    "note": "zeroshot_csdi/zeroshot_linear fill each context from the past alone; *_peek slice whole-series fills (look-ahead, diagnostic)"
+  },
+  "channels": [
+    "client_089",
+    "client_093",
+    "client_128",
+    "client_153",
+    "client_155",
+    "client_167",
+    "client_175",
+    "client_179",
+    "client_186",
+    "client_199",
+    "client_233",
+    "client_236",
+    "client_276",
+    "client_290",
+    "client_296",
+    "client_302",
+    "client_308",
+    "client_313",
+    "client_314",
+    "client_315"
+  ],
+  "meta": {
+    "channels": [
+      "client_089",
+      "client_093",
+      "client_128",
+      "client_153",
+      "client_155",
+      "client_167",
+      "client_175",
+      "client_179",
+      "client_186",
+      "client_199",
+      "client_233",
+      "client_236",
+      "client_276",
+      "client_290",
+      "client_296",
+      "client_302",
+      "client_308",
+      "client_313",
+      "client_314",
+      "client_315"
+    ],
+    "citation": "Lai et al., Modeling Long- and Short-Term Temporal Patterns with Deep Neural Networks (LSTNet), 2018; electricity subset (UCI ElectricityLoadDiagrams20112014, hourly).",
+    "client_ids": [
+      89,
+      93,
+      128,
+      153,
+      155,
+      167,
+      175,
+      179,
+      186,
+      199,
+      233,
+      236,
+      276,
+      290,
+      296,
+      302,
+      308,
+      313,
+      314,
+      315
+    ],
+    "dataset": "lstnet_electricity",
+    "dt": 1.0,
+    "freq": "h",
+    "item_id": "electricity",
+    "n_channels": 20,
+    "n_series": 1,
+    "n_steps": 26304,
+    "seed": 0,
+    "selection": "highest_variance",
+    "source": "https://github.com/laiguokun/multivariate-time-series-data/raw/master/electricity/electricity.txt.gz",
+    "start": "2012-01-01T00",
+    "currencies": [
+      "client_089",
+      "client_093",
+      "client_128",
+      "client_153",
+      "client_155",
+      "client_167",
+      "client_175",
+      "client_179",
+      "client_186",
+      "client_199",
+      "client_233",
+      "client_236",
+      "client_276",
+      "client_290",
+      "client_296",
+      "client_302",
+      "client_308",
+      "client_313",
+      "client_314",
+      "client_315"
+    ]
+  },
+  "enable_chronos_finetune": false,
+  "versions": {
+    "python": "3.12.10",
+    "numpy": "2.5.3",
+    "torch": "2.14.1+cu130"
+  },
+  "args": {
+    "preset": "electricity_mixed",
+    "data": "data/electricity.npz",
+    "output": "/results/forecast_suite_v2_seeds6_19_l4_samecode/csdi_even_mix_seed16",
+    "device": "cuda",
+    "seed": 16,
+    "imputer": "csdi",
+    "missing_mode": "mixed",
+    "mixed_gap_rate": 0.1,
+    "mixed_channel_specific": 0.35,
+    "longgap_n_gaps": null,
+    "longgap_min": null,
+    "longgap_max": null,
+    "mask_period": null,
+    "seasonal_hide_hours": null,
+    "seasonal_hide_weekends": null,
+    "burst_rate": null,
+    "combo_drop_rate": null,
+    "combo_noise_rate": null,
+    "combo_part_prob": null,
+    "target_observed_fraction": 0.43633477798053527,
+    "natural_missing": false,
+    "sparse_step": 4,
+    "block_length": 12,
+    "observe_length": 12,
+    "keep_probability": 0.5,
+    "ssl_mask_rate": 0.25,
+    "ssl_mask_strategy": "fixed",
+    "ssl_historical_prob": 0.5,
+    "ssl_max_gap": 48,
+    "ssl_dense_region": false,
+    "ssl_dense_keep_fraction": 0.25,
+    "supervised_baseline": false,
+    "season": 24,
+    "window_length": 97,
+    "stride": 48,
+    "impute_stride": 48,
+    "n_samples": 16,
+    "aggregate": "median",
+    "window_combine": "central",
+    "context": 168,
+    "horizon": 24,
+    "forecast_stride": 24,
+    "max_origins": null,
+    "epochs": 200,
+    "batch_size": 16,
+    "sample_batch_size": 8,
+    "learning_rate": 0.001,
+    "diffusion_steps": 50,
+    "beta_start": 0.0001,
+    "beta_end": 0.5,
+    "schedule": "quadratic",
+    "weight_decay": 1e-06,
+    "lr_decay_fractions": [
+      0.75,
+      0.9
+    ],
+    "lr_decay_factor": 0.1,
+    "validation_steps": "all",
+    "validation_interval": 10,
+    "hidden_channels": 64,
+    "residual_layers": 4,
+    "attention_heads": 8,
+    "diffusion_embedding_dim": 128,
+    "time_embedding_dim": 128,
+    "feature_embedding_dim": 16,
+    "feedforward_dim": 64,
+    "dropout": 0.1,
+    "chronos_model": "amazon/chronos-2",
+    "finetune_mode": "lora",
+    "chronos_steps": 1000,
+    "chronos_lr": 0.0001,
+    "chronos_batch_size": 32,
+    "skip_finetune": false,
+    "quick": false,
+    "mask_strategy": "even_mix",
+    "pristi_hybrid_historical_prob": 0.0,
+    "bandit_probe": "auto",
+    "probe_ssl_style": "historical",
+    "fixed_rate": 0.5,
+    "replay_schedule": null,
+    "burst_batches": 200,
+    "reward_mode": "probe_loss",
+    "forecast_weight": 0.5,
+    "forecast_probe_origins": 3,
+    "forecast_probe_channels": 4,
+    "forecast_horizon": null,
+    "alignment_last_params": 0,
+    "arm_set": "family",
+    "discrete_rates": [
+      0.1,
+      0.25,
+      0.5,
+      0.75,
+      0.9
+    ],
+    "include_uniform_arm": true,
+    "prefer_uniform_prior": true,
+    "uniform_prior_strength": 2.0,
+    "uniform_prior_advantage": 0.02,
+    "discount": 0.95,
+    "floor": 0.1,
+    "prior_mode": "informed",
+    "flat_prior_strength": 1.0,
+    "bandit_noise": 0.05,
+    "auto_noise": false,
+    "reward_transform": "none",
+    "forecast_probe_draws": 1,
+    "probe_finetune": "auto",
+    "allow_stale_checkpoint": false,
+    "warmup_fraction": 0.1,
+    "probe_windows": 256,
+    "easiness_penalty": 0.0,
+    "ssl_min_conditioning_frac": null,
+    "ssl_historical_draws": 8,
+    "impute_only": false
+  },
+  "deltas_csdi_minus_sparse": {
+    "mae": 627.6823682181439,
+    "rmse": 5870.857724680503,
+    "smape": 0.03835824811821523,
+    "mase": 0.20061166857662593,
+    "wql": 433.6195004508172,
+    "sql": 0.13858782071534814
+  },
+  "deltas_csdi_minus_linear": {
+    "mae": 1715.5195415271482,
+    "rmse": 10318.6997890469,
+    "smape": 0.059100035613875834,
+    "mase": 0.5482920265524522,
+    "wql": 898.5513708951603,
+    "sql": 0.28718329356424555
+  },
+  "imputer": "csdi",
+  "checkpoint": {
+    "reused": false,
+    "config_hash": "eb702007c1bff289",
+    "code_hash": "9ae2f71b8acc16c4",
+    "git_commit": "fdbadb90c13c155e4b42b214e16c4f95565611fc"
+  },
+  "ssl_masks": {
+    "strategy": "even_mix",
+    "arm_set": "family",
+    "family": "family_menu",
+    "shared_channels": false,
+    "pattern_ssl": true,
+    "artificial_pattern": true,
+    "artificial_mixed": true,
+    "score_base": true,
+    "mean_base_gap_length": 13.617796157950908,
+    "probe_kind": "pattern_base_densify",
+    "bandit_probe": "auto",
+    "probe_ssl_style": null,
+    "probe_windows": 81,
+    "ssl_eval_cap": {
+      "capped": false,
+      "targets_before": 43722,
+      "targets_after": 43722,
+      "available": 232922,
+      "conditioning": 189200,
+      "rate": 0.25,
+      "min_conditioning_frac": 0.75,
+      "max_hide": 0.25,
+      "frac_before": 0.18771090751410344,
+      "frac_after": 0.18771090751410344,
+      "conditioning_frac": 0.8122890924858965,
+      "historical_draws": 1,
+      "raw_frac_selected": 0.18771090751410344
+    },
+    "ssl_min_conditioning_frac": 0.75,
+    "ssl_historical_draws": 8,
+    "easiness_penalty": 0.0,
+    "reward_mode": "probe_loss",
+    "alignment_last_params": 0,
+    "discrete_rates": [
+      0.1,
+      0.25,
+      0.5,
+      0.75,
+      0.9
+    ],
+    "include_uniform_arm": true,
+    "warmup_steps": 480,
+    "burst_batches": 200,
+    "forecast_weight": null,
+    "prefer_uniform_prior": true,
+    "uniform_prior_strength": 2.0,
+    "uniform_prior_advantage": 0.02,
+    "replay_schedule": null,
+    "replay_n_bursts": null,
+    "prior_mode": "informed",
+    "flat_prior_strength": 1.0,
+    "bandit_noise": 0.05,
+    "auto_noise": false,
+    "reward_transform": "none",
+    "arms": [
+      {
+        "family": "bernoulli",
+        "rate": 0.5,
+        "historical_prob": 0.0
+      },
+      {
+        "family": "uniform",
+        "rate": null,
+        "historical_prob": 0.0
+      },
+      {
+        "family": "gap",
+        "rate": 0.5,
+        "historical_prob": 0.0
+      },
+      {
+        "family": "historical",
+        "rate": 0.5,
+        "historical_prob": 1.0
+      },
+      {
+        "family": "mix",
+        "rate": 0.5,
+        "historical_prob": 0.5
+      }
+    ],
+    "per_window": true
+  },
+  "elapsed_sec": 2517.9976291656494
+}
