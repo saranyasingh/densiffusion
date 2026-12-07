@@ -31,6 +31,13 @@ Same data and evaluation as ``run_csdi_chronos2_selfsup.py``. Pass
   ``results.json`` (no Thompson updates). Use ``--replay-schedule PATH``.
 - ``--mask-strategy fixed``: one Bernoulli ``rate`` for the whole run.
 - ``--mask-strategy uniform``: CSDI baseline — per-window rate ~ U(0, 1).
+- ``--mask-strategy kappa_gate``: same arm menu as bandit, but for every
+  training window, score every arm's candidate mask with a proxy conditioning
+  number ``kappa`` (Ye & Chen, arXiv:2510.02216) fitted from the sparse
+  training data, and keep the hardest arm with ``kappa <= --kappa-threshold``
+  (falling back to the easiest arm if every candidate is already too hard).
+  No reward, no probe, no Thompson updates — a data-driven curriculum
+  heuristic, not a learned bandit. See ``densiffusion.kappa_gate``.
 
 Probes: densify base holes with dense GT for synthetic / patterned electricity
 presets (``electricity_mixed``, ``electricity_channel``, ``longgap``,
@@ -93,6 +100,7 @@ from densiffusion.bandit_masking import (
     ssl_probe_loss,
     train_with_bandit,
 )
+from densiffusion.kappa_gate import DEFAULT_KERNEL, fit_kappa_kernel, sample_kappa_gated
 from densiffusion.chronos_probe import (
     ChronosProbe,
     chronos_probe_mae,
@@ -522,6 +530,35 @@ def run(args) -> dict:
         def train_mask_sampler(indices, rng, _arms=even_mix_arms):
             return sample_even_mix(masks, _arms, indices, rng, lengths)
 
+    elif args.mask_strategy == "kappa_gate":
+        kappa_arms = even_mix_menu(args)
+        kappa_kernel = fit_kappa_kernel(
+            train_windows,
+            train_available,
+            kernel=args.kappa_kernel,
+            min_pairs=args.kappa_min_pairs,
+        )
+        LOGGER.info(
+            "kappa_gate: per-window hardest-below-threshold draw over %d arms "
+            "(%s); kernel=%s lengthscale=%.3f threshold=%.3g",
+            len(kappa_arms),
+            ", ".join(arm.family for arm in kappa_arms),
+            kappa_kernel.kernel_name,
+            kappa_kernel.lengthscale,
+            args.kappa_threshold,
+        )
+
+        def train_mask_sampler(
+            indices,
+            rng,
+            _arms=kappa_arms,
+            _kernel=kappa_kernel,
+            _threshold=float(args.kappa_threshold),
+        ):
+            return sample_kappa_gated(
+                masks, _arms, _kernel, indices, rng, threshold=_threshold, lengths=lengths
+            )
+
     elif args.mask_strategy == "fixed":
         fixed_theta = {"rate": float(args.fixed_rate)}
 
@@ -545,7 +582,7 @@ def run(args) -> dict:
         meta.get("dataset", "series"),
         args.mask_strategy,
         args.arm_set
-        if args.mask_strategy in ("bandit", "replay", "even_mix")
+        if args.mask_strategy in ("bandit", "replay", "even_mix", "kappa_gate")
         else "n/a",
         natural_missing,
         probe_kind,
@@ -670,7 +707,7 @@ def run(args) -> dict:
                 observed=observed,
                 test_start=n_train + n_val,
             )
-    if args.mask_strategy in ("bandit", "replay", "even_mix"):
+    if args.mask_strategy in ("bandit", "replay", "even_mix", "kappa_gate"):
         family_label = {
             "family": "family_menu",
             "pristi": "pristi_menu",
@@ -691,7 +728,7 @@ def run(args) -> dict:
     results["ssl_masks"] = {
         "strategy": args.mask_strategy,
         "arm_set": args.arm_set
-        if args.mask_strategy in ("bandit", "replay", "even_mix")
+        if args.mask_strategy in ("bandit", "replay", "even_mix", "kappa_gate")
         else None,
         "family": family_label,
         "shared_channels": shared_channels,
@@ -1506,6 +1543,7 @@ def parse_args(argv=None):
         choices=(
             "bandit",
             "even_mix",
+            "kappa_gate",
             "uniform",
             "fixed",
             "replay",
@@ -1516,8 +1554,38 @@ def parse_args(argv=None):
         default="bandit",
         help=(
             "SSL target curriculum: bandit / even_mix (per-window uniform draw "
-            "over the bandit arm menu) / CSDI-uniform / fixed Bernoulli / "
-            "replay, or PriSTI paper point/block/hybrid"
+            "over the bandit arm menu) / kappa_gate (per-window hardest-arm- "
+            "below-threshold draw, by proxy conditioning number) / CSDI-uniform "
+            "/ fixed Bernoulli / replay, or PriSTI paper point/block/hybrid"
+        ),
+    )
+    parser.add_argument(
+        "--kappa-threshold",
+        type=float,
+        default=50.0,
+        help=(
+            "With --mask-strategy kappa_gate: hardness ceiling on the proxy "
+            "kappa(Sigma_cond); each window picks the hardest menu arm at or "
+            "below this, or the single easiest arm if every arm exceeds it"
+        ),
+    )
+    parser.add_argument(
+        "--kappa-kernel",
+        default=DEFAULT_KERNEL,
+        help=(
+            "With --mask-strategy kappa_gate: stationary kernel family fitted "
+            "to the sparse training data (densiffusion.gp.kernels; default "
+            "exponential, i.e. Matern-1/2, the 'Laplace' kernel Ye & Chen use)"
+        ),
+    )
+    parser.add_argument(
+        "--kappa-min-pairs",
+        type=int,
+        default=20,
+        help=(
+            "With --mask-strategy kappa_gate: minimum overlapping observed "
+            "pairs required to trust an empirical lag/channel correlation "
+            "estimate when fitting the kappa kernel"
         ),
     )
     parser.add_argument(
@@ -1912,18 +1980,23 @@ def parse_args(argv=None):
     if args.arm_set is None:
         if (
             getattr(args, "imputer", "csdi") == "pristi"
-            and args.mask_strategy in ("bandit", "replay", "even_mix")
+            and args.mask_strategy in ("bandit", "replay", "even_mix", "kappa_gate")
         ):
             args.arm_set = "combined"
         else:
             args.arm_set = "family"
     if args.menu_families is not None:
-        if args.mask_strategy != "even_mix":
-            parser.error("--menu-families is only valid with --mask-strategy even_mix")
+        if args.mask_strategy not in ("even_mix", "kappa_gate"):
+            parser.error(
+                "--menu-families is only valid with --mask-strategy "
+                "even_mix or kappa_gate"
+            )
         try:
             even_mix_menu(args)
         except ValueError as exc:
             parser.error(f"--menu-families: {exc} (--arm-set {args.arm_set})")
+    if args.mask_strategy == "kappa_gate" and args.kappa_threshold <= 0:
+        parser.error("--kappa-threshold must be positive")
     return args
 
 
