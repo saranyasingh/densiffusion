@@ -499,3 +499,35 @@ def test_analyze_handles_partial_results_without_bandit_history(tmp_path):
     analysis.analyze(tmp_path)
     assert (tmp_path / "analysis/report.md").is_file()
     assert not (tmp_path / "analysis/fig_bandit.png").exists()
+
+
+def test_family_and_probed_even_mix_arms_log_the_bandit_probe():
+    def flag(argv, name):
+        return argv[argv.index(name) + 1]
+
+    bandit = suite.Job(suite.TREATMENT, 0).argv("out")
+    for arm in [*suite.FAMILY_ARMS, "csdi_even_mix_probed"]:
+        argv = suite.Job(arm, 0).argv("out")
+        assert flag(argv, "--probe-log-every") == str(suite.PROBE_LOG_EVERY)
+        for name in (
+            "--forecast-probe-origins",
+            "--forecast-probe-channels",
+            "--forecast-probe-draws",
+        ):
+            assert flag(argv, name) == flag(bandit, name)
+    # The plain control stays unlogged so it can replicate earlier runs.
+    assert "--probe-log-every" not in suite.Job(suite.CONTROL, 0).argv("out")
+    assert "csdi_even_mix_probed" not in suite.FAMILY_ARMS
+
+
+def test_level_bandit_differs_from_the_forecast_bandit_in_reward_and_pooling():
+    def flag(argv, name):
+        return argv[argv.index(name) + 1]
+
+    old = suite.Job(suite.TREATMENT, 0).argv("out")
+    new = suite.Job("bandit_level", 0).argv("out")
+    assert flag(new, "--reward-transform") == "level"
+    assert "--pool-after-warmup" in new and "--pool-after-warmup" not in old
+    for name in ("--reward-mode", "--prior-mode", "--burst-batches",
+                 "--forecast-probe-origins", "--forecast-probe-draws"):
+        assert flag(new, name) == flag(old, name)

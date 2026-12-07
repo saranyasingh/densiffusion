@@ -387,7 +387,12 @@ def run(args) -> dict:
     chronos_probe = None
     forecast_baseline = None
     forecast_factory = None
-    if args.mask_strategy in ("bandit", "replay") and args.reward_mode == "forecast_loss":
+    bandit_forecast = (
+        args.mask_strategy in ("bandit", "replay") and args.reward_mode == "forecast_loss"
+    )
+    # --probe-log-every builds the same Chronos probe for any strategy, so a
+    # fixed-family or even-mix run records the score the bandit is rewarded by.
+    if bandit_forecast or args.probe_log_every > 0:
         chronos_probe, forecast_baseline = build_chronos_probe(
             args,
             dense_n=dense_n,
@@ -401,8 +406,25 @@ def run(args) -> dict:
             item_id=meta.get("item_id", "series"),
         )
 
+    if bandit_forecast:
+
         def forecast_factory(_model, _config, _probe=chronos_probe, _seed=args.seed):
             return lambda: chronos_probe_mae(_model, _config, _probe, seed=_seed + 41)
+
+    probe_monitor = None
+    if args.probe_log_every > 0:
+        # Same probe, seed and fills as the bandit's forecast reward, so the
+        # logged values are on the bandit's scale (forecast_loss, and the gain
+        # over the sparse-context baseline that the bandit scores).
+        def probe_monitor(
+            _model, _config, _probe=chronos_probe, _seed=args.seed,
+            _baseline=forecast_baseline,
+        ):
+            def _row():
+                mae = float(chronos_probe_mae(_model, _config, _probe, seed=_seed + 41))
+                return {"forecast_loss": mae, "forecast_gain": float(_baseline) - mae}
+
+            return _row
 
     iscore_probe = None
     iscore_factory = None
@@ -597,7 +619,19 @@ def run(args) -> dict:
         "pristi.pt" if getattr(args, "imputer", "csdi") == "pristi" else "csdi.pt"
     )
     fingerprint = checkpoint_fingerprint(args)
+    probe_log: list[dict] = []
+    epoch_log: list[dict] = []
+    curves_path = args.output / "training_curves.json"
+    curves_restored = False
     checkpoint_reused = checkpoint.exists()
+    if checkpoint_reused and curves_path.exists():
+        saved = json.loads(curves_path.read_text())
+        if saved.get("fingerprint") == fingerprint:
+            epoch_log.extend(saved.get("epochs") or [])
+            probe_log.extend(saved.get("probe_log") or [])
+            if controller is not None and saved.get("bandit_history"):
+                controller.history[:] = saved["bandit_history"]
+            curves_restored = True
     if checkpoint_reused:
         check_checkpoint(
             checkpoint, fingerprint, allow_stale=bool(args.allow_stale_checkpoint)
@@ -619,8 +653,23 @@ def run(args) -> dict:
             config=config,
             seed=args.seed,
             checkpoint=checkpoint,
+            monitor_factory=probe_monitor,
+            monitor_every=max(1, int(args.probe_log_every)),
+            monitor_log=probe_log,
+            epoch_log=epoch_log,
         )
         write_checkpoint_meta(checkpoint, fingerprint)
+        # Written as soon as training ends, so a crash or retry later in the job
+        # (imputation, scoring) cannot lose the curves or the bandit history.
+        write_json(
+            curves_path,
+            {
+                "fingerprint": fingerprint,
+                "epochs": epoch_log,
+                "probe_log": probe_log,
+                "bandit_history": None if controller is None else controller.history,
+            },
+        )
 
     sampler = DDPMSampler(model, replace(config, batch_size=args.sample_batch_size))
     if args.impute_only:
@@ -825,6 +874,16 @@ def run(args) -> dict:
             best_theta=controller.best_theta(), history=controller.history
         )
         plot_history(controller.history, args.output / "bandit.png")
+    # Training curves for later analysis: per-epoch losses, and (with
+    # --probe-log-every) the bandit's probe score along training. Empty when a
+    # saved checkpoint was reused, since no training ran in this process.
+    results["training_curves"] = {
+        "checkpoint_reused": bool(checkpoint_reused),
+        "restored_from_file": bool(curves_restored),
+        "epochs": epoch_log,
+        "probe_log_every": int(args.probe_log_every),
+        "probe_log": probe_log,
+    }
     results["elapsed_sec"] = time.time() - started
     write_json(args.output / "results.json", results)
     if args.impute_only:
@@ -1784,6 +1843,16 @@ def parse_args(argv=None):
         ),
     )
     parser.add_argument(
+        "--probe-log-every",
+        type=int,
+        default=0,
+        help=(
+            "Record the bandit's Chronos probe score every N optimizer steps in "
+            "any run (results.json training_curves.probe_log); 0 = off. "
+            "Recording only: random state is restored, so training is unchanged"
+        ),
+    )
+    parser.add_argument(
         "--trend-window",
         type=int,
         default=8,
@@ -1913,6 +1982,8 @@ def parse_args(argv=None):
             f"--reward-transform {ours.reward_transform} is meaningless for "
             f"{ours.reward_mode}"
         )
+    if ours.probe_log_every < 0:
+        parser.error("--probe-log-every must be nonnegative")
     if ours.trend_window < 2:
         parser.error("--trend-window must be at least 2")
     if not 0.0 < ours.fixed_rate < 1.0:

@@ -269,7 +269,11 @@ clients refuse `modal run` on a file with several entrypoints.
 Before any more bandit work: does any single mask family beat even mix? The
 arms `family_bernoulli`, `family_uniform`, `family_gap`, `family_historical`
 and `family_mix` train CSDI on one family of the same menu, with the same arm
-settings (`--mask-strategy even_mix --menu-families <name>`). If no family is
+settings (`--mask-strategy even_mix --menu-families <name>`). They also log the
+bandit's probe every 100 steps (`--probe-log-every 100`, recording only), and
+`csdi_even_mix_probed` gives the even-mix curve to compare; see
+[bandit_diagnostics.md](bandit_diagnostics.md). The command below predates
+that; use the one there. If no family is
 at least 2% better than even mix in every seed, a bandit choosing among them
 has nothing to find.
 
@@ -331,17 +335,19 @@ between family means, and the final pick probabilities move off 1/5 (top
 family about 0.30 per seed), but the top family differs between seeds.
 Expect a bandit that commits, not necessarily to the same family each seed.
 
-Run it with the fixed-family check, so both share one commit:
+Run the fixed-family check first, with probe logging, and decide from it
+whether and how to run `bandit_level`: see
+[bandit_diagnostics.md](bandit_diagnostics.md) for the command, what each run
+records and the decision table. To run `bandit_level` itself:
 
 ```bash
 uv run --with modal modal run --detach --env Densiffusion \
-    scripts/modal_forecast_suite.py::main --run-name fixed_bandit_family_l4 \
-    --arms family_bernoulli,family_uniform,family_gap,family_historical,family_mix,bandit_level \
-    --seeds 0-2 --extra csdi_even_mix_seed0 --no-analyze
+    scripts/modal_forecast_suite.py::main --run-name bandit_level_l4 \
+    --arms bandit_level --seeds 0-2 --extra csdi_even_mix_seed0 --no-analyze
 ```
 
-The analysis script covers `bandit_forecast` vs even mix only, so this run is
-analyzed by hand.
+The analysis script covers `bandit_forecast` vs even mix only, so these runs
+are analyzed by hand.
 
 ### How the Modal side works
 

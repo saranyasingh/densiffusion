@@ -1167,3 +1167,74 @@ def test_ssl_impute_loss_reward_is_negative_absolute_loss_end_to_end():
     for row, loss in zip(controller.history, calls[1:], strict=True):
         assert row["probe_loss"] == pytest.approx(loss)
         assert row["reward"] == pytest.approx(-loss - 0.0)
+
+
+def _train_plain(monitor_factory=None, monitor_log=None, epoch_log=None, epochs=3):
+    values, available, validation_mask, _ = _setup(burst=2)
+    masks = MaskSampler(available)
+    config = TrainingConfig(
+        epochs=epochs,
+        batch_size=4,
+        diffusion_steps=1,
+        beta_start=0.5,
+        beta_end=0.5,
+        learning_rate=0.1,
+        validation_interval=2,
+    )
+    return train_with_bandit(
+        Denoiser(),
+        values,
+        values[:4],
+        train_availability=available,
+        validation_availability=available[:4],
+        validation_mask=validation_mask,
+        train_mask_sampler=lambda idx, rng: masks.bernoulli(idx, rng, rate=0.4),
+        config=config,
+        seed=3,
+        monitor_factory=monitor_factory,
+        monitor_every=2,
+        monitor_log=monitor_log,
+        epoch_log=epoch_log,
+    )
+
+
+def test_monitor_records_on_schedule_without_changing_training():
+    import torch
+
+    def noisy_monitor(model, config):
+        def row():
+            # Consume every global random stream: training must not notice.
+            torch.rand(7)
+            np.random.rand(7)
+            return {"scale": float(model.scale.item())}
+
+        return row
+
+    plain = _train_plain()
+    log, epochs = [], []
+    monitored = _train_plain(noisy_monitor, log, epochs)
+    pairs = zip(
+        plain.state_dict().values(), monitored.state_dict().values(), strict=True
+    )
+    for a, b in pairs:
+        assert torch.equal(a, b)
+    # 12 windows / batch 4 = 3 steps per epoch, 9 steps; logged at 0, 2, 4, 6, 8.
+    assert [r["step"] for r in log] == [0, 2, 4, 6, 8]
+    assert all("scale" in r for r in log)
+    assert [e["epoch"] for e in epochs] == [1, 2, 3]
+    assert "validation_loss" in epochs[1] and "validation_loss" not in epochs[0]
+    assert epochs[-1]["step"] == 9
+
+
+def test_failing_monitor_is_recorded_not_fatal():
+    def broken(model, config):
+        def row():
+            raise RuntimeError("probe down")
+
+        return row
+
+    log = []
+    _train_plain(broken, log, epochs=1)
+    assert log and all(r["error"] == "RuntimeError: probe down" for r in log)
+    with pytest.raises(ValueError, match="monitor_log"):
+        _train_plain(broken, None, epochs=1)

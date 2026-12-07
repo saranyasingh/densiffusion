@@ -81,7 +81,7 @@ JOB_TIMEOUT_SEC = int(os.environ.get("DENSIFFUSION_MODAL_TIMEOUT_MIN", "90")) * 
 MAX_CONTAINERS = 4
 RUN_NAME = "forecast_suite_v2"
 # Files worth downloading per run (imputed.npz / checkpoints stay on the Volume).
-FETCH = ("results.json", "training.log", "bandit.png")
+FETCH = ("results.json", "training.log", "bandit.png", "training_curves.json")
 
 # ``forecast_suite`` lives next to this file locally and under REMOTE_ROOT/scripts
 # inside the container.

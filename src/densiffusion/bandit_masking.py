@@ -1781,6 +1781,11 @@ def train_with_bandit[T: nn.Module](
     dt: float = 1.0,
     seed: int = 0,
     checkpoint: Path | None = None,
+    monitor_factory: Callable[[nn.Module, TrainingConfig], Callable[[], dict]]
+    | None = None,
+    monitor_every: int = 100,
+    monitor_log: list | None = None,
+    epoch_log: list | None = None,
 ) -> T:
     """SSL-train ``model`` with fresh per-batch targets; return the final-epoch weights.
 
@@ -1791,6 +1796,15 @@ def train_with_bandit[T: nn.Module](
     ``controller``, ``controller.on_step`` runs after every optimizer step and
     may change the sampler's settings. Validation uses the fixed
     ``validation_mask``.
+
+    Recording only (training is unchanged): with ``monitor_factory`` and a
+    ``monitor_log`` list, ``monitor_factory(model, config)()`` runs every
+    ``monitor_every`` optimizer steps and its dict is appended with the step.
+    The global torch / CUDA / NumPy random states are saved before each call and
+    restored after it, so a monitored run trains exactly like an unmonitored
+    one. A monitor that raises is recorded as an ``error`` row, not fatal.
+    ``epoch_log`` gets one dict per epoch: train loss, learning rate and, on
+    validation epochs, validation loss.
     """
     train = validate_array(train, (None, None, None))
     validation = validate_array(validation, (None, *train.shape[1:]))
@@ -1806,6 +1820,8 @@ def train_with_bandit[T: nn.Module](
         raise ValueError("seed must be an integer in [0, 2**63)")
     if checkpoint is not None and checkpoint.exists():
         raise FileExistsError(f"Checkpoint already exists: {checkpoint}")
+    if monitor_factory is not None and (monitor_log is None or monitor_every < 1):
+        raise ValueError("monitor_factory needs a monitor_log and monitor_every >= 1")
     config = config or TrainingConfig()
     model.to(config.device)
     parameters = [p for p in model.parameters() if p.requires_grad]
@@ -1970,10 +1986,36 @@ def train_with_bandit[T: nn.Module](
 
             controller.forecast_evaluate = _forecast_evaluate
 
+    monitor = None if monitor_factory is None else monitor_factory(model, config)
+
+    def record_monitor(step: int) -> None:
+        torch_state = torch.get_rng_state()
+        cuda_state = (
+            torch.cuda.get_rng_state_all() if torch.cuda.is_available() else None
+        )
+        numpy_state = np.random.get_state()
+        try:
+            row = {"step": int(step), **monitor()}
+        except Exception as exc:  # a failed probe must not end the run
+            row = {"step": int(step), "error": f"{type(exc).__name__}: {exc}"}
+        finally:
+            torch.set_rng_state(torch_state)
+            if cuda_state is not None:
+                torch.cuda.set_rng_state_all(cuda_state)
+            np.random.set_state(numpy_state)
+        monitor_log.append(row)
+        logger.info(
+            "monitor step=%d %s",
+            step,
+            " ".join(f"{k}={v}" for k, v in row.items() if k != "step"),
+        )
+
     final: dict = {}
     global_step = 0
     if controller is not None:
         controller.begin(evaluate)
+    if monitor is not None:
+        record_monitor(0)
 
     for epoch in range(1, config.epochs + 1):
         learning_rate = optimizer.param_groups[0]["lr"]
@@ -2006,6 +2048,8 @@ def train_with_bandit[T: nn.Module](
                 ):
                     alignment = gradient_alignment()
                 controller.on_step(global_step, evaluate, alignment=alignment)
+            if monitor is not None and global_step % monitor_every == 0:
+                record_monitor(global_step)
         train_loss = total / count
         scheduler.step()
 
@@ -2013,6 +2057,15 @@ def train_with_bandit[T: nn.Module](
             logger.info(
                 "epoch=%d train_loss=%.6g lr=%.6g", epoch, train_loss, learning_rate
             )
+            if epoch_log is not None:
+                epoch_log.append(
+                    {
+                        "epoch": epoch,
+                        "step": global_step,
+                        "train_loss": float(train_loss),
+                        "learning_rate": float(learning_rate),
+                    }
+                )
             continue
         model.eval()
         rng = torch.Generator().manual_seed(int(seeds[2]))
@@ -2052,6 +2105,16 @@ def train_with_bandit[T: nn.Module](
             "validation_loss": validation_loss,
             "learning_rate": learning_rate,
         }
+        if epoch_log is not None:
+            epoch_log.append(
+                {
+                    "epoch": epoch,
+                    "step": global_step,
+                    "train_loss": float(train_loss),
+                    "validation_loss": float(validation_loss),
+                    "learning_rate": float(learning_rate),
+                }
+            )
     # Reference CSDI behaviour: train every epoch and keep the final weights.
     # Validation loss is only logged; it never selects or restores a checkpoint.
     if checkpoint is not None:

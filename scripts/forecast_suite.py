@@ -106,6 +106,21 @@ FIXED_BANDIT_FLAGS: tuple[str, ...] = (
     "4",
 )
 
+# Probe logging for non-bandit arms: score the bandit's own Chronos probe (same
+# origins, channels and draws as BANDIT_FLAGS) every burst, recording only, so
+# fixed-family and even-mix runs show what the bandit's reward would have seen.
+PROBE_LOG_EVERY = 100
+PROBE_LOG_FLAGS: tuple[str, ...] = (
+    "--probe-log-every",
+    str(PROBE_LOG_EVERY),
+    "--forecast-probe-origins",
+    "10",
+    "--forecast-probe-channels",
+    "20",
+    "--forecast-probe-draws",
+    "4",
+)
+
 # The team's win rule: at least this much better in every paired seed.
 WIN_MARGIN = 0.02
 
@@ -153,11 +168,34 @@ FAMILY_ARMS: dict[str, Arm] = {
     f"family_{family}": Arm(
         name=f"family_{family}",
         label=f"CSDI, {family} family only",
-        flags=("--mask-strategy", "even_mix", "--menu-families", family),
-        expect=(("mask_strategy", "even_mix"), ("menu_families", [family])),
+        flags=(
+            "--mask-strategy",
+            "even_mix",
+            "--menu-families",
+            family,
+            *PROBE_LOG_FLAGS,
+        ),
+        expect=(
+            ("mask_strategy", "even_mix"),
+            ("menu_families", [family]),
+            ("probe_log_every", PROBE_LOG_EVERY),
+        ),
     )
     for family in FAMILIES
 }
+# Even mix with the same probe logging, as the baseline curve for the family
+# arms. ``csdi_even_mix`` itself stays unlogged so it can replicate earlier runs.
+CHECK_ARMS: dict[str, Arm] = {}
+CHECK_ARMS["csdi_even_mix_probed"] = Arm(
+    name="csdi_even_mix_probed",
+    label="CSDI even-mix, probe logged",
+    flags=("--mask-strategy", "even_mix", *PROBE_LOG_FLAGS),
+    expect=(
+        ("mask_strategy", "even_mix"),
+        ("menu_families", None),
+        ("probe_log_every", PROBE_LOG_EVERY),
+    ),
+)
 
 # I-Score pilot (not part of the default suite): the same bandit, rewarded by
 # the drop in DR I-Score loss of its fills of the recorded validation series
@@ -205,7 +243,7 @@ REWARD_ARMS: dict[str, Arm] = {
     ),
 }
 # Every arm a job or results folder may name.
-ALL_ARMS: dict[str, Arm] = {**ARMS, **FAMILY_ARMS, **REWARD_ARMS}
+ALL_ARMS: dict[str, Arm] = {**ARMS, **FAMILY_ARMS, **CHECK_ARMS, **REWARD_ARMS}
 
 
 @dataclass(frozen=True)
