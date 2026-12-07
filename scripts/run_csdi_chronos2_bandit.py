@@ -27,6 +27,15 @@ Same data and evaluation as ``run_csdi_chronos2_selfsup.py``. Pass
 - ``--mask-strategy even_mix``: same arm menu as bandit, but for every
   training window draw one arm uniformly at random (non-adaptive equal-mix
   control; no Thompson updates).
+- ``--mask-strategy pbt``: population-based training of the mask *mix* (see
+  ``densiffusion.pbt_masking``). ``--pbt-population`` models train in lockstep,
+  each drawing every window's arm from its own mix over the same menu. Every
+  ``--pbt-interval`` steps the worst ``--pbt-truncation`` fraction copy the
+  weights and mix of a top member, then perturb the mix. Members are compared
+  at the same training step, so arm credit is never averaged across model
+  states. Output: the best member, plus the per-interval mix it inherited
+  (``ssl_masks.pbt.schedule``). Fitness (``--pbt-fitness``) defaults to
+  ``ssl_impute_loss`` (sparse input only, no dense truth).
 - ``--mask-strategy replay``: replay ``ssl_masks.history`` from a prior bandit
   ``results.json`` (no Thompson updates). Use ``--replay-schedule PATH``.
 - ``--mask-strategy fixed``: one Bernoulli ``rate`` for the whole run.
@@ -109,6 +118,12 @@ from densiffusion.fx import (
     to_chronos_frame,
 )
 from densiffusion.metrics import crps
+from densiffusion.pbt_masking import (
+    PBT_INITS,
+    PBTConfig,
+    denoising_probe_loss,
+    train_with_pbt,
+)
 from densiffusion.samplers import DDPMSampler
 from densiffusion.ssl_masks import gap_lengths
 from densiffusion.training import TrainingConfig
@@ -327,9 +342,11 @@ def run(args) -> dict:
     # The sparse SSL reward also takes no dense Probe: it windows the sparse
     # model input (``val_windows``, zero at base holes) and hides a further
     # historical mask on top. ``val_v`` / ``dense_n`` are never passed in.
-    ssl_active = args.mask_strategy in ("bandit", "replay") and (
-        args.reward_mode == "ssl_impute_loss"
-    )
+    pbt_active = args.mask_strategy == "pbt"
+    ssl_active = (
+        args.mask_strategy in ("bandit", "replay")
+        and args.reward_mode == "ssl_impute_loss"
+    ) or (pbt_active and args.pbt_fitness == "ssl_impute_loss")
     sparse_ssl_probe = None
     sparse_ssl_info = None
     if iscore_active:
@@ -429,6 +446,10 @@ def run(args) -> dict:
     controller = None
     fixed_theta = None
     even_mix_arms = None
+    pbt_arms = None
+    pbt_config = None
+    pbt_fitness_factory = None
+    pbt_record = None
     replay_schedule = None
     replay_source = None
     train_mask_sampler = masks.uniform
@@ -523,6 +544,40 @@ def run(args) -> dict:
         def train_mask_sampler(indices, rng, _arms=even_mix_arms):
             return sample_even_mix(masks, _arms, indices, rng, lengths)
 
+    elif pbt_active:
+        pbt_arms = arm_menu(
+            args.arm_set,
+            rates=tuple(args.discrete_rates),
+            include_uniform=args.include_uniform_arm,
+        )
+        pbt_total_steps = args.epochs * steps_per_epoch
+        if args.quick:
+            args.pbt_interval = min(args.pbt_interval, max(1, pbt_total_steps // 4))
+        pbt_config = PBTConfig(
+            population=int(args.pbt_population),
+            interval=int(args.pbt_interval),
+            truncation=float(args.pbt_truncation),
+            perturb_sigma=float(args.pbt_perturb_sigma),
+            resample_prob=float(args.pbt_resample_prob),
+            warmup_steps=int(
+                args.pbt_warmup_fraction * args.epochs * steps_per_epoch
+            ),
+            init=args.pbt_init,
+        )
+        if args.pbt_fitness == "ssl_impute_loss":
+
+            def pbt_fitness_factory(
+                _model, _config, _probe=sparse_ssl_probe, _seed=args.seed
+            ):
+                return lambda: ssl_probe_loss(_model, _config, _probe, seed=_seed + 53)
+
+        else:
+
+            def pbt_fitness_factory(_model, _config, _probe=probe, _seed=args.seed):
+                return lambda: denoising_probe_loss(
+                    _model, _config, _probe, seed=_seed + 53
+                )
+
     elif args.mask_strategy == "fixed":
         fixed_theta = {"rate": float(args.fixed_rate)}
 
@@ -546,11 +601,13 @@ def run(args) -> dict:
         meta.get("dataset", "series"),
         args.mask_strategy,
         args.arm_set
-        if args.mask_strategy in ("bandit", "replay", "even_mix")
+        if args.mask_strategy in ("bandit", "replay", "even_mix", "pbt")
         else "n/a",
         natural_missing,
         probe_kind,
-        args.reward_mode if args.mask_strategy in ("bandit", "replay") else "n/a",
+        args.reward_mode
+        if args.mask_strategy in ("bandit", "replay")
+        else (f"pbt:{args.pbt_fitness}" if pbt_active else "n/a"),
         usable,
         n_channels,
         len(train_windows),
@@ -605,6 +662,25 @@ def run(args) -> dict:
         state = torch.load(checkpoint, map_location=config.device, weights_only=False)
         model.to(config.device).load_state_dict(state["model_state_dict"])
         model.eval()
+        pbt_record = state.get("pbt")
+    elif pbt_active:
+        model, pbt_record = train_with_pbt(
+            lambda: selfsup.build_imputer(n_channels, args),
+            train_windows,
+            val_windows,
+            train_availability=train_available,
+            validation_availability=val_available,
+            validation_mask=val_ssl,
+            masks=masks,
+            arms=pbt_arms,
+            fitness_factory=pbt_fitness_factory,
+            pbt=pbt_config,
+            lengths=lengths,
+            config=config,
+            seed=args.seed,
+            checkpoint=checkpoint,
+        )
+        write_checkpoint_meta(checkpoint, fingerprint)
     else:
         model = train_with_bandit(
             model,
@@ -671,7 +747,7 @@ def run(args) -> dict:
                 observed=observed,
                 test_start=n_train + n_val,
             )
-    if args.mask_strategy in ("bandit", "replay", "even_mix"):
+    if args.mask_strategy in ("bandit", "replay", "even_mix", "pbt"):
         family_label = {
             "family": "family_menu",
             "pristi": "pristi_menu",
@@ -692,7 +768,7 @@ def run(args) -> dict:
     results["ssl_masks"] = {
         "strategy": args.mask_strategy,
         "arm_set": args.arm_set
-        if args.mask_strategy in ("bandit", "replay", "even_mix")
+        if args.mask_strategy in ("bandit", "replay", "even_mix", "pbt")
         else None,
         "family": family_label,
         "shared_channels": shared_channels,
@@ -810,6 +886,15 @@ def run(args) -> dict:
             }
             for arm in even_mix_arms
         ]
+    if pbt_active:
+        results["ssl_masks"]["per_window"] = True
+        results["ssl_masks"]["pbt_fitness"] = args.pbt_fitness
+        # The bandit reward settings above do not apply to PBT.
+        results["ssl_masks"]["reward_mode"] = None
+        if pbt_record is not None:
+            results["ssl_masks"]["arms"] = pbt_record["arms"]
+            results["ssl_masks"]["pbt"] = pbt_record
+            plot_pbt(pbt_record, args.output / "pbt.png")
     if fixed_theta is not None:
         results["ssl_masks"]["fixed_theta"] = fixed_theta
     if args.mask_strategy == "even_mix":
@@ -1480,6 +1565,57 @@ def plot_history(history: list[dict], path: Path) -> None:
     plt.close(fig)
 
 
+def plot_pbt(record: dict, path: Path) -> None:
+    """Winning lineage's mask mix over training, and every member's fitness."""
+    try:
+        import matplotlib
+
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+    except ImportError:
+        LOGGER.warning("matplotlib unavailable; skipping %s", path)
+        return
+    names = [arm["family"] for arm in record["arms"]]
+    schedule = record["schedule"]
+    fig, (top, bottom) = plt.subplots(2, 1, figsize=(9, 7), sharex=True)
+    edges = [schedule[0]["start"], *[seg["end"] for seg in schedule]]
+    weights = np.array([seg["weights"] for seg in schedule])
+    base = np.zeros(len(schedule))
+    for index, name in enumerate(names):
+        top.bar(
+            edges[:-1],
+            weights[:, index],
+            width=np.diff(edges),
+            bottom=base,
+            align="edge",
+            label=name,
+            edgecolor="white",
+            linewidth=0.4,
+        )
+        base = base + weights[:, index]
+    top.set_ylabel("mask mix of winning lineage")
+    top.set_ylim(0, 1)
+    top.legend(loc="center left", bbox_to_anchor=(1.0, 0.5), frameon=False)
+    rounds = record["rounds"]
+    if rounds:
+        steps = [r["step"] for r in rounds] + [record["total_steps"]]
+        fitness = np.array(
+            [r["fitness"] for r in rounds] + [record["final_fitness"]]
+        )
+        for member in range(fitness.shape[1]):
+            bottom.plot(steps, fitness[:, member], lw=1, marker="o", ms=3)
+        for r in rounds:
+            for action in r["actions"]:
+                bottom.scatter(
+                    r["step"], action["loser_fitness"], marker="x", color="k", zorder=3
+                )
+    bottom.set_ylabel("fitness loss (lower is better)")
+    bottom.set_xlabel("optimizer step (x = member replaced by a copy)")
+    fig.tight_layout()
+    fig.savefig(path, dpi=120, bbox_inches="tight")
+    plt.close(fig)
+
+
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(
         description=__doc__.splitlines()[0], add_help=False
@@ -1492,6 +1628,7 @@ def parse_args(argv=None):
             "uniform",
             "fixed",
             "replay",
+            "pbt",
             "pristi_point",
             "pristi_block",
             "pristi_hybrid",
@@ -1805,6 +1942,62 @@ def parse_args(argv=None):
         action="store_true",
         help="Skip Chronos-2; only score imputation CRPS",
     )
+    parser.add_argument(
+        "--pbt-population",
+        type=int,
+        default=6,
+        help="With --mask-strategy pbt: models trained in lockstep",
+    )
+    parser.add_argument(
+        "--pbt-interval",
+        type=int,
+        default=400,
+        help="PBT: optimizer steps between exploit/explore rounds",
+    )
+    parser.add_argument(
+        "--pbt-truncation",
+        type=float,
+        default=0.25,
+        help="PBT: bottom fraction replaced by copies of the top fraction",
+    )
+    parser.add_argument(
+        "--pbt-perturb-sigma",
+        type=float,
+        default=0.5,
+        help="PBT explore: Gaussian noise std on the copied mix's logits",
+    )
+    parser.add_argument(
+        "--pbt-resample-prob",
+        type=float,
+        default=0.1,
+        help="PBT explore: chance of a fresh random mix instead of a perturbation",
+    )
+    parser.add_argument(
+        "--pbt-init",
+        choices=PBT_INITS,
+        default="focused",
+        help=(
+            "PBT starting mixes: focused (member i favours arm i), dirichlet "
+            "(random), or even"
+        ),
+    )
+    parser.add_argument(
+        "--pbt-fitness",
+        choices=("ssl_impute_loss", "probe_loss"),
+        default="ssl_impute_loss",
+        help=(
+            "PBT fitness, lower is better: ssl_impute_loss = CRPS of a "
+            "historical SSL probe on the sparse input only (uses "
+            "--ssl-probe-windows / --ssl-probe-draws); probe_loss = denoising "
+            "loss on the --bandit-probe (densify reads dense truth)"
+        ),
+    )
+    parser.add_argument(
+        "--pbt-warmup-fraction",
+        type=float,
+        default=0.1,
+        help="PBT: fraction of training before the first copy is allowed",
+    )
     ours, rest = parser.parse_known_args(argv)
     if "-h" in rest or "--help" in rest:
         parser.print_help()
@@ -1869,6 +2062,14 @@ def parse_args(argv=None):
         parser.error("--ssl-min-conditioning-frac must be in [0, 1)")
     if ours.ssl_historical_draws < 1:
         parser.error("--ssl-historical-draws must be positive")
+    if ours.pbt_population < 2 or ours.pbt_interval < 1:
+        parser.error("--pbt-population must be >= 2 and --pbt-interval positive")
+    if not 0.0 < ours.pbt_truncation <= 0.5:
+        parser.error("--pbt-truncation must be in (0, 0.5]")
+    if ours.pbt_perturb_sigma < 0 or not 0.0 <= ours.pbt_resample_prob <= 1.0:
+        parser.error("--pbt-perturb-sigma must be >= 0, --pbt-resample-prob in [0, 1]")
+    if not 0.0 <= ours.pbt_warmup_fraction < 1.0:
+        parser.error("--pbt-warmup-fraction must be in [0, 1)")
     if ours.mask_strategy == "replay":
         if ours.replay_schedule is None:
             parser.error("--mask-strategy replay requires --replay-schedule")
@@ -1880,12 +2081,19 @@ def parse_args(argv=None):
         parser.error("--pristi-hybrid-historical-prob must be in [0, 1]")
     for key, value in vars(ours).items():
         setattr(args, key, value)
+    if args.quick and args.mask_strategy == "pbt":
+        # Smoke test: small population and probe; run() shortens the interval
+        # so exploit/explore still happens a few times.
+        args.pbt_population = min(args.pbt_population, 3)
+        args.pbt_warmup_fraction = 0.0
+        args.ssl_probe_windows = min(args.ssl_probe_windows, 8)
+        args.ssl_probe_draws = 1
     # Default arm menu: combined (family∪PriSTI) for PriSTI bandit, else family.
     # Explicit --arm-set family|pristi|… is always respected (no silent override).
     if args.arm_set is None:
         if (
             getattr(args, "imputer", "csdi") == "pristi"
-            and args.mask_strategy in ("bandit", "replay", "even_mix")
+            and args.mask_strategy in ("bandit", "replay", "even_mix", "pbt")
         ):
             args.arm_set = "combined"
         else:
