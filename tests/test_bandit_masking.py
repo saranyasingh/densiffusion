@@ -25,6 +25,7 @@ from densiffusion.bandit_masking import (  # noqa: E402
     arm_theta,
     build_sparse_ssl_probe,
     cap_targets_to_rate,
+    causal_linear_trend,
     load_replay_schedule,
     make_policy,
     only_families,
@@ -896,6 +897,87 @@ def test_delta_transform_rewards_change_in_score():
     )
 
 
+def _level_controller(**kwargs):
+    _, available, _, _ = _setup(burst=2)
+    rng = np.random.default_rng(0)
+    values = np.where(available, rng.standard_normal(available.shape), 0.0)
+    masks = MaskSampler(available)
+    probe = Probe(
+        values[:4], masks.bernoulli(np.arange(4), rng, rate=0.3), available[:4]
+    )
+    return BanditMaskController(
+        masks,
+        probe,
+        burst_batches=2,
+        arms=DEFAULT_FAMILY_ARMS,
+        prior_mode="flat",
+        seed=0,
+        **kwargs,
+    )
+
+
+def test_causal_linear_trend_uses_last_window_points_only():
+    steps = [1, 2, 3, 4, 5]
+    values = [100.0, 100.0, 3.0, 4.0, 5.0]  # last 3 points lie on y = x
+    assert causal_linear_trend(steps, values, 6, window=3) == pytest.approx(6.0)
+    assert causal_linear_trend([1], [1.0], 2) is None
+    assert causal_linear_trend([2, 2], [1.0, 3.0], 3) == pytest.approx(2.0)
+    with pytest.raises(ValueError):
+        causal_linear_trend(steps, values, 6, window=1)
+
+
+def test_level_transform_rewards_score_against_earlier_trend():
+    controller = _level_controller(reward_transform="level", trend_window=8)
+    losses = iter([2.0, 1.0, 0.9, 0.8, 0.5])
+    controller.begin(lambda _probe: next(losses))  # start score is not a trend point
+    for step in (2, 4, 6, 8):
+        controller.on_step(step, lambda _probe: next(losses))
+    rows = controller.history
+    # Scores -1.0, -0.9, -0.8, -0.5. Two earlier points needed before a reward.
+    assert rows[0]["reward"] is None and rows[1]["reward"] is None
+    # Trend through (2,-1.0),(4,-0.9) predicts -0.8 at step 6: on trend.
+    assert rows[2]["reward"] == pytest.approx(0.0, abs=1e-12)
+    # Trend through the three earlier points predicts -0.7 at 8; score -0.5.
+    assert rows[3]["reward"] == pytest.approx(0.2)
+
+
+def test_level_transform_never_uses_the_current_burst_in_its_trend():
+    # An outlier score at the current burst must not pull its own trend.
+    a = _level_controller(reward_transform="level")
+    b = _level_controller(reward_transform="level")
+    for ctrl, last in ((a, 0.6), (b, 0.1)):
+        losses = iter([1.0, 0.9, 0.8, 0.7, last])
+        ctrl.begin(lambda _probe, it=losses: next(it))
+        for step in (2, 4, 6, 8):
+            ctrl.on_step(step, lambda _probe, it=losses: next(it))
+    # Same earlier points, so the trend is the same; the rewards differ by
+    # exactly the difference in the last score.
+    diff = b.history[-1]["reward"] - a.history[-1]["reward"]
+    assert diff == pytest.approx(0.5)
+
+
+def test_pool_after_warmup_keeps_warmup_rewards_out_of_noise_and_prior():
+    legacy = _level_controller(warmup_steps=4, auto_noise=True)
+    fixed = _level_controller(warmup_steps=4, auto_noise=True, pool_after_warmup=True)
+    for ctrl in (legacy, fixed):
+        losses = iter([5.0, 0.5, 0.45, 0.40, 0.42, 0.41])
+        ctrl.begin(lambda _probe, it=losses: next(it))
+        for step in (2, 4, 6, 8, 10):
+            ctrl.on_step(step, lambda _probe, it=losses: next(it))
+    # Warmup bursts (start < 4) are still logged as warmup rewards in both.
+    assert legacy.history[0]["warmup_reward"] == pytest.approx(-0.5)
+    assert fixed.history[0]["warmup_reward"] == pytest.approx(-0.5)
+    learned = [row["reward"] for row in fixed.history if row["reward"] is not None]
+    assert len(learned) == 3
+    # The fixed pool holds only the learned rewards; legacy also holds -0.5.
+    assert fixed.policy._pool_count == len(learned)
+    assert legacy.policy._pool_count == len(learned) + 2
+    assert fixed.policy.current_noise() < legacy.policy.current_noise()
+    assert fixed.policy.current_prior_mean()[0] == pytest.approx(
+        np.average(learned, weights=[0.95**2, 0.95, 1.0])
+    )
+
+
 def test_delta_transform_rejects_progress_style_rewards():
     _, available, _, _ = _setup()
     masks = MaskSampler(available)
@@ -905,10 +987,11 @@ def test_delta_transform_rejects_progress_style_rewards():
         available[:4],
     )
     for mode in ("probe_progress", "grad_alignment"):
-        with pytest.raises(ValueError, match="delta"):
-            BanditMaskController(
-                masks, probe, reward_mode=mode, reward_transform="delta"
-            )
+        for transform in ("delta", "level"):
+            with pytest.raises(ValueError, match=transform):
+                BanditMaskController(
+                    masks, probe, reward_mode=mode, reward_transform=transform
+                )
 
 
 def test_flat_controller_end_to_end_records_prior_and_noise():

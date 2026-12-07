@@ -1176,7 +1176,32 @@ REWARD_MODES = (
     "ssl_impute_loss",
 )
 PRIOR_MODES = ("informed", "flat")
-REWARD_TRANSFORMS = ("none", "delta")
+REWARD_TRANSFORMS = ("none", "delta", "level")
+
+
+def causal_linear_trend(
+    steps: Sequence[float],
+    values: Sequence[float],
+    at_step: float,
+    window: int = 8,
+) -> float | None:
+    """Least-squares line through the last ``window`` (step, value) points,
+    evaluated at ``at_step``. Only the points passed in are used, so callers
+    pass earlier bursts only. ``None`` with fewer than two points."""
+    if window < 2:
+        raise ValueError("window must be at least 2")
+    if len(steps) != len(values):
+        raise ValueError("steps and values must have the same length")
+    x = np.asarray(steps, dtype=np.float64)[-window:]
+    y = np.asarray(values, dtype=np.float64)[-window:]
+    if len(x) < 2:
+        return None
+    if not (np.isfinite(x).all() and np.isfinite(y).all()):
+        raise ValueError("trend points must be finite")
+    if np.ptp(x) == 0:
+        return float(y.mean())
+    slope, intercept = np.polyfit(x, y, 1)
+    return float(slope * float(at_step) + intercept)
 
 
 def make_policy(
@@ -1358,6 +1383,17 @@ class BanditMaskController:
     ``reward_transform="delta"`` credits each burst with the *change* in its score
     since the previous burst, which removes the slow training-progress trend
     that otherwise rewards whichever arm happens to run late.
+    ``reward_transform="level"`` credits each burst with how far its score lands
+    above a straight-line trend fitted to the previous ``trend_window`` burst
+    scores (all arms, warmup included; earlier bursts only, never this one),
+    extrapolated to this burst. Unlike ``delta`` it does not subtract the
+    previous burst's own measurement, so burst-to-burst jitter is not doubled
+    and is not credited to the next arm. Needs two earlier scores; until then
+    the burst gets no reward.
+    ``pool_after_warmup`` keeps warmup rewards out of the policy's pooled
+    statistics (the flat prior mean and ``auto_noise`` variance), so the large
+    first rewards of an untrained model do not set the Thompson noise for the
+    rest of training. Off by default to reproduce earlier runs.
     """
 
     masks: MaskSampler
@@ -1392,6 +1428,8 @@ class BanditMaskController:
     noise: float = 0.05
     auto_noise: bool = False
     reward_transform: str = "none"
+    trend_window: int = 8
+    pool_after_warmup: bool = False
 
     def __post_init__(self) -> None:
         if self.burst_batches < 1:
@@ -1400,12 +1438,15 @@ class BanditMaskController:
             raise ValueError(f"prior_mode must be one of {PRIOR_MODES}")
         if self.reward_transform not in REWARD_TRANSFORMS:
             raise ValueError(f"reward_transform must be one of {REWARD_TRANSFORMS}")
-        if self.reward_transform == "delta" and self.reward_mode in (
+        if self.trend_window < 2:
+            raise ValueError("trend_window must be at least 2")
+        if self.reward_transform in ("delta", "level") and self.reward_mode in (
             "grad_alignment",
             "probe_progress",
         ):
             raise ValueError(
-                f"reward_transform='delta' is meaningless for {self.reward_mode}"
+                f"reward_transform={self.reward_transform!r} is meaningless for "
+                f"{self.reward_mode}"
             )
         if self.flat_prior_strength <= 0 or self.noise <= 0:
             raise ValueError("flat_prior_strength and noise must be positive")
@@ -1477,6 +1518,8 @@ class BanditMaskController:
         self._burst_start = 0
         self._last_loss: float | None = None
         self._prev_score: float | None = None
+        self._score_steps: list[float] = []
+        self._score_values: list[float] = []
         self._replay_index = 0
         self.arm = 0
         if self.replay_schedule is not None:
@@ -1584,6 +1627,13 @@ class BanditMaskController:
         if self.reward_transform == "delta":
             base = None if self._prev_score is None else score - self._prev_score
             self._prev_score = score
+        elif self.reward_transform == "level":
+            trend = causal_linear_trend(
+                self._score_steps, self._score_values, step, self.trend_window
+            )
+            base = None if trend is None else score - trend
+            self._score_steps.append(float(step))
+            self._score_values.append(float(score))
         else:
             base = score
         reward = None if base is None else base - self.easiness_penalty * easiness
@@ -1595,8 +1645,14 @@ class BanditMaskController:
         )
         if learned:
             self.policy.update(self.arm, reward)
-        elif reward is not None and not replaying and hasattr(self.policy, "observe"):
-            # Warmup rewards inform the pooled prior mean / noise only.
+        elif (
+            reward is not None
+            and not replaying
+            and not self.pool_after_warmup
+            and hasattr(self.policy, "observe")
+        ):
+            # Warmup rewards inform the pooled prior mean / noise only (legacy;
+            # pool_after_warmup=True keeps them out entirely).
             self.policy.observe(reward)
         self.history.append(
             {

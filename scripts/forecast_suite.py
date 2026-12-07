@@ -79,6 +79,33 @@ BANDIT_FLAGS: tuple[str, ...] = (
     "4",
 )
 
+# Fixed bandit (arm ``bandit_level``): the suite settings above, except that
+# warmup rewards stay out of the pooled noise and prior, and the reward is the
+# score against a causal trend. The discount is kept at the runner default so
+# the two fixes are tested alone; change it here (e.g. 0.99) once the
+# fixed-family check is in.
+FIXED_BANDIT_DISCOUNT = 0.95
+FIXED_BANDIT_FLAGS: tuple[str, ...] = (
+    "--prior-mode",
+    "flat",
+    "--auto-noise",
+    "--pool-after-warmup",
+    "--reward-transform",
+    "level",
+    "--trend-window",
+    "8",
+    "--discount",
+    str(FIXED_BANDIT_DISCOUNT),
+    "--burst-batches",
+    "100",
+    "--forecast-probe-origins",
+    "10",
+    "--forecast-probe-channels",
+    "20",
+    "--forecast-probe-draws",
+    "4",
+)
+
 # The team's win rule: at least this much better in every paired seed.
 WIN_MARGIN = 0.02
 
@@ -151,6 +178,29 @@ REWARD_ARMS: dict[str, Arm] = {
             ("reward_mode", "iscore_loss"),
             ("prior_mode", "flat"),
             ("reward_transform", "delta"),
+        ),
+    ),
+    # The forecast bandit with the two reward fixes (docs/forecast_suite.md,
+    # "Fixed bandit"): warmup rewards kept out of the pooled noise and prior,
+    # and each burst credited against a trend through earlier bursts instead
+    # of the previous burst. Same probe and bursts as bandit_forecast.
+    "bandit_level": Arm(
+        name="bandit_level",
+        label="Bandit (trend-adjusted reward, warmup kept out of noise)",
+        flags=(
+            "--mask-strategy",
+            "bandit",
+            "--reward-mode",
+            "forecast_loss",
+            *FIXED_BANDIT_FLAGS,
+        ),
+        expect=(
+            ("mask_strategy", "bandit"),
+            ("reward_mode", "forecast_loss"),
+            ("prior_mode", "flat"),
+            ("reward_transform", "level"),
+            ("pool_after_warmup", True),
+            ("discount", FIXED_BANDIT_DISCOUNT),
         ),
     ),
 }

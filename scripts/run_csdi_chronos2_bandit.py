@@ -509,6 +509,8 @@ def run(args) -> dict:
             noise=float(args.bandit_noise),
             auto_noise=bool(args.auto_noise),
             reward_transform=args.reward_transform,
+            trend_window=int(args.trend_window),
+            pool_after_warmup=bool(args.pool_after_warmup),
         )
         train_mask_sampler = controller.sampler
     elif args.mask_strategy == "even_mix":
@@ -734,6 +736,9 @@ def run(args) -> dict:
         "bandit_noise": float(args.bandit_noise),
         "auto_noise": bool(args.auto_noise),
         "reward_transform": args.reward_transform,
+        "trend_window": int(args.trend_window),
+        "pool_after_warmup": bool(args.pool_after_warmup),
+        "discount": float(args.discount),
     }
     if forecast_probe is not None:
         results["ssl_masks"]["forecast_probe"] = {
@@ -1773,7 +1778,24 @@ def parse_args(argv=None):
         default="none",
         help=(
             "'delta' credits each burst with the change in its score since the "
-            "previous burst, removing the training-progress trend"
+            "previous burst, removing the training-progress trend; 'level' credits "
+            "how far its score lands above a straight-line trend through the "
+            "previous --trend-window bursts (earlier bursts only)"
+        ),
+    )
+    parser.add_argument(
+        "--trend-window",
+        type=int,
+        default=8,
+        help="Earlier bursts in the --reward-transform level trend (default 8)",
+    )
+    parser.add_argument(
+        "--pool-after-warmup",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help=(
+            "Keep warmup rewards out of the pooled prior mean and --auto-noise "
+            "variance (default off, which reproduces earlier runs)"
         ),
     )
     parser.add_argument(
@@ -1883,11 +1905,16 @@ def parse_args(argv=None):
         parser.error("--iscore-lags must be comma-separated integers")
     if not iscore_lags or min(iscore_lags) < 0:
         parser.error("--iscore-lags must be nonempty nonnegative integers")
-    if ours.reward_transform == "delta" and ours.reward_mode in (
+    if ours.reward_transform in ("delta", "level") and ours.reward_mode in (
         "grad_alignment",
         "probe_progress",
     ):
-        parser.error(f"--reward-transform delta is meaningless for {ours.reward_mode}")
+        parser.error(
+            f"--reward-transform {ours.reward_transform} is meaningless for "
+            f"{ours.reward_mode}"
+        )
+    if ours.trend_window < 2:
+        parser.error("--trend-window must be at least 2")
     if not 0.0 < ours.fixed_rate < 1.0:
         parser.error("--fixed-rate must be in (0, 1)")
     if ours.ssl_min_conditioning_frac is not None and not (

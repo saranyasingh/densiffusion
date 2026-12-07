@@ -308,6 +308,41 @@ the score's forests, so a job is slower than the forecast bandit; the longer
 timeout is for the pilot, which measures it. It keeps `--auto-noise`, so it has
 the same noise problem as the forecast bandit (see "Known problem" above).
 
+### Fixed bandit
+
+`bandit_level` is the suite's forecast bandit with two fixes to its reward and
+noise, found in the 20-seed logs (see [forecast_suite_results.md](forecast_suite_results.md)):
+
+- `--pool-after-warmup`: warmup rewards no longer feed the pooled prior mean or
+  the `--auto-noise` variance. The first warmup reward (the drop from an
+  untrained model, median about 2.8) kept the Thompson noise around 0.1 to the
+  end of training, about 25 times the spread between family means.
+- `--reward-transform level --trend-window 8`: each burst is credited with how
+  far its score lands above a straight line through the previous 8 burst
+  scores (all arms, warmup included, never the current burst), extrapolated to
+  this burst. The `delta` reward subtracted the previous burst's own
+  measurement, so back-to-back rewards correlated at about -0.5 and each
+  burst's jitter was credited to the next arm.
+
+The discount stays at 0.95 (`FIXED_BANDIT_DISCOUNT` in `forecast_suite.py`) so
+the two fixes are tested alone. Replaying the 18 logged seeds through the new
+code: the Thompson SD falls from about 0.09 to 0.007, now the size of the gap
+between family means, and the final pick probabilities move off 1/5 (top
+family about 0.30 per seed), but the top family differs between seeds.
+Expect a bandit that commits, not necessarily to the same family each seed.
+
+Run it with the fixed-family check, so both share one commit:
+
+```bash
+uv run --with modal modal run --detach --env Densiffusion \
+    scripts/modal_forecast_suite.py::main --run-name fixed_bandit_family_l4 \
+    --arms family_bernoulli,family_uniform,family_gap,family_historical,family_mix,bandit_level \
+    --seeds 0-2 --extra csdi_even_mix_seed0 --no-analyze
+```
+
+The analysis script covers `bandit_forecast` vs even mix only, so this run is
+analyzed by hand.
+
 ### How the Modal side works
 
 - **Image** (`debian_slim`, Python 3.12): torch, numpy, scipy, pandas,
