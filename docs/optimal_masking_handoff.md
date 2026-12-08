@@ -63,6 +63,14 @@ Rules given during the session:
    count as new. Something new is needed.
 6. The team's rule for a win, from `docs/forecast_suite.md`: at least 2%
    better in every paired seed.
+7. Later: run CSDI with the metrics of the CSDI paper
+   ([arXiv:2107.03502](https://arxiv.org/abs/2107.03502)) on the data sets
+   that paper uses (solar, electricity, traffic, taxi, wiki), and measure
+   both CRPS and coherence. Coherence was defined by an example: two nearby
+   sensors that spike together or stay low together, each with probability
+   one half. Fills that give each sensor the right 50% and put both high in
+   only 25% of the draws are right cell by cell and wrong together. The check
+   is to measure whether that happens in these results.
 
 ## 3. What was done, in order
 
@@ -123,6 +131,19 @@ Each step names where it is written up and where its evidence is.
     measurements read the dense series. They explain; they steer nothing.
 18. **Collected the evidence** in `densiffusion_results/optimal_masking/` and
     wrote `check_numbers.py`.
+19. **Ran CSDI on the five data sets of the CSDI paper, with the paper's
+    metrics, and measured whether the fills move together** (rule 7; section
+    5.7 here, write-up 2.10). New for this: `scripts/prepare_gluonts.py`
+    (the data), `densiffusion/joint_scores.py` (the metrics of the paper and
+    the scores that see dependence), `--joint` and `--save-draws` in the lab,
+    `--paper` in `scripts/compare_samplers.py`, and
+    `scripts/cluster/csdi_paper_datasets.sbatch` for a run at the paper's
+    model size on a GPU cluster. IN PROGRESS: the runs are not finished and
+    the two results sections named here are not written yet.
+20. **Added a grouping that never parts two cells of one time step**
+    (`--group-mode spans` in the lab, `mode="spans"` in the sampler), after
+    step 19 showed where the default grouping parts them. It is not the
+    default.
 
 ## 4. The proposal
 
@@ -595,6 +616,49 @@ Each of these was a choice. A reviewer may disagree with any of them.
     the dense series. No setting of the method was chosen with them. They ran
     on one or two checkpoints per architecture, with two draws (the test with
     common random numbers) or eight (the two CRPS tests on CSDI).
+
+**The data sets and metrics of the CSDI paper (write-up 2.10)**
+
+30. The paper uses its five sets for **forecasting**. Here they are used for
+    the task of this repository: a sparse copy is made with the lab's mask
+    (decision 3), the model is trained on the sparse copy, and its missing
+    cells are filled. Rule 7 was read this way because the method under test
+    is an imputation sampler. The numbers are not comparable with the tables
+    of the paper.
+31. **Eight series per data set**: the first eight of the 20 with the largest
+    variance, the rule of `scripts/prepare_electricity.py`. For wiki the
+    rule was changed to the largest interquartile range, after looking at the
+    series: the variance rule picks pages whose variance is one day's spike.
+    That choice was made on the data before any model was trained.
+32. **The small lab model** (decision 7), not the paper's (about 415,000
+    parameters, 50 to 300 epochs), and **16 draws** where the paper has 100.
+    The job script for the cluster runs the paper's model size and 100 draws.
+33. Training windows start at every step (`--stride 1`), because these
+    series are 4 to 29 times shorter than the LSTNet electricity series.
+34. Scores are over **every window of the series**, 24 steps apart (taxi,
+    wiki) or 48 (the others), not over the last 15%: that split would hold 2
+    windows for wiki and 6 for taxi. The series includes the stretch the
+    model was trained on.
+    The scored cells are missing in the sparse copy, so no model has seen
+    their values, but it has seen the observed cells around them.
+35. Taxi comes as a training month (January 2015) and a test month a year
+    later. The training month is used, as the longer continuous stretch.
+    Solar and traffic are shorter in the GluonTS archives than Table 6 of
+    the paper says. 19 of the 370 electricity series start later than the
+    others and are left out.
+36. The **metrics of the paper** are computed in the units of the data, as
+    the paper does for these sets, and with its 19 quantile levels. The
+    scores of sums, windows and pairs are computed on normalised values, so
+    that every channel weighs the same.
+37. **"Same side"** is the reading of dependence that was added for rule 7:
+    how often two cells are on the same side of their own median draws, in
+    the draws and for the truth. It was chosen because it is the quantity of
+    the example in rule 7. It needs no model of the dependence. Its weakness:
+    the truth's share depends on the medians, so it is read against the
+    other sampler's and not on its own.
+38. The grouping `spans` was written after the results of the default
+    grouping were seen. No result before step 20 uses it, and the default
+    did not change.
 
 ## 9. How to check
 

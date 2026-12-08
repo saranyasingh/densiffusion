@@ -363,7 +363,8 @@ and `--groups 3` in the lab.
    The default keeps every gap (a run of missing steps in a channel) in one
    group, and gaps that start at the same time share a group, so a block that
    is missing in all channels is filled in one piece. `cells` assigns every
-   cell at random.
+   cell at random. `spans` keeps all cells that are missing at one time step
+   in one group (section 2.10).
 2. For each group, run the usual reverse diffusion for its cells. At every
    step the other missing cells are shown the way training showed natural
    gaps: zeros for a zero-fill model, scaled noise for a noise-fill model.
@@ -1792,3 +1793,42 @@ trained with. A checkpoint trained before this change needs
 changed. For a noise-fill checkpoint, `--sampling-groups 3
 --sampling-group-below 30` is the cheaper variant (the index refers to the
 checkpoint's own number of diffusion steps; 30 of 50 here).
+
+The data sets and metrics of the CSDI paper (section 2.10). The five sets
+(each archive is downloaded once; wiki takes the pages by interquartile
+range):
+
+    for d in solar electricity traffic taxi; do
+        uv run python scripts/prepare_gluonts.py --dataset $d --output data/gluonts_$d.npz
+    done
+    uv run python scripts/prepare_gluonts.py --dataset wiki --selection iqr \
+        --output data/gluonts_wiki.npz
+
+One model of section 2.10, and its fills scored with both samplers. `--joint`
+adds the metrics of the paper, the scores of sums, windows and pairs, and the
+controls (`<split>_joint` in the output). `--save-draws` keeps the draws, so
+that further scores need no sampling. Taxi and wiki use `--eval-stride 24`,
+and `--group-mode spans` is the grouping that never parts two cells of one
+time step:
+
+    uv run python scripts/run_mask_design_lab.py --data data/gluonts_solar.npz \
+        --policy even_mix --fill noise --seed 0 --stride 1 --eval-stride 48 \
+        --proxy-only --save-model outputs/lab/solar_noise_s0.pt
+    uv run python scripts/run_mask_design_lab.py --data data/gluonts_solar.npz \
+        --policy even_mix --fill noise --seed 0 --stride 1 --eval-stride 48 \
+        --load-model outputs/lab/solar_noise_s0.pt --whole-series --n-samples 16 \
+        --groups 3 --group-mode runs --joint --save-draws outputs/lab/solar_noise_s0.npz \
+        --out outputs/lab/solar_noise_s0.json
+
+Two runs of the suite scored with the same metrics (`--dense` reads the dense
+series, for a benchmark):
+
+    uv run python scripts/compare_samplers.py outputs/one_shot outputs/grouped \
+        --dense --paper
+
+At the model size of the paper on a GPU cluster, one job per data set, fill
+and seed. The script trains, samples both ways from the one checkpoint and
+writes `comparison.txt`; its header has the setup and the options:
+
+    DATASET=solar sbatch scripts/cluster/csdi_paper_datasets.sbatch
+    DATASET=taxi FILL=noise SEED=1 sbatch scripts/cluster/csdi_paper_datasets.sbatch
