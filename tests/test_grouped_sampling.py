@@ -6,6 +6,7 @@ torch = pytest.importorskip("torch")
 from densiffusion.grouped_sampling import (  # noqa: E402
     GroupedDDPMSampler,
     group_labels,
+    paired_score_change,
 )
 from densiffusion.pipeline import impute  # noqa: E402
 from densiffusion.training import TrainingConfig  # noqa: E402
@@ -270,3 +271,40 @@ def test_grouped_sampler_rejects_what_it_cannot_do():
         sampler.sample(
             values, factor=2, n_samples=1, dt=1.0, rng=np.random.default_rng(0)
         )
+
+
+def test_paired_score_change_is_the_ratio_of_the_totals():
+    rng = np.random.default_rng(0)
+    first = rng.gamma(4.0, 1.0, size=40)
+    second = first * 0.9 + rng.normal(0.0, 0.3, size=40)
+    out = paired_score_change(first, second)
+    assert out["change"] == pytest.approx(second.sum() / first.sum() - 1)
+    assert out["n_windows"] == 40
+    assert out["z"] == pytest.approx(out["change"] / out["standard_error"])
+
+    # An exact ratio leaves no residual, and windows without a scored cell
+    # do not count.
+    exact = paired_score_change(
+        np.concatenate((first, np.zeros(5))), np.concatenate((0.8 * first, np.zeros(5)))
+    )
+    assert exact["change"] == pytest.approx(-0.2)
+    assert exact["standard_error"] == pytest.approx(0.0, abs=1e-12)
+    assert exact["n_windows"] == 40
+
+
+def test_paired_score_change_interval_covers_the_true_change():
+    rng = np.random.default_rng(1)
+    trials, hits = 400, 0
+    for _ in range(trials):
+        first = rng.gamma(4.0, 1.0, size=60)
+        second = first * 0.95 + rng.normal(0.0, 0.5, size=60)
+        out = paired_score_change(first, second)
+        hits += abs(out["change"] + 0.05) < 1.96 * out["standard_error"]
+    assert 0.91 < hits / trials < 0.99
+
+
+def test_paired_score_change_rejects_what_it_cannot_compare():
+    with pytest.raises(ValueError, match="one total per window"):
+        paired_score_change(np.ones(3), np.ones(4))
+    with pytest.raises(ValueError, match="two or more scored windows"):
+        paired_score_change(np.array([1.0, 0.0]), np.array([2.0, 0.0]))

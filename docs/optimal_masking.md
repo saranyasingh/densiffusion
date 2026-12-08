@@ -34,12 +34,27 @@ sampling lowers CRPS in 6 of 6 models, by 3.5% to 13.3%, and by 1.2% to 11.4%
 at equal cost and 16 draws (section 2.6). For a model that came out well,
 about 4% to 8% at the same number of draws is the realistic expectation.
 
-**Where it does not help (section 2.7).** On a second data set, LSTNet
-traffic, grouped sampling changes CRPS by +4.1%, -0.1%, +6.8% and -1.1% in
-four small models: no gain, and a loss in two. The noise fill makes no
-difference there either. The gain is established for the electricity
-benchmark and not as a general property of the method. Why the two data sets
-differ is not established.
+**Where it does next to nothing (section 2.7).** On a second data set,
+LSTNet traffic, four small models were scored over the whole series. Grouped
+sampling changes CRPS by -0.6% ± 1.2, -0.5% ± 1.3, +0.3% ± 1.3 and -3.3% ±
+1.3 at the same number of draws, and at equal cost none of the four is ahead
+of one-shot sampling. The noise fill makes no difference there either. The
+gain is established for the electricity benchmark and not as a general
+property of the method. Why the two data sets differ is not established.
+
+**How to choose without dense data (section 2.8).** Hide some observed cells
+in gaps shaped like the real ones, fill them with both samplers from the same
+checkpoint, and compare the scores on the hidden cells. No dense value is
+read. The comparison is exact for a thinned copy of the task and has a
+standard error (Proposition 6). The suite already computes the score, as
+`ssl_all_csdi_crps`. On electricity it falls by 5% to 33% with grouped
+sampling in 9 of 9 checkpoint comparisons, where the true score falls by 8%
+to 31%. On traffic it does not move for the three models whose true score
+does not move (-0.4% ± 1.3, +1.1% ± 1.2, -0.4% ± 1.2), and it reads -2.5% ±
+1.3 for the fourth. Two conditions matter. The hidden cells have to be drawn
+from the gap pattern: drawn from the training mix they gave the wrong sign
+for 2 of 7 models. And the check needs the whole series: on the validation
+split alone its error is 2.5 to 5.3 points.
 
 **What it costs (section 2.5).** Three sampling passes for a draw. For
 noise-fill models, grouping only at the low-noise steps
@@ -90,9 +105,12 @@ vacuous at this data length).
 
 **What to change:**
 
-1. On the electricity benchmark, sample with `--sampling-groups 3`. It works
-   on existing checkpoints. On other data compare the two samplers first: it
-   did not help on traffic.
+1. Choose the sampler per data set with the check of section 2.8: run the
+   imputation from one checkpoint with `--sampling-groups 1` and with
+   `--sampling-groups 3`, and use grouped sampling if `ssl_all_csdi_crps` is
+   more than 2% lower. No retraining is needed. On the electricity benchmark
+   that is grouped sampling. On traffic the lab's version of the check keeps
+   one-shot sampling for all four models.
 2. Consider training with `--unavailable-fill noise`: better in 8 of 10
    paired seeds, 4% and 6% worse in the other two. For those models
    `--sampling-groups 3 --sampling-group-below 30` is the cheaper sampler.
@@ -361,6 +379,11 @@ towards the test pattern, which is what the arms, the bandit and section 3
 all try. Grouped sampling goes the other way: it splits the test task into
 pieces that already lie inside the training distribution.
 
+Whether the pieces are filled better than the whole is an empirical matter,
+because the network is not exact. They are on the electricity benchmark
+(sections 2.4 to 2.6). They are not on a second data set (section 2.7).
+Section 2.8 gives a check that decides it from the sparse series alone.
+
 ### 2.4 Results
 
 Even mix on the benchmark with the drifting block (lab setup of section 5.1;
@@ -547,8 +570,10 @@ LSTNet traffic: hourly road occupancy, 17,544 hours
 (`scripts/prepare_traffic.py`). The channels are the first eight of the 20
 sensors with the largest variance, chosen the way
 `scripts/prepare_electricity.py` chooses clients. The mask, the small model
-and every setting are those of section 5.1. 3,969 scored cells; the
-straight-line fill has absolute error 0.762.
+and every setting are those of section 5.1. The test split has 3,969 scored
+cells, and the straight-line fill has absolute error 0.762 there.
+
+Test split, eight draws:
 
 | Model | Seed | One-shot | Grouped | Change | Median fill | Equal cost, 16 draws |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -557,9 +582,27 @@ straight-line fill has absolute error 0.762.
 | Current inputs, groups at every step | 0 | 0.3203 | 0.3420 | +6.8% | +5.6% | +11.1% |
 | Current inputs, groups at every step | 1 | 0.3487 | 0.3449 | -1.1% | -1.4% | +2.1% |
 
-- Grouped sampling does not help on this data set. The change in CRPS is
-  +4.1%, -0.1%, +6.8% and -1.1%: no model gains 2%, and 2 lose 4.1% to 6.8%.
-  At equal cost and 16 draws the change is +7.2%, +2.6%, +11.1% and +2.1%.
+Whole series, four draws:
+
+| Model | Seed | One-shot | Grouped | Change | Median fill | Equal cost, 16 draws |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Noise fill, groups below step 30 | 0 | 0.3113 | 0.3093 | -0.6% ± 1.2 | -0.5% | +3.4% |
+| Noise fill, groups below step 30 | 1 | 0.3208 | 0.3191 | -0.5% ± 1.3 | -0.8% | +3.0% |
+| Current inputs, groups at every step | 0 | 0.3108 | 0.3117 | +0.3% ± 1.3 | -0.0% | +5.7% |
+| Current inputs, groups at every step | 1 | 0.3264 | 0.3157 | -3.3% ± 1.3 | -3.5% | +0.6% |
+
+- On the test split (first table) no model gains 2%: the change in CRPS is
+  +4.1%, -0.1%, +6.8% and -1.1%. At equal cost and 16 draws it is +7.2%,
+  +2.6%, +11.1% and +2.1%.
+- The test split is too small to say more (36 windows). Sampling the
+  noise-fill models again with other random numbers gives 0.3365 and 0.3351 in
+  one shot, against 0.3215 and 0.3417 above: sampling noise alone is about 5%.
+  Grouping at every step changes CRPS by -3.1% and -2.9% in those runs.
+- Over the whole series (second table: 243 windows, all missing cells in the
+  middle day of each window, 26,608 cells; the error is the paired standard
+  error of section 2.8, in points) 3 of the 4 models do not differ from zero
+  by two standard errors, and 1 gains 3.3% ± 1.3. At equal cost and 16 draws
+  no model is ahead of one-shot sampling: +3.4%, +3.0%, +5.7% and +0.6%.
 - The noise fill makes no difference either: +0.4% and -2.0% against the
   current inputs in one shot (seeds 0 and 1). The zero-fill models did not
   come out badly here.
@@ -569,6 +612,173 @@ straight-line fill has absolute error 0.762.
   models on electricity. The gain of sections 2.4 to 2.6 is therefore
   established for the electricity benchmark and not as a property of the
   method on any data.
+
+### 2.8 Choosing the sampler without dense data
+
+Grouped sampling helps on one data set and does next to nothing on the other
+(section 2.7), so the sampler has to be chosen per data set, and the choice
+cannot use a dense value. It does not need one. Hide some of the observed
+cells, fill them with both samplers, and score both on the hidden cells. Every
+number in that comparison comes from the sparse series.
+
+**Proposition 6 (what the held-out comparison measures).** Let the observed
+set `O` be independent of `x`, as in Lemma 1. Hide a set `S ⊂ O` chosen from
+the mask alone, give a sampler the cells `O \ S`, and score its draws on `S`.
+
+(a) The score is a function of the observed values alone.
+
+(b) Its expectation is the dense-truth score of that sampler on the tasks `(O
+\ S, t)` with `t` in `S`. This is the self-supervised risk `R_π` of section
+3.1, with the sampler in place of `f` and the hiding rule in place of the
+policy. The real risk `R*` has the tasks `(O, t)` with `t` missing. The two
+differ in the pattern and in nothing else.
+
+(c) Score two samplers on the same hidden cells of `n` independent windows,
+with per-window totals `a_i` and `b_i`, and let
+
+    D = Σ (b_i − a_i) / Σ a_i,      se² = n/(n − 1) · Σ (b_i − a_i − D a_i)² / (Σ a_i)².
+
+`D` estimates the relative change `Δ` of the risk in (b) from the first
+sampler to the second, and `(D − Δ) / se` is asymptotically standard normal.
+Taking the second sampler only when `D + 2 se < 0` therefore picks a sampler
+that is worse on the tasks of (b) with a probability of about 2.5% at most.
+
+*Proof.* (a) holds by construction. (b) is Lemma 1: given `(O, S)`, `x` still
+has its marginal law. (c) is the central limit theorem for a ratio of means. ∎
+
+So the comparison is exact for a thinned copy of the task, and it comes with
+an error bar small enough to act on, which the kappa proxy of section 3.2 does
+not have. What it leaves open is the step from `R_π` to `R*`: hiding makes the
+gaps longer and more numerous, and section 3 shows that no weighting closes
+that gap here. That the *sign* of the change carries over from the thinned
+task to the real one is therefore not proved. It is checked below. Two choices
+keep the two tasks close: hide with the series' own gap pattern, so that the
+hidden cells sit in gaps shaped like the real ones, and do not hide more than
+needed.
+
+**The suite runner already computes this score.** `ssl_all_csdi_crps` hides
+20% to 25% of the observed cells of the whole series with shifted copies of
+its own gaps (18,002 to 22,112 cells, depending on the seed) and scores them.
+The same checkpoint sampled twice, eight channels, four draws (section 5.6);
+the true change is that of `base_all_csdi_crps`, which reads the dense series:
+
+| Checkpoint | Groups at | Held-out, one-shot | Held-out, grouped | Held-out change | True change |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Current inputs, seed 0 | every step | 0.2777 | 0.2312 | -16.7% | -14.0% |
+| Current inputs, seed 1 | every step | 0.3649 | 0.2444 | -33.0% | -30.6% |
+| Current inputs, seed 2 | every step | 0.2281 | 0.2092 | -8.3% | -9.6% |
+| Noise fill, seed 0 | every step | 0.2295 | 0.2172 | -5.4% | -7.9% |
+| Noise fill, seed 1 | every step | 0.2364 | 0.2222 | -6.0% | -9.0% |
+| Noise fill, seed 2 | every step | 0.2282 | 0.2141 | -6.2% | -10.7% |
+| Noise fill, seed 0 | below step 30 | 0.2295 | 0.2164 | -5.7% | -7.9% |
+| Noise fill, seed 1 | below step 30 | 0.2364 | 0.2218 | -6.2% | -8.6% |
+| Noise fill, seed 2 | below step 30 | 0.2282 | 0.2145 | -6.0% | -8.9% |
+
+The held-out change has the sign of the true change in 9 of 9 rows and gives
+the same decision at the 2% threshold in 9. It is within 4.5 points of the
+true change everywhere and understates the gain of the noise-fill checkpoints
+by 2.1 to 4.5 points.
+
+**The lab, on both data sets.** `--ssl-sampled` does the same on the
+validation split (the 15% of the series before the test split), with the
+hidden cells drawn either from the even mix of training masks or from the gap
+pattern alone (`--ssl-arm historical`). Noise-fill models are sampled with
+groups below step 30 and current-input models with groups at every step, as in
+sections 2.4 to 2.7. The gap pattern is one shifted copy of the real gaps and
+hides 56% to 59% of the observed cells, more than the suite does. Change in
+CRPS, grouped against one-shot:
+
+| Model | Hidden with the even mix | Hidden with the gap pattern | True change, test split |
+| --- | ---: | ---: | ---: |
+| Electricity, small, noise fill, seed 0 | +3.1% | -8.2% | -4.8% |
+| Electricity, small, noise fill, seed 1 | -5.5% | -12.0% | -16.3% |
+| Electricity, small, noise fill, seed 2 | +1.5% | -3.1% | -5.4% |
+| Electricity, small, noise fill, seed 3 | -0.7% | -8.1% | -6.6% |
+| Electricity, small, noise fill, seed 4 | -3.4% | -8.7% | -11.4% |
+| Electricity, small, current inputs, seed 3 | -28.9% | -34.1% | -32.9% |
+| Electricity, small, current inputs, seed 4 | -28.3% | -37.5% | -30.9% |
+| Electricity, small, 6,000 steps, noise fill | not run | -7.3% | -5.5% |
+| Electricity, full size, noise fill, seed 0 | not run | -5.2% | -7.9% |
+| Electricity, full size, current inputs, seed 1 | not run | -17.2% | -13.3% |
+| Traffic, small, noise fill, seed 0 | +7.8% | +2.4% | +4.1% |
+| Traffic, small, noise fill, seed 1 | not run | +5.7% | -0.1% |
+| Traffic, small, current inputs, seed 0 | +6.6% | +2.5% | +6.8% |
+| Traffic, small, current inputs, seed 1 | not run | -0.6% | -1.1% |
+
+Over the whole series, hidden with the gap pattern, four draws, with the
+paired standard error in points. For traffic the true change is over all
+missing cells in the middle day of every window and reads the dense series.
+The electricity runs are dense-free only and take every other window:
+
+| Model | Windows | Held-out cells | Held-out change | True change |
+| --- | ---: | ---: | ---: | ---: |
+| Electricity, small, noise fill, seed 0 | 183 | 26,459 | -5.1% ± 1.8 | -4.8% (test split) |
+| Electricity, small, noise fill, seed 2 | 183 | 26,459 | -5.7% ± 2.1 | -5.4% (test split) |
+| Traffic, small, noise fill, seed 0 | 243 | 33,647 | -0.4% ± 1.3 | -0.6% ± 1.2 |
+| Traffic, small, noise fill, seed 1 | 243 | 33,647 | +1.1% ± 1.2 | -0.5% ± 1.3 |
+| Traffic, small, current inputs, seed 0 | 243 | 33,647 | -0.4% ± 1.2 | +0.3% ± 1.3 |
+| Traffic, small, current inputs, seed 1 | 243 | 33,647 | -2.5% ± 1.3 | -3.3% ± 1.3 |
+
+- **Hide with the gap pattern.** With the even mix the held-out change is 3 to
+  11 points above the true change on electricity and has the wrong sign in 2
+  of the 7 models. The even mix draws scattered single cells in two of its
+  five arms, and those are not the cells the task asks for. With the gap
+  pattern the held-out change is within 7 points of the true change and gives
+  the same decision at the 2% threshold in 10 of 10 electricity models and 4
+  of 4 traffic models. This is Proposition 6 (b) at work: the pattern is the
+  only thing that separates the two tasks.
+- **Use the whole series.** On the 54 validation windows the paired standard
+  error of Proposition 6 (c) is 2.5 to 5.3 points (recorded for 6 of the
+  models). That is enough for the current-input models and not for the
+  noise-fill models, whose held-out change of -8.1% to -3.1% is 0.8 to 3.3
+  standard errors from zero. The check needs no dense value, so nothing
+  confines it to the validation split. The suite's `ssl_all_csdi_crps` already
+  covers the whole series, and `--whole-series` does the same in the lab.
+- **The check and the dense series agree on both data sets.** Electricity, the
+  two noise-fill models with the smallest true gain: the held-out change is
+  -5.1% ± 1.8 and -5.7% ± 2.1, which is 2.8 and 2.7 standard errors below
+  zero, against a true change of -4.8% and -5.4% on the test split. Traffic:
+  for 3 of the 4 models neither the true change (-0.6% ± 1.2, -0.5% ± 1.3 and
+  +0.3% ± 1.3) nor the held-out change (-0.4% ± 1.3, +1.1% ± 1.2 and -0.4% ±
+  1.2) differs from zero. For the other the true change is -3.3% ± 1.3 and the
+  held-out change -2.5% ± 1.3: a small gain, which the check sees at 1.9
+  standard errors.
+
+Inside and outside the stretch of the series that the network was trained on:
+
+| Model | Held-out, training stretch | Held-out, rest | True, training stretch | True, rest |
+| --- | ---: | ---: | ---: | ---: |
+| Electricity, small, noise fill, seed 0 | -7.0% ± 2.4 | -1.1% ± 2.4 | not run | not run |
+| Electricity, small, noise fill, seed 2 | -6.2% ± 2.9 | -4.7% ± 2.8 | not run | not run |
+| Traffic, small, noise fill, seed 0 | -0.7% ± 1.5 | +0.4% ± 2.3 | -1.8% ± 1.5 | +2.0% ± 1.9 |
+| Traffic, small, noise fill, seed 1 | +2.4% ± 1.5 | -1.9% ± 1.8 | -1.8% ± 1.6 | +2.5% ± 2.0 |
+| Traffic, small, current inputs, seed 0 | -0.1% ± 1.4 | -1.0% ± 2.7 | +0.3% ± 1.7 | +0.2% ± 2.2 |
+| Traffic, small, current inputs, seed 1 | -1.9% ± 1.7 | -3.9% ± 2.1 | -4.3% ± 1.6 | -0.9% ± 2.3 |
+
+- **The training stretch.** The whole series includes the 70% the network was
+  trained on. It has seen the hidden values there as training targets, so both
+  samplers score too well on that stretch, and only their comparison is used.
+  The table above splits the whole-series changes. With the four traffic
+  models pooled window by window, the true change is -1.9% ± 1.2 inside the
+  training stretch and +1.0% ± 1.4 outside it (-1.1% ± 0.9 over the whole
+  series). The difference of 2.9 points ± 1.8 is an indication that grouping
+  looks a little better on windows the network was trained on. It is not
+  established. On electricity the gain does not depend on it: the test split
+  lies outside the training stretch (sections 2.4 and 5.6). Outside the
+  stretch the check has fewer windows and wider errors, as the table shows.
+  Where the series is long enough for both, the windows outside the training
+  stretch are the safer ones to read.
+- **The rule.** From one checkpoint, sample held-out observed cells of the
+  whole series with both samplers, hidden with the gap pattern. Take grouped
+  sampling when it lowers the held-out score by more than two standard errors;
+  in the suite, which prints no standard error, by more than the 2% of the
+  team rule. Otherwise keep one-shot sampling, which is cheaper. On the runs
+  above the rule takes grouped sampling in 9 of 9 checkpoint comparisons of
+  the suite on electricity and in 2 of 2 lab models there, and keeps one-shot
+  sampling for 4 of the 4 traffic models. The dense series supports the choice
+  on electricity every time. On traffic it shows no change for 3 models and,
+  for the other, a gain that does not pay for three sampling passes (+0.6% at
+  equal cost and 16 draws, section 2.7).
 
 ## 3. What "optimal masking" means when the training data are sparse
 
@@ -946,7 +1156,9 @@ a loss evaluated the way training evaluates it. A reward or a model-selection
 score should be computed by sampling, as the test is. The `ssl_impute_loss`
 reward and the suite's `ssl_*_csdi_crps` already are. A dense-free score can
 find a large fault. It cannot rank mask policies that differ by a few percent,
-and it favours the policy whose tasks it was built from.
+and it favours the policy whose tasks it was built from. Choosing between two
+samplers for one model is an easier question, because the two are compared
+cell by cell on the same hidden cells. Section 2.8 does that.
 
 ### 5.6 The suite runner
 
@@ -956,7 +1168,7 @@ training loop, its own sampler and its own scores (`--mask-strategy even_mix
 first eight channels, the 13-hour block, hidden size 32, two layers, 42 epochs
 (2,016 steps), four draws. `base_*` scores the missing cells against the
 dense series (`test` is the last 15% of the series, `all` the whole of it).
-`ssl_test` scores held-out observed cells and needs no dense data. The median
+`ssl_test` and `ssl_all` score held-out observed cells and need no dense data. The median
 fill is the per-cell median of the four draws, scored on all missing cells.
 CRPS or absolute error, change against the current pipeline in brackets:
 
@@ -966,14 +1178,17 @@ CRPS or absolute error, change against the current pipeline in brackets:
 | 0 | `base_all_csdi_crps` | 0.7435 | 0.2726 | 0.2345 (-14.0%) | 0.2456 (-9.9%) | 0.2261 (-17.1%) |
 | 0 | median fill, absolute error | 0.7435 | 0.3456 | 0.2972 (-14.0%) | 0.3119 (-9.7%) | 0.2868 (-17.0%) |
 | 0 | `ssl_test_csdi_crps` | 0.5105 | 0.3221 | 0.2790 (-13.4%) | 0.2563 (-20.4%) | 0.2529 (-21.5%) |
+| 0 | `ssl_all_csdi_crps` | 0.5142 | 0.2777 | 0.2312 (-16.7%) | 0.2295 (-17.3%) | 0.2172 (-21.8%) |
 | 1 | `base_test_csdi_crps` | 0.7718 | 0.4232 | 0.2885 (-31.8%) | 0.2758 (-34.8%) | 0.2516 (-40.5%) |
 | 1 | `base_all_csdi_crps` | 0.7504 | 0.3890 | 0.2701 (-30.6%) | 0.2508 (-35.5%) | 0.2281 (-41.4%) |
 | 1 | median fill, absolute error | 0.7504 | 0.4825 | 0.3394 (-29.6%) | 0.3176 (-34.2%) | 0.2883 (-40.3%) |
 | 1 | `ssl_test_csdi_crps` | 0.4974 | 0.3762 | 0.2801 (-25.5%) | 0.2569 (-31.7%) | 0.2595 (-31.0%) |
+| 1 | `ssl_all_csdi_crps` | 0.5046 | 0.3649 | 0.2444 (-33.0%) | 0.2364 (-35.2%) | 0.2222 (-39.1%) |
 | 2 | `base_test_csdi_crps` | 0.7600 | 0.2655 | 0.2431 (-8.4%) | 0.2760 (+4.0%) | 0.2468 (-7.0%) |
 | 2 | `base_all_csdi_crps` | 0.7649 | 0.2378 | 0.2150 (-9.6%) | 0.2503 (+5.3%) | 0.2235 (-6.0%) |
 | 2 | median fill, absolute error | 0.7649 | 0.3022 | 0.2728 (-9.7%) | 0.3152 (+4.3%) | 0.2811 (-7.0%) |
 | 2 | `ssl_test_csdi_crps` | 0.4813 | 0.2482 | 0.2315 (-6.7%) | 0.2376 (-4.3%) | 0.2276 (-8.3%) |
+| 2 | `ssl_all_csdi_crps` | 0.5122 | 0.2281 | 0.2092 (-8.3%) | 0.2282 (+0.0%) | 0.2141 (-6.1%) |
 
 "Current + grouped" loads the checkpoint of the "Current" column and changes
 nothing but `--sampling-groups 3`; "Noise fill + grouped" does the same with
@@ -988,12 +1203,16 @@ the noise-fill checkpoint.
 - **The median fill**, which is the series Chronos-2 reads, has 9.7% to 29.6%
   less absolute error. The gain is in the centre of the draws and not only in
   their spread.
-- **Without dense data.** On the current checkpoints `ssl_test_csdi_crps`
-  falls by 6.7% to 25.5%, so there the change can be seen from the sparse
-  series alone. On the noise-fill checkpoints it changes by -1.3%, +1.0% and
-  -4.2% while the true score changes by -5.7%, -8.8% and -10.6%: the
-  dense-free score sees the large effect and much less of the smaller one, as
-  in section 5.5.
+- **Without dense data.** `ssl_all_csdi_crps` scores held-out observed cells
+  over the whole series and needs no dense value. Grouped sampling changes it
+  by -16.7%, -33.0% and -8.3% on the current checkpoints, where the true
+  `base_all_csdi_crps` changes by -14.0%, -30.6% and -9.6%, and by -5.4%,
+  -6.0% and -6.2% on the noise-fill checkpoints, where the true score changes
+  by -7.9%, -9.0% and -10.7%. It has the sign of the true change in 6 of 6
+  checkpoints and a similar size, so the choice between the two samplers can
+  be made from the sparse series (section 2.8). `ssl_test_csdi_crps` covers
+  the last 15% of the series and is noisier: -13.4%, -25.5% and -6.7% on the
+  current checkpoints, and -1.3%, +1.0% and -4.2% on the noise-fill ones.
 - **Calibration.** A calibrated sampler puts the true value inside the range
   of its four draws at 60% of the cells. One-shot sampling on the current
   checkpoints does so at 49%, 48% and 53% of the missing cells, grouped
@@ -1028,7 +1247,12 @@ the noise-fill checkpoint.
   three times as long (section 2.6). The suite's own runs have 20 channels
   and 200 epochs, and the sizes of the effects will differ there. The check
   is a paired run of the suite with `--sampling-groups 3` (no retraining
-  needed) and with `--unavailable-fill noise`.
+  needed) and with `--unavailable-fill noise`. Section 2.8 says how to read
+  the first without the dense series.
+- The held-out check of section 2.8 was validated on these two data sets and
+  on one family of masks. Proposition 6 makes it exact for a thinned copy of
+  the task. It does not prove that the sign of the change carries over to the
+  real task.
 - Five paired lab seeds for the noise fill and for grouped sampling, three
   for the chain, one for the other mask policies; three runner seeds for the
   current checkpoints and three for the noise-fill ones. A difference of a
@@ -1071,7 +1295,9 @@ sampling, with the variant that groups only at the low-noise steps; the exact
 Gaussian comparison of policies, its lower bound and the chain policy that
 attains it; the mask-space density ratios with the mixture and weights
 derived from them; the kappa proxy with its error band. Not new: the noise
-fill, which is what the original CSDI code does.
+fill, which is what the original CSDI code does, and the held-out comparison
+of section 2.8, which is ordinary validation on hidden observed cells applied
+to the choice of sampler (the suite already computes the score).
 
 Closest work found in a short search (not a literature review): "Incomplete
 Data, Complete Dynamics: A Diffusion Approach"
@@ -1125,6 +1351,20 @@ The suite runner with the fixes. Both switches are off by default, and
     uv run python scripts/run_csdi_chronos2_bandit.py --preset electricity_mixed \
         --mask-strategy even_mix --block-length 13 --observe-length 12 \
         --sampling-groups 3 --allow-stale-checkpoint --output outputs/even_mix_grouped
+
+Which of the two samplers to use is decided without dense data (section 2.8):
+compare `ssl_all_csdi_crps` in the `results.json` of a run with
+`--sampling-groups 1` and of a run with `--sampling-groups 3` from the same
+checkpoint. The lab does both in one run and adds the standard error
+(`ssl_sampled_all_change` in the output, computed from observed values only;
+`--save-model` in the lab run above writes the checkpoint, and `--proxy-only`
+skips the sampled scores against the dense series):
+
+    uv run python scripts/run_mask_design_lab.py --data data/electricity.npz \
+        --policy even_mix --fill noise --seed 0 \
+        --load-model outputs/lab/even_mix_noise_s0.pt \
+        --groups 3 --group-mode runs --group-below 30 --n-samples 4 \
+        --ssl-sampled --ssl-arm historical --whole-series --proxy-only
 
 `--sampling-groups` and `--sampling-group-below` are not part of the
 checkpoint fingerprint, so they can be tried on an existing checkpoint: copy

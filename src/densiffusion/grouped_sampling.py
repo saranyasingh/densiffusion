@@ -57,6 +57,41 @@ def group_labels(
     return by_start[np.arange(batch)[:, None, None], np.maximum(run_start, 0)]
 
 
+def paired_score_change(first: Array, second: Array) -> dict[str, float]:
+    """Relative change of ``second`` against ``first``, with a standard error.
+
+    ``first`` and ``second`` hold one score total per window for two samplers
+    scored on the same cells, for instance the CRPS of one-shot and of grouped
+    sampling summed over the held-out observed cells of each window. The
+    windows are the sampling units: ``change`` is the ratio of the summed
+    differences to the summed first scores, and ``standard_error`` the
+    delta-method error of that ratio. ``z`` below -2 says the second sampler is
+    better by more than the windows and the sampling noise explain. Windows
+    where both totals are zero hold no scored cell and are left out.
+
+    Scored on held-out observed cells this compares two samplers without a
+    dense value. See docs/optimal_masking.md, section 2.8.
+    """
+    a = np.asarray(first, dtype=np.float64).ravel()
+    b = np.asarray(second, dtype=np.float64).ravel()
+    if a.shape != b.shape:
+        raise ValueError("first and second must hold one total per window")
+    keep = (a != 0) | (b != 0)
+    a, b = a[keep], b[keep]
+    if len(a) < 2 or a.sum() <= 0:
+        raise ValueError("need two or more scored windows with a positive first score")
+    change = float((b - a).sum() / a.sum())
+    residual = (b - a) - change * a
+    count = len(a)
+    error = float(np.sqrt(count / (count - 1) * np.sum(residual**2)) / a.sum())
+    return {
+        "change": change,
+        "standard_error": error,
+        "z": change / error if error > 1e-12 * max(abs(change), 1.0) else 0.0,
+        "n_windows": count,
+    }
+
+
 class _OneGroup(nn.Module):
     """Show the denoiser one group of hidden cells; the rest look like training."""
 

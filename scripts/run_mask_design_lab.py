@@ -34,7 +34,7 @@ from densiffusion.fx import (
     linear_fill,
     load_multivariate_dataset,
 )
-from densiffusion.grouped_sampling import GroupedDDPMSampler
+from densiffusion.grouped_sampling import GroupedDDPMSampler, paired_score_change
 from densiffusion.mask_design import (
     fit_mask_design,
     positivity_audit,
@@ -169,6 +169,8 @@ class Lab:
             "train": np.arange(0, train_stop - length + 1, args.stride),
             "val": np.arange(val_start, test_start - length + 1, args.eval_stride),
             "test": np.arange(test_start, steps - length + 1, args.eval_stride),
+            # Every window of the series, for --whole-series.
+            "all": np.arange(0, steps - length + 1, args.eval_stride),
         }
         self.avail = {k: windows(observed, s, length) for k, s in self.starts.items()}
         self.z = {k: windows(self.truth, s, length) for k, s in self.starts.items()}
@@ -443,6 +445,22 @@ def sample_missing(model, config, availability, truth, args, groups: int) -> np.
     return sampler.sample(observed, rng=rng, **kwargs)
 
 
+def window_crps(draws: np.ndarray, truth: np.ndarray, cells: np.ndarray) -> list:
+    """Per-window CRPS totals over ``cells`` (the formula of ``metrics.crps``)."""
+    errors = np.sort(draws - truth[:, None], axis=1)
+    count = draws.shape[1]
+    weights = (2 * np.arange(1, count + 1) - count - 1) / count**2
+    scores = np.abs(errors).mean(axis=1) - np.sum(
+        errors * weights[None, :, None, None], axis=1
+    )
+    return np.where(cells, scores, 0.0).sum(axis=(1, 2)).tolist()
+
+
+def paired_change(first: dict, second: dict) -> dict:
+    """Relative CRPS change of ``second`` against ``first`` on the same cells."""
+    return paired_score_change(first["window_crps"], second["window_crps"])
+
+
 def impute_scores(lab: Lab, model, config, split: str, args, groups: int = 1) -> dict:
     """Sample the missing cells of ``split`` and score them against the dense truth."""
     availability, truth = lab.avail[split], lab.z[split]
@@ -473,6 +491,7 @@ def impute_scores(lab: Lab, model, config, split: str, args, groups: int = 1) ->
         "spread": float(draws.std(axis=1)[cells].mean()),
         "abs_error": float(np.abs(draws - truth[:, None]).mean(axis=1)[cells].mean()),
         "pair_distance": float(2 * pairs[cells].mean() / max(count * (count - 1), 1)),
+        "window_crps": window_crps(draws, truth, cells),
     }
     for name, part in (
         ("learnable", cells & learnable),
@@ -503,11 +522,15 @@ def ssl_impute_scores(
     them together with the natural gaps, exactly as it will at test time, and
     the draws are scored on the hidden observed cells only. ``groups`` selects
     the sampler, so one-shot and grouped sampling can be compared on the same
-    hidden cells without the dense series.
+    hidden cells without the dense series. ``--ssl-arm`` hides with one arm
+    instead of the even mix; ``historical`` gives gaps shaped like the real
+    ones.
     """
     availability, values = lab.avail[split], lab.z[split]
     rng = np.random.default_rng(seed)
     arms = rng.integers(0, len(lab.arms), size=len(availability))
+    if args.ssl_arm is not None:
+        arms = np.full(len(availability), lab.arm_names().index(args.ssl_arm))
     targets = np.zeros_like(availability)
     for arm in np.unique(arms):
         rows = np.flatnonzero(arms == arm)
@@ -525,6 +548,7 @@ def ssl_impute_scores(
         "mae": float(np.abs(median - known)[targets].mean()),
         "abs_error": float(np.abs(draws - known[:, None]).mean(axis=1)[targets].mean()),
         "pair_distance": float(2 * pairs[targets].mean() / max(count * (count - 1), 1)),
+        "window_crps": window_crps(draws, known, targets),
     }
 
 
@@ -579,6 +603,17 @@ def main() -> None:
         "--ssl-sampled",
         action="store_true",
         help="also sample held-out observed cells of the validation split",
+    )
+    parser.add_argument(
+        "--ssl-arm",
+        default=None,
+        help="hide the cells of --ssl-sampled with this arm only (default: even mix)",
+    )
+    parser.add_argument(
+        "--whole-series",
+        action="store_true",
+        help="sample --ssl-sampled and the dense scores on every window of the "
+        "series instead of the validation and the test split",
     )
     parser.add_argument(
         "--proxy-only",
@@ -665,20 +700,29 @@ def main() -> None:
     results["proxy_val"] = proxy_scores(lab, model, config, "val", args.fill)
     results["proxy_test"] = proxy_scores(lab, model, config, "test", args.fill)
     if args.ssl_sampled:
-        results["ssl_sampled_val"] = ssl_impute_scores(lab, model, config, "val", args)
+        split = "all" if args.whole_series else "val"
+        key = f"ssl_sampled_{split}"
+        results[key] = ssl_impute_scores(lab, model, config, split, args)
         if args.groups > 1:
-            results["ssl_sampled_val_grouped"] = ssl_impute_scores(
-                lab, model, config, "val", args, groups=args.groups
+            results[f"{key}_grouped"] = ssl_impute_scores(
+                lab, model, config, split, args, groups=args.groups
+            )
+            results[f"{key}_change"] = paired_change(
+                results[key], results[f"{key}_grouped"]
             )
     started = time.time()
     summary = {}
     if not args.proxy_only:
-        results["test"] = impute_scores(lab, model, config, "test", args)
+        split = "all" if args.whole_series else "test"
+        results[split] = impute_scores(lab, model, config, split, args)
         if args.groups > 1:
-            results["test_grouped"] = impute_scores(
-                lab, model, config, "test", args, args.groups
+            results[f"{split}_grouped"] = impute_scores(
+                lab, model, config, split, args, args.groups
             )
-        summary = {k: results["test"][k] for k in ("crps", "mae", "linear_mae")}
+            results[f"{split}_change"] = paired_change(
+                results[split], results[f"{split}_grouped"]
+            )
+        summary = {k: results[split][k] for k in ("crps", "mae", "linear_mae")}
     results["eval_seconds"] = time.time() - started
     text = json.dumps(results, indent=1)
     if args.out is not None:
