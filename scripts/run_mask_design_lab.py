@@ -159,17 +159,28 @@ class Lab:
         values, _, _ = load_multivariate_dataset(Path(args.data))
         values = values[0, :, : args.n_channels]
         steps, channels = values.shape
-        observed = artificial_observation_mask(
-            steps,
-            channels,
-            mode="mixed",
-            block_length=args.block_length,
-            observe_length=args.observe_length,
-            gap_rate=args.gap_rate,
-            channel_specific=args.channel_specific,
-            seed=args.mask_seed,
-        )
-        observed = np.broadcast_to(observed, (1, steps, channels))[0].copy()
+        if args.missing_rate is None:
+            observed = artificial_observation_mask(
+                steps,
+                channels,
+                mode="mixed",
+                block_length=args.block_length,
+                observe_length=args.observe_length,
+                gap_rate=args.gap_rate,
+                channel_specific=args.channel_specific,
+                seed=args.mask_seed,
+            )
+            observed = np.broadcast_to(observed, (1, steps, channels))[0].copy()
+        else:
+            # Single values removed at random: the test mask of the CSDI
+            # paper for a data set without gaps (its section 6.1).
+            if not 0.0 < args.missing_rate < 1.0:
+                raise SystemExit("--missing-rate must be between 0 and 1")
+            removed = np.random.default_rng(args.mask_seed + 91).random(
+                (steps, channels)
+            )
+            observed = removed >= args.missing_rate
+            observed[[0, -1]] = True
         train_stop = int(0.7 * steps)
         normalizer = fit_normalizer(
             values[None, :train_stop], observed=observed[None, :train_stop]
@@ -709,6 +720,15 @@ def main() -> None:
     parser.add_argument("--block-length", type=int, default=13)
     parser.add_argument("--gap-rate", type=float, default=0.1)
     parser.add_argument("--channel-specific", type=float, default=0.35)
+    parser.add_argument(
+        "--missing-rate",
+        type=float,
+        default=None,
+        help=(
+            "remove single values at random with this probability, in place of "
+            "the block pattern (the test mask of CSDI's healthcare experiment)"
+        ),
+    )
     parser.add_argument("--period", type=int, default=24)
     parser.add_argument("--window", type=int, default=73)
     parser.add_argument("--stride", type=int, default=24)
