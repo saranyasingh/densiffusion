@@ -1,0 +1,4 @@
+groups2_noise_s3 --policy even_mix --fill noise --seed 3 --load-model /tmp/claude-0/s/252973844253/scratchpad/models/even_mix_noise_s3.pt --groups 2 --group-mode runs
+groups2_zeros_s3 --policy even_mix --fill zeros --seed 3 --load-model /tmp/claude-0/s/252973844253/scratchpad/models/even_mix_zeros_s3.pt --groups 2 --group-mode runs
+groups5_noise_s3 --policy even_mix --fill noise --seed 3 --load-model /tmp/claude-0/s/252973844253/scratchpad/models/even_mix_noise_s3.pt --groups 5 --group-mode runs
+groups5_zeros_s3 --policy even_mix --fill zeros --seed 3 --load-model /tmp/claude-0/s/252973844253/scratchpad/models/even_mix_zeros_s3.pt --groups 5 --group-mode runs

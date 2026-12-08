@@ -1,0 +1,153 @@
+"""How far the fill of a cell follows what the other missing cells hold.
+
+A diagnostic that reads the dense series (it steers nothing). The missing
+cells are filled group by group, three times with the same random numbers.
+The only thing that differs is what the other groups' cells show:
+
+``fill``    the training fill (this is grouped sampling);
+``true``    their true values, noised to the current level;
+``wrong``   the values of the next window, 72 hours later, noised the same way:
+            content that is plausible for the hour of the day and not true.
+
+``followed`` is the regression slope of (fill under ``wrong`` minus fill under
+``true``) on (next window minus this window) at the same cell. The cell's own
+content is never shown, so the slope says how much of a change at the OTHER
+missing cells ends up in the fill of this one: 0 if the sampler ignores them,
+towards 1 if it copies their day.
+
+usage: pull.py <name> <checkpoint> <fill> [--arch ... lab arguments]
+"""
+
+import argparse
+import importlib.util
+import json
+import sys
+
+import numpy as np
+import torch
+from torch import nn
+
+from densiffusion.grouped_sampling import group_labels
+from densiffusion.samplers import DDPMSampler
+from densiffusion.training import TrainingConfig
+
+S = "/tmp/claude-0/s/252973844253/scratchpad"
+spec = importlib.util.spec_from_file_location(
+    "lab_script", "scripts/run_mask_design_lab.py"
+)
+lab_script = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(lab_script)
+
+name, checkpoint, fill = sys.argv[1:4]
+parser = argparse.ArgumentParser()
+parser.add_argument("--arch", default="csdi")
+parser.add_argument("--hidden", type=int, default=32)
+parser.add_argument("--layers", type=int, default=2)
+parser.add_argument("--heads", type=int, default=4)
+parser.add_argument("--diffusion-steps", type=int, default=50)
+parser.add_argument("--beta-start", type=float, default=1e-4)
+parser.add_argument("--beta-end", type=float, default=0.5)
+parser.add_argument("--schedule", default="quadratic")
+parser.add_argument("--data", default=S + "/data/electricity.npz")
+parser.add_argument("--n-samples", type=int, default=2)
+parser.add_argument("--seed", type=int, default=0)
+args = parser.parse_args(sys.argv[4:])
+for key, value in dict(
+    n_channels=8, observe_length=12, block_length=13, gap_rate=0.1,
+    channel_specific=0.35, period=24, window=73, stride=24, eval_stride=72,
+    menu="family", mask_seed=0, dilate_depth=4, carve_run=10, design_draws=4,
+    weight_cap=10.0,
+).items():
+    setattr(args, key, value)
+
+torch.set_num_threads(1)
+torch.manual_seed(0)
+lab = lab_script.Lab(args)
+availability, truth = lab.avail["test"], lab.z["test"]
+n = args.n_samples
+config = TrainingConfig(
+    diffusion_steps=args.diffusion_steps, beta_start=args.beta_start,
+    beta_end=args.beta_end, schedule=args.schedule,
+    batch_size=len(availability) * n,
+    unavailable_fill="zeros" if fill == "zeros" else "noise",
+)
+model = lab_script.build_model(args, config.diffusion_steps)
+model.load_state_dict(torch.load(checkpoint))
+model.eval()
+alpha_bar = (1 - config.betas(dtype=torch.float32, device="cpu")).cumprod(0)
+
+
+class Others(nn.Module):
+    """Show one group its own state and the other missing cells ``content``."""
+
+    def __init__(self, active, content, generator):
+        super().__init__()
+        self.model = model  # registered, so the sampler finds its parameters
+        self.active = torch.as_tensor(active)
+        self.content = (
+            None if content is None else torch.as_tensor(content, dtype=torch.float32)
+        )
+        self.generator = generator
+
+    def forward(self, noisy, steps, *, observed, mask, dt):
+        alpha = alpha_bar[steps][:, None, None]
+        shown = (1 - alpha).sqrt() * torch.randn(noisy.shape, generator=self.generator)
+        if self.content is not None:
+            shown = shown + alpha.sqrt() * self.content
+        elif fill == "zeros":
+            shown = torch.zeros_like(noisy)
+        shown = torch.where(mask & ~self.active, shown, noisy)
+        return self.model(shown, steps, observed=observed, mask=mask, dt=dt)
+
+
+cells = ~availability & lab.centre[None, :, None]
+both = np.repeat(cells[:, None], n, axis=1)
+observed = np.where(availability, truth, 0.0)
+hidden = ~availability
+kwargs = dict(factor=1, n_samples=n, dt=1.0, mask=hidden)
+wrong = np.roll(truth, -1, axis=0)
+
+
+def run(content):
+    rng = np.random.default_rng(args.seed + 99)
+    labels = group_labels(hidden, 3, rng, mode="runs")
+    generator = torch.Generator().manual_seed(int(rng.integers(2**63)))
+    draws = np.repeat(observed[:, None], n, axis=1)
+    for group in range(3):
+        active = hidden & (labels == group)
+        if not active.any():
+            continue
+        shown = Others(
+            np.repeat(active, n, axis=0),
+            None if content is None else np.repeat(content, n, axis=0),
+            generator,
+        )
+        part = DDPMSampler(shown, config).sample(observed, rng=rng, **kwargs)
+        draws = np.where(active[:, None], part, draws)
+    return draws
+
+
+def score(draws):
+    return {
+        "abs_error": float(np.abs(draws - truth[:, None])[both].mean()),
+        "mean_error": float(np.abs(draws.mean(axis=1) - truth)[cells].mean()),
+    }
+
+
+def slope(change, cause):
+    return float((change * cause).sum() / (cause * cause).sum())
+
+
+out = {"name": name, "fill": fill, "n_samples": n, "n_cells": int(cells.sum())}
+with torch.no_grad():
+    by_fill, by_true, by_wrong = run(None), run(truth), run(wrong)
+for key, draws in (("fill", by_fill), ("true", by_true), ("wrong", by_wrong)):
+    out[key] = score(draws)
+day = np.repeat((wrong - truth)[:, None], n, axis=1)[both]
+out["day_change"] = float(np.abs(day).mean())
+out["moved_true_to_wrong"] = float(np.abs(by_wrong - by_true)[both].mean())
+out["moved_fill_to_true"] = float(np.abs(by_true - by_fill)[both].mean())
+out["followed"] = slope((by_wrong - by_true)[both], day)
+error = np.repeat(truth[:, None], n, axis=1)[both] - by_fill[both]
+out["true_closes"] = slope((by_true - by_fill)[both], error)
+print(json.dumps(out))

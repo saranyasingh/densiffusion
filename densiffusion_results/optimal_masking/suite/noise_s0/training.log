@@ -1,0 +1,78 @@
+2026-12-08 01:39:18,754 even_mix: per-window uniform draw over 5 arms (bernoulli, uniform, gap, historical, mix)
+2026-12-08 01:39:18,754 lstnet_electricity bandit-runner strategy=even_mix arm_set=family natural=False probe=pattern_base_densify reward=n/a: T=26304 C=8; windows train/val/probe=765/162/162; probe target fraction=0.581; steps=2016 (warmup 201, burst 200); easiness_penalty=0.000
+2026-12-08 01:39:32,905 epoch=1 train_loss=0.575836 lr=0.001
+2026-12-08 01:39:46,373 epoch=2 train_loss=0.337595 lr=0.001
+2026-12-08 01:39:59,710 epoch=3 train_loss=0.327164 lr=0.001
+2026-12-08 01:40:12,910 epoch=4 train_loss=0.286051 lr=0.001
+2026-12-08 01:40:26,065 epoch=5 train_loss=0.274808 lr=0.001
+2026-12-08 01:40:39,779 epoch=6 train_loss=0.263811 lr=0.001
+2026-12-08 01:40:54,960 epoch=7 train_loss=0.259357 lr=0.001
+2026-12-08 01:41:08,469 epoch=8 train_loss=0.246425 lr=0.001
+2026-12-08 01:41:21,669 epoch=9 train_loss=0.238335 lr=0.001
+2026-12-08 01:41:34,600 epoch=10 train_loss=0.245663 validation_loss=0.365733 lr=0.001
+2026-12-08 01:41:47,961 epoch=11 train_loss=0.25939 lr=0.001
+2026-12-08 01:42:01,342 epoch=12 train_loss=0.24208 lr=0.001
+2026-12-08 01:42:14,747 epoch=13 train_loss=0.222336 lr=0.001
+2026-12-08 01:42:28,127 epoch=14 train_loss=0.240024 lr=0.001
+2026-12-08 01:42:41,558 epoch=15 train_loss=0.217084 lr=0.001
+2026-12-08 01:42:54,994 epoch=16 train_loss=0.218556 lr=0.001
+2026-12-08 01:43:08,294 epoch=17 train_loss=0.230933 lr=0.001
+2026-12-08 01:43:22,744 epoch=18 train_loss=0.226994 lr=0.001
+2026-12-08 01:43:36,926 epoch=19 train_loss=0.22525 lr=0.001
+2026-12-08 01:43:51,734 epoch=20 train_loss=0.210418 validation_loss=0.360187 lr=0.001
+2026-12-08 01:44:05,845 epoch=21 train_loss=0.219357 lr=0.001
+2026-12-08 01:44:19,845 epoch=22 train_loss=0.204128 lr=0.001
+2026-12-08 01:44:34,032 epoch=23 train_loss=0.218752 lr=0.001
+2026-12-08 01:44:45,629 epoch=24 train_loss=0.208638 lr=0.001
+2026-12-08 01:44:56,894 epoch=25 train_loss=0.216464 lr=0.001
+2026-12-08 01:45:08,066 epoch=26 train_loss=0.224289 lr=0.001
+2026-12-08 01:45:19,247 epoch=27 train_loss=0.227278 lr=0.001
+2026-12-08 01:45:30,374 epoch=28 train_loss=0.206295 lr=0.001
+2026-12-08 01:45:41,182 epoch=29 train_loss=0.199513 lr=0.001
+2026-12-08 01:45:52,737 epoch=30 train_loss=0.202948 validation_loss=0.400386 lr=0.001
+2026-12-08 01:46:04,814 epoch=31 train_loss=0.208835 lr=0.001
+2026-12-08 01:46:17,370 epoch=32 train_loss=0.193201 lr=0.0001
+2026-12-08 01:46:29,978 epoch=33 train_loss=0.200445 lr=0.0001
+2026-12-08 01:46:42,449 epoch=34 train_loss=0.213762 lr=0.0001
+2026-12-08 01:46:54,897 epoch=35 train_loss=0.212929 lr=0.0001
+2026-12-08 01:47:07,419 epoch=36 train_loss=0.193106 lr=0.0001
+2026-12-08 01:47:19,752 epoch=37 train_loss=0.190147 lr=0.0001
+2026-12-08 01:47:32,049 epoch=38 train_loss=0.198925 lr=1e-05
+2026-12-08 01:47:44,411 epoch=39 train_loss=0.19206 lr=1e-05
+2026-12-08 01:47:57,168 epoch=40 train_loss=0.200426 validation_loss=0.406475 lr=1e-05
+2026-12-08 01:48:09,222 epoch=41 train_loss=0.196997 lr=1e-05
+2026-12-08 01:48:21,697 epoch=42 train_loss=0.203367 validation_loss=0.408056 lr=1e-05
+2026-12-08 01:48:21,705 Imputing full series with 4 CSDI draws
+2026-12-08 02:20:53,748 even_mix: per-window uniform draw over 5 arms (bernoulli, uniform, gap, historical, mix)
+2026-12-08 02:20:53,749 lstnet_electricity bandit-runner strategy=even_mix arm_set=family natural=False probe=pattern_base_densify reward=n/a: T=26304 C=8; windows train/val/probe=765/162/162; probe target fraction=0.581; steps=2016 (warmup 201, burst 200); easiness_penalty=0.000
+2026-12-08 02:20:53,756 Loading checkpoint /tmp/claude-0/s/252973844253/scratchpad/runs/suite/noise_s0/csdi.pt
+2026-12-08 02:20:53,855 Imputing full series with 4 CSDI draws
+2026-12-08 02:30:32,068 even_mix: per-window uniform draw over 5 arms (bernoulli, uniform, gap, historical, mix)
+2026-12-08 02:30:32,521 lstnet_electricity bandit-runner strategy=even_mix arm_set=family natural=False probe=pattern_base_densify reward=n/a: T=26304 C=8; windows train/val/probe=765/162/162; probe target fraction=0.581; steps=2016 (warmup 201, burst 200); easiness_penalty=0.000
+2026-12-08 02:30:33,494 Loading checkpoint /tmp/claude-0/s/252973844253/scratchpad/runs/suite/noise_s0/csdi.pt
+2026-12-08 02:30:33,636 Imputing full series with 4 CSDI draws
+2026-12-08 02:39:41,756 Imputation CRPS:
+{
+  "base_all_csdi_crps": 0.2455995934904562,
+  "base_all_linear_crps": 0.7434831197555867,
+  "base_all_n_cells": 120606,
+  "base_test_csdi_crps": 0.26907149062732477,
+  "base_test_linear_crps": 0.751644166358516,
+  "base_test_n_cells": 17713,
+  "ssl_all_csdi_crps": 0.22952688022299822,
+  "ssl_all_linear_crps": 0.5141624423517984,
+  "ssl_all_n_cells": 18002,
+  "ssl_test_csdi_crps": 0.256333290598357,
+  "ssl_test_linear_crps": 0.5105241347732502,
+  "ssl_test_n_cells": 4186,
+  "policy": "skip_fully_missing_windows_linear_fallback",
+  "n_windows": 366,
+  "n_windows_skipped_fully_missing": 0,
+  "windows_skipped_fraction": 0.0,
+  "n_hidden_cells": 120606,
+  "n_hidden_cells_csdi": 120606,
+  "n_hidden_cells_linear_fallback": 0,
+  "hidden_cells_linear_fallback_fraction": 0.0,
+  "skipped_window_starts_sample": [],
+  "skipped_window_starts_truncated": false
+}

@@ -1,0 +1,16 @@
+"""Dense-free change (hidden observed cells) for every finished selector run."""
+import glob
+import json
+import os
+
+S = "/tmp/claude-0/s/252973844253/scratchpad"
+for f in sorted(glob.glob(f"{S}/runs/b8/sel_*.json") + glob.glob(f"{S}/runs/b9/selh_*.json") + glob.glob(f"{S}/runs/b10/*.json")):
+    d = json.load(open(f))
+    a, b = d.get("ssl_sampled_val"), d.get("ssl_sampled_val_grouped")
+    if a is None or b is None:
+        continue
+    print(
+        f"{os.path.basename(f)[:-5]:28s} n={a['n_cells']:6d} "
+        f"crps {a['crps']:.4f} -> {b['crps']:.4f} ({100 * (b['crps'] / a['crps'] - 1):+.1f}%)  "
+        f"mae {a['mae']:.4f} -> {b['mae']:.4f} ({100 * (b['mae'] / a['mae'] - 1):+.1f}%)"
+    )

@@ -1,0 +1,4 @@
+evenmixg_noise_s1 --policy even_mix --fill noise --seed 1 --save-model /tmp/claude-0/s/252973844253/scratchpad/models/even_mix_noise_s1.pt --groups 3 --group-mode runs
+evenmixg_noise_s2 --policy even_mix --fill noise --seed 2 --save-model /tmp/claude-0/s/252973844253/scratchpad/models/even_mix_noise_s2.pt --groups 3 --group-mode runs
+chaing_noise_s3 --policy chain --fill noise --seed 3 --save-model /tmp/claude-0/s/252973844253/scratchpad/models/chain_noise_s3.pt --groups 3 --group-mode runs
+chaing_noise_s4 --policy chain --fill noise --seed 4 --save-model /tmp/claude-0/s/252973844253/scratchpad/models/chain_noise_s4.pt --groups 3 --group-mode runs

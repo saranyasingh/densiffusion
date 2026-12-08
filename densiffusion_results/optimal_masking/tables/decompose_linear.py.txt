@@ -1,0 +1,35 @@
+"""Where does the imputation error on electricity_mixed live?  No model training needed."""
+import sys
+import numpy as np
+from densiffusion.fx import artificial_observation_mask, fit_normalizer, linear_fill, load_multivariate_dataset
+
+values, times, cfg = load_multivariate_dataset(sys.argv[1])
+T, C = values.shape[1], values.shape[2]
+hour = (np.arange(T) % 24)
+for seed in (0, 1, 2):
+    obs = artificial_observation_mask(T, C, mode="mixed", block_length=12, observe_length=12,
+                                      gap_rate=0.1, channel_specific=0.35, seed=seed)
+    obs = np.broadcast_to(obs, values.shape) if obs.shape != values.shape else obs
+    train_stop = int(0.7 * T)
+    norm = fit_normalizer(values[:, :train_stop], observed=obs[:, :train_stop])
+    z = (values - norm.mean) / norm.std
+    hidden = ~obs
+    lin = linear_fill(np.where(hidden, 0.0, z), hidden)
+    err = np.abs(lin - z)
+    seen_hours = np.array([obs[0, hour == h].any() for h in range(24)])
+    never = hidden & ~seen_hours[hour][None, :, None]          # hour-of-day never observed anywhere
+    ident = hidden & seen_hours[hour][None, :, None]
+    # what the sparse data cannot tell you: per (channel, hour) level of the dense truth, in z units
+    prof_true = np.array([[z[0, hour == h, c].mean() for c in range(C)] for h in range(24)])
+    prof_obs = np.array([[z[0, (hour == h) & obs[0, :, c], c].mean() if obs[0, hour == h, c].any() else np.nan
+                          for c in range(C)] for h in range(24)])
+    print(f"seed {seed}: observed {obs.mean():.4f}  missing cells {hidden.sum()}")
+    print(f"  linear-fill MAE (z units)  all missing: {err[hidden].mean():.4f}   "
+          f"never-observed hours: {err[never].mean():.4f} ({never.sum()/hidden.sum():.1%} of missing)   "
+          f"identifiable gaps: {err[ident].mean():.4f} ({ident.sum()/hidden.sum():.1%})")
+    print(f"  share of total absolute error from never-observed hours: {err[never].sum()/err[hidden].sum():.1%}")
+    if seed == 0:
+        print("  mean level by hour-of-day, z units, averaged over channels (dense truth | observed cells):")
+        print("   truth:", np.round(prof_true.mean(1), 2).tolist())
+        print("   seen :", np.round(np.nanmean(prof_obs, 1), 2).tolist())
+        print("  z-scored with stats of observed training cells: truth mean over ALL cells = %.3f, std = %.3f" % (z.mean(), z.std()))

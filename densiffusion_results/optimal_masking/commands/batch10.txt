@@ -1,0 +1,5 @@
+ab_noise_s1 --policy even_mix --fill noise --seed 1 --load-model /tmp/claude-0/s/252973844253/scratchpad/models/even_mix_noise_s1.pt --groups 3 --group-mode runs
+ab_noise_s3 --policy even_mix --fill noise --seed 3 --load-model /tmp/claude-0/s/252973844253/scratchpad/models/even_mix_noise_s3.pt --groups 3 --group-mode runs
+draws24_noise_s3 --policy even_mix --fill noise --seed 3 --load-model /tmp/claude-0/s/252973844253/scratchpad/models/even_mix_noise_s3.pt --n-samples 24
+orig_grouped_zeros_s0 --policy even_mix --fill zeros --seed 0 --block-length 12 --load-model /tmp/claude-0/s/252973844253/scratchpad/models/orig_even_mix_zeros_s0.pt --groups 3 --group-mode runs
+orig_grouped_noise_s0 --policy even_mix --fill noise --seed 0 --block-length 12 --load-model /tmp/claude-0/s/252973844253/scratchpad/models/orig_even_mix_noise_s0.pt --groups 3 --group-mode runs

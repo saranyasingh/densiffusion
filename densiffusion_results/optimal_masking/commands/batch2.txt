@@ -1,0 +1,8 @@
+even_mix_zeros_s1 --policy even_mix --fill zeros --seed 1 --groups 3
+even_mix_noise_s1 --policy even_mix --fill noise --seed 1
+even_mix_zeros_s2 --policy even_mix --fill zeros --seed 2 --groups 3
+even_mix_noise_s2 --policy even_mix --fill noise --seed 2
+historical_noise_s0 --policy historical --fill noise --seed 0
+uniform_noise_s0 --policy uniform --fill noise --seed 0
+design_noise_s0 --menu plus --policy design --fill noise --seed 0
+bernoulli_noise_s0 --policy bernoulli --fill noise --seed 0

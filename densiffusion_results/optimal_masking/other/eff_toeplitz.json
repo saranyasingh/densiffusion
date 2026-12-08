@@ -1,0 +1,34 @@
+{
+ "kernel": "toeplitz",
+ "parameters": 24,
+ "observed_fraction": 0.6173611111111111,
+ "risk_times_2N": {
+  "bernoulli": 56.59179,
+  "uniform": 56.46919,
+  "gap": 57.57555,
+  "historical": 56.50768,
+  "mix": 56.39336,
+  "telescoping": 56.22997,
+  "even_mix": 56.47273,
+  "best_mixture_of_menu": 56.38957
+ },
+ "maximum_likelihood_bound": 56.22997,
+ "efficiency_vs_bound": {
+  "bernoulli": 0.9936,
+  "uniform": 0.9958,
+  "gap": 0.9766,
+  "historical": 0.9951,
+  "mix": 0.9971,
+  "telescoping": 1.0,
+  "even_mix": 0.9957,
+  "best_mixture_of_menu": 0.9972
+ },
+ "best_mixture_weights": {
+  "bernoulli": 0.0,
+  "uniform": 0.173,
+  "gap": 0.0,
+  "historical": 0.0,
+  "mix": 0.827
+ },
+ "gain_of_best_mixture_over_even_mix": 0.0015
+}

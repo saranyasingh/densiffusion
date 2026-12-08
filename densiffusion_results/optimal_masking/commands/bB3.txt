@@ -1,0 +1,2 @@
+sssd32_zeros_s0 --arch sssd --hidden 32 --layers 2 --heads 4 --diffusion-steps 200 --beta-end 0.02 --schedule linear --policy even_mix --fill zeros --seed 0 --groups 3 --group-mode runs --save-model /tmp/claude-0/s/252973844253/scratchpad/models/sssd32_zeros_s0.pt
+sssd64_zeros_s0 --arch sssd --hidden 64 --layers 4 --heads 4 --diffusion-steps 200 --beta-end 0.02 --schedule linear --policy even_mix --fill zeros --seed 0 --groups 3 --group-mode runs --save-model /tmp/claude-0/s/252973844253/scratchpad/models/sssd64_zeros_s0.pt

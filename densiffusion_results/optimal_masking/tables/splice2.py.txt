@@ -1,0 +1,131 @@
+"""Fill section 2 (and the chain table) of docs/optimal_masking.md from the run outputs."""
+import glob, json, os
+from pathlib import Path
+import numpy as np
+from scipy import stats
+
+S = "/tmp/claude-0/s/252973844253/scratchpad"
+runs = {os.path.basename(f)[:-5]: json.load(open(f)) for f in sorted(glob.glob(S + "/runs/b[1-9]/*.json"))}
+
+def crps(name, key="test"):
+    r = runs.get(name)
+    return None if r is None or key not in r else r[key]["crps"]
+
+def first(*v):
+    return next((x for x in v if x is not None), None)
+
+def cell(v):
+    return "not run" if v is None else f"{v:.4f}"
+
+def pct(a, b, d=1):
+    return f"{100 * (b / a - 1):+.{d}f}%".replace("+", "+").replace("-", "-")
+
+zp = [crps(f"even_mix_zeros_s{s}") for s in range(5)]
+zg = [crps(f"even_mix_zeros_s{s}", "test_grouped") for s in range(5)]
+npn = [first(crps(f"even_mix_noise_s{s}"), crps(f"evenmixg_noise_s{s}")) for s in range(5)]
+ng = [first(crps(f"even_mix_noise_s{s}", "test_grouped"), crps(f"evenmixg_noise_s{s}", "test_grouped")) for s in range(5)]
+assert all(v is not None for v in zp + npn + ng)
+
+lines = ["| Seed | Current inputs | Current + grouped | Noise fill | Noise fill + grouped | Grouped against noise fill | Both against current |",
+         "| ---: | ---: | ---: | ---: | ---: | ---: | ---: |"]
+for s in range(5):
+    lines.append(f"| {s} | {cell(zp[s])} | {cell(zg[s])} | {cell(npn[s])} | {cell(ng[s])} | {pct(npn[s], ng[s])} | {pct(zp[s], ng[s])} |")
+lines.append(f"| Mean | {np.mean(zp):.4f} | | {np.mean(npn):.4f} | {np.mean(ng):.4f} | {pct(np.mean(npn), np.mean(ng))} | {pct(np.mean(zp), np.mean(ng))} |")
+lines.append(f"| Standard deviation | {np.std(zp, ddof=1):.3f} | | {np.std(npn, ddof=1):.3f} | {np.std(ng, ddof=1):.3f} | | |")
+table = "\n".join(lines)
+
+t_fill, p_fill = stats.ttest_rel(zp, npn)
+t_grp, p_grp = stats.ttest_rel(npn, ng)
+rel_fill = [100 * (b / a - 1) for a, b in zip(zp, npn)]
+rel_grp = [100 * (b / a - 1) for a, b in zip(npn, ng)]
+rel_zg = [100 * (b / a - 1) for a, b in zip(zp, zg) if b is not None]
+rel_both = [100 * (b / a - 1) for a, b in zip(zp, ng)]
+g3 = {f: crps(f"even_mix_{f}_s3", "test_grouped") for f in ("noise", "zeros")}
+g2 = {f: crps(f"groups2_{f}_s3", "test_grouped") for f in ("noise", "zeros")}
+g5 = {f: crps(f"groups5_{f}_s3", "test_grouped") for f in ("noise", "zeros")}
+p3 = {f: crps(f"even_mix_{f}_s3") for f in ("noise", "zeros")}
+rs = [crps("even_mix_noise_s3"), crps("resample_noise_s3_a"), crps("resample_noise_s3_b")]
+rz = [crps("even_mix_zeros_s3"), crps("resample_zeros_s3_a")]
+
+def groups_line(f):
+    parts = [f"{p3[f]:.4f} in one shot", f"{g2[f]:.4f} with two groups", f"{g3[f]:.4f} with three"]
+    if g5[f] is not None:
+        parts.append(f"{g5[f]:.4f} with five")
+    return ", ".join(parts)
+
+bullets = f"""(Three groups. Grouped sampling on the current-input models used random
+cells for seeds 1 and 2 and whole gaps for seeds 3 and 4; the seed-0 model was
+not kept. The noise-fill models all use whole gaps.)
+
+- **Grouped sampling against one-shot sampling, same noise-fill model:**
+  better in all five seeds, by {min(-r for r in rel_grp):.1f}% to {max(-r for r in rel_grp):.1f}% (mean {-100 * (np.mean(ng) / np.mean(npn) - 1):.1f}%; paired t =
+  {t_grp:.1f}, p = {p_grp:.3f}). That meets the team rule of 2% in every paired seed.
+  The spread across seeds falls from {np.std(npn, ddof=1):.3f} to {np.std(ng, ddof=1):.3f}: the seeds that
+  came out badly gain most.
+- **Grouped sampling on the current checkpoints, no retraining:** better in
+  the four seeds where it was run, by {min(-r for r in rel_zg):.0f}% to {max(-r for r in rel_zg):.0f}%.
+- **Noise fill against the current inputs** (the correction of section 2.2):
+  better in all five seeds, by {min(-r for r in rel_fill):.0f}% to {max(-r for r in rel_fill):.0f}% (mean {-100 * (np.mean(npn) / np.mean(zp) - 1):.0f}%; paired t = {t_fill:.1f},
+  p = {p_fill:.3f}).
+- **Both against the current pipeline:** {min(-r for r in rel_both):.0f}% to {max(-r for r in rel_both):.0f}% lower in every seed
+  (mean {-100 * (np.mean(ng) / np.mean(zp) - 1):.0f}%).
+- Sampling noise is small next to these effects. Sampling the same model
+  again with other random numbers gave {rs[0]:.4f}, {rs[1]:.4f} and {rs[2]:.4f} for the
+  noise-fill model of seed 3, and {rz[0]:.4f} and {rz[1]:.4f} for the zero-fill one.
+- Number of groups, seed-3 models. Noise fill: {groups_line("noise")}.
+  Zero fill: {groups_line("zeros")}.
+- The damage of the zero fill is at the high-noise steps. The denoising error
+  on the truly missing cells of the test windows, for seed 0, is 0.035 against
+  0.026 at step 30 of 50 and 0.008 against 0.004 at step 40; at step 2 the two
+  models are within 2% of each other. That is where Proposition 5(a) puts the
+  part of the mismatch that the noise fill removes.
+- Putting a noised straight-line fill at the natural gaps instead of pure
+  noise (`--fill linear`) changes nothing on seed 0 (0.2237 against 0.2215).
+- On the current benchmark the noise fill takes the error on the learnable
+  cells from 1.21 to 0.42 (table in section 1.2)."""
+
+p = Path("docs/optimal_masking.md")
+s = p.read_text()
+sec = Path(S + "/work/section2.md").read_text().replace("{LAB_TABLE}", table).replace("{LAB_BULLETS}", bullets)
+i = s.index("## 2. ")
+j = s.index("## 3. What \"optimal masking\" means")
+s = s[:i] + sec.rstrip("\n") + "\n\n" + s[j:]
+
+# chain table (section 5.4)
+cp = [first(crps(f"chain_noise_s{k}"), crps(f"chaing_noise_s{k}")) for k in range(3)]
+cg = [crps(f"chaing_noise_s{k}", "test_grouped") for k in range(3)]
+rows = ["| Seed | Even mix | Chain | Change | Even mix + grouped | Chain + grouped | Change |",
+        "| ---: | ---: | ---: | ---: | ---: | ---: | ---: |"]
+for k in range(3):
+    rows.append(f"| {k} | {npn[k]:.4f} | {cp[k]:.4f} | {pct(npn[k], cp[k])} | {ng[k]:.4f} | {cg[k]:.4f} | {pct(ng[k], cg[k])} |")
+rows.append(f"| Mean | {np.mean(npn[:3]):.4f} | {np.mean(cp):.4f} | {pct(np.mean(npn[:3]), np.mean(cp))} | {np.mean(ng[:3]):.4f} | {np.mean(cg):.4f} | {pct(np.mean(ng[:3]), np.mean(cg))} |")
+a = s.index("Noise fill, CRPS:\n\n| Seed | Even mix | Chain | Change |")
+b = s.index("The policy that is optimal in the Gaussian model is level with even mix")
+c = s.index("### 5.5 What a score without dense data can see")
+own = [100 * (g / q - 1) for q, g in zip(cp, cg)]
+eo = [100 * (g / q - 1) for q, g in zip(npn[:3], ng[:3])]
+chain_text = f"""Noise fill, CRPS, with one-shot sampling and with the grouped sampling of
+section 2.3:
+
+""" + "\n".join(rows) + f"""
+
+With one-shot sampling the policy that is optimal in the Gaussian model is
+level with even mix: better in one seed, worse in one and equal in one, with a
+mean difference far inside the seed-to-seed spread. With grouped sampling it
+is worse in all three seeds, because grouped sampling helps the chain models
+less ({own[0]:+.1f}%, {own[1]:+.1f}%, {own[2]:+.1f}%) than the even-mix models ({eo[0]:+.1f}%, {eo[1]:+.1f}%,
+{eo[2]:+.1f}%). A possible reason, not tested: a chain example has less than half
+the conditioning of an even-mix example, and grouped sampling conditions on
+every observed cell. The chain does not meet the team rule in either column
+and there is no reason to prefer it over even mix.
+
+Its tasks are very different from those of even mix (four examples in ten
+are unconditional) and with one-shot sampling the fill is the same. That is
+the flatness Proposition 4 describes: policies that each extract most of the
+information in the sparse data end up close together, and the choice among
+them is not where the error comes from.
+
+"""
+s = s[:a] + chain_text + s[c:]
+p.write_text(s)
+print(table); print(); print(bullets[:1500]); print(); print("\n".join(rows))

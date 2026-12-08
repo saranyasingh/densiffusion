@@ -1,0 +1,238 @@
+"""Write section 2.5 (cost of grouped sampling) of docs/optimal_masking.md from the run outputs."""
+import glob
+import json
+import os
+import sys
+import textwrap
+from pathlib import Path
+
+import numpy as np
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from fair_crps import crps_at, terms  # noqa: E402
+
+S = "/tmp/claude-0/s/252973844253/scratchpad"
+K = 3
+STEPS = 50
+runs = {os.path.basename(f)[:-5]: json.load(open(f)) for f in sorted(glob.glob(S + "/runs/b[1-9]/*.json"))}
+
+
+def ab(name, key):
+    r = runs.get(name)
+    if r is None or key not in r or "abs_error" not in r[key]:
+        return None
+    return r[key]["abs_error"], r[key]["pair_distance"]
+
+
+def change(one, grp, n_grouped, n_one):
+    return 100 * (crps_at(*grp, n_grouped) / crps_at(*one, n_one) - 1)
+
+
+def cells(one, grp, ran, cost):
+    return [
+        change(one, grp, ran, ran),
+        change(one, grp, ran, cost * ran),
+        change(one, grp, 16, 16),
+        change(one, grp, 16, cost * 16),
+        change(one, grp, np.inf, np.inf),
+    ]
+
+
+def fmt_row(label, cost, vals):
+    return f"| {label} | {cost:.1f} | " + " | ".join(f"{v:+.1f}%" for v in vals) + " |"
+
+
+def span(values, digits=1):
+    lo, hi = min(values), max(values)
+    if hi < 0:
+        return f"{-hi:.{digits}f}% to {-lo:.{digits}f}%"
+    return f"between {lo:+.{digits}f}% and {hi:+.{digits}f}%"
+
+
+def wrap(text, indent=""):
+    return textwrap.fill(" ".join(text.split()), width=78, subsequent_indent=indent, break_on_hyphens=False, break_long_words=False)
+
+
+# ---- full grouping, three passes -------------------------------------------------
+rows, vals_all, groups_of = [], [], {}
+for fill, label in (("noise", "noise fill"), ("zeros", "current inputs")):
+    for seed in range(5):
+        one, grp = ab(f"ab_{fill}_s{seed}", "test"), ab(f"ab_{fill}_s{seed}", "test_grouped")
+        if one is None or grp is None:
+            continue
+        v = cells(one, grp, 8, K)
+        rows.append(fmt_row(f"Lab, {label}, seed {seed}", K, v))
+        vals_all.append(v)
+        groups_of.setdefault(f"lab_{fill}", []).append(v)
+for fill, label in (("zeros", "current checkpoint"), ("noise", "noise-fill checkpoint")):
+    for seed in (0, 1, 2):
+        one, grp = terms(f"{fill}_s{seed}"), terms(f"{fill}_s{seed}_grouped")
+        if one is None or grp is None:
+            continue
+        v = cells(one[:2], grp[:2], 4, K)
+        rows.append(fmt_row(f"Runner, {label}, seed {seed}", K, v))
+        vals_all.append(v)
+        groups_of.setdefault(f"runner_{fill}", []).append(v)
+head = [
+    "| Model | Passes | Same draws, as run | Same cost, as run | Same draws, 16 | Same cost, 16 | Unlimited draws |",
+    "| --- | ---: | ---: | ---: | ---: | ---: | ---: |",
+]
+table = "\n".join(head + rows)
+n_all = len(vals_all)
+same16 = [v[2] for v in vals_all]
+cost16 = [v[3] for v in vals_all]
+cost_run = [v[1] for v in vals_all]
+unlimited = [v[4] for v in vals_all]
+
+parts = [
+    "### 2.5 Cost: the same compute spent on more draws",
+    wrap(
+        """Grouped sampling runs three passes for every draw. The same compute could buy three times as many
+        one-shot draws, and more draws lower the score of any sampler: the ensemble CRPS of `n` draws has
+        expectation `A - (n - 1) / (2n) · B`, where `A` is the mean distance from a draw to the truth and `B`
+        the mean distance between two draws. Both are properties of the sampler and not of `n`, so the draws
+        of one run give the score that any other number of draws would have had (`abs_error` and
+        `pair_distance` in the lab output; the runner saves its draws). The suite's default is 16 draws. The
+        lab used 8 and the runner experiments 4."""
+    ),
+    "Change in CRPS, grouped against one-shot sampling of the same model (all\nscored cells):",
+    table,
+    wrap(
+        """("Same cost" gives one-shot sampling as many times the draws as grouped sampling runs passes: 8
+        against 24 in the lab, 4 against 12 in the runner, 16 against 48 in the fifth column.)"""
+    ),
+]
+bullets = [
+    f"- At the same number of draws the gain is {span(same16)} over the {n_all} models, whatever the number.",
+    f"- With unlimited draws for both it is {span(unlimited)}. The sampler itself is better in every model.",
+    (
+        f"- At the same cost and the suite's 16 draws it is {span(cost16)}: at least 2% in "
+        f"{sum(v <= -2 for v in cost16)} of {n_all} models. The exceptions are lab models whose one-shot "
+        "sampling was already good."
+    ),
+    (
+        f"- At the same cost and the 4 or 8 draws of these experiments it is {span(cost_run)}: at least 2% in "
+        f"{sum(v <= -2 for v in cost_run)} of {n_all} models and worse than one-shot sampling in "
+        f"{sum(v > 0 for v in cost_run)}. With so few draws the penalty `B / (2n)` is large, and extra draws "
+        "remove it as well as grouping removes the mismatch."
+    ),
+]
+d24 = runs.get("draws24_noise_s3")
+ab3 = runs.get("ab_noise_s3")
+if d24 is not None and ab3 is not None:
+    one8 = ab("ab_noise_s3", "test")
+    predicted = crps_at(*one8, 24)
+    bullets.append(
+        f"- Direct check on the noise-fill model of seed 3: one-shot sampling with 24 draws scores "
+        f"{d24['test']['crps']:.4f}, and the formula applied to the 8-draw run gives {predicted:.4f}. Grouped "
+        f"sampling with 8 draws scores {ab3['test_grouped']['crps']:.4f}. The absolute error of the per-cell "
+        f"median, which is what the forecaster reads, is {ab3['test']['mae']:.4f} for one-shot sampling with 8 "
+        f"draws, {d24['test']['mae']:.4f} with 24, and {ab3['test_grouped']['mae']:.4f} for grouped sampling "
+        f"with 8: at the same cost the median is still "
+        f"{100 * (1 - ab3['test_grouped']['mae'] / d24['test']['mae']):.1f}% better."
+    )
+parts.append("\n".join(wrap(b, "  ") for b in bullets))
+
+# ---- grouping only at the low-noise steps -----------------------------------------
+late = {}
+for name, r in runs.items():
+    if not name.startswith("lg") or "test_grouped" not in r:
+        continue
+    below, seed, fill = r["args"]["group_below"], r["args"]["seed"], r["args"]["fill"]
+    # lg20_noise_s1 was run before the single-pass implementation; lg20b_noise_s1 replaces it.
+    if name == "lg20_noise_s1" and "lg20b_noise_s1" in runs:
+        continue
+    late[(fill, seed, below)] = r
+seeds_late = sorted({s for (f, s, b) in late if f == "noise"})
+if seeds_late:
+    belows = sorted({b for (f, s, b) in late if f == "noise"}, reverse=True)
+    head2 = "| Seed | One-shot | All steps (3.0 passes) | " + " | ".join(
+        f"Below step {b} ({((STEPS - b) + K * b) / STEPS:.1f})" for b in belows
+    ) + " |"
+    lines2 = [head2, "| ---: | ---: | ---: | " + " | ".join("---:" for _ in belows) + " |"]
+    kept = {b: [] for b in belows}
+    cost16_late = {b: [] for b in belows}
+    for seed in seeds_late:
+        full = runs.get(f"ab_noise_s{seed}")
+        if full is None:
+            continue
+        one, grouped = full["test"]["crps"], full["test_grouped"]["crps"]
+        cellsx = []
+        for b in belows:
+            r = late.get(("noise", seed, b))
+            if r is None:
+                cellsx.append("not run")
+                continue
+            c = r["test_grouped"]["crps"]
+            cellsx.append(f"{c:.4f} ({100 * (c / one - 1):+.1f}%)")
+            kept[b].append((one - c) / (one - grouped))
+            cost = ((STEPS - b) + K * b) / STEPS
+            cost16_late[b].append(
+                change((r["test"]["abs_error"], r["test"]["pair_distance"]), (r["test_grouped"]["abs_error"], r["test_grouped"]["pair_distance"]), 16, cost * 16)
+            )
+        lines2.append(f"| {seed} | {one:.4f} | {grouped:.4f} ({100 * (grouped / one - 1):+.1f}%) | " + " | ".join(cellsx) + " |")
+    parts.append(
+        wrap(
+            """Grouping only at the low-noise steps (section 2.3) is cheaper. Lab, noise-fill models, 8 draws,
+            CRPS with the change against one-shot sampling in brackets; the number of passes is in the
+            heading:"""
+        )
+    )
+    parts.append("\n".join(lines2))
+    late_bullets = []
+    for b in belows:
+        if not kept[b]:
+            continue
+        k = kept[b]
+        c = cost16_late[b]
+        share = f"{min(k) * 100:.0f}%" if len(k) == 1 or round(min(k) * 100) == round(max(k) * 100) else f"{min(k) * 100:.0f}% to {max(k) * 100:.0f}%"
+        late_bullets.append(
+            f"- Below step {b}: {share} of the gain of grouping at every step "
+            f"({len(k)} seed{'s' if len(k) > 1 else ''}), at {((STEPS - b) + K * b) / STEPS:.1f} passes. At the same "
+            f"cost and 16 draws: " + ", ".join(f"{v:+.1f}%" for v in c) + "."
+        )
+    zl = late.get(("zeros", 3, 20))
+    z3 = runs.get("ab_zeros_s3") or runs.get("even_mix_zeros_s3")
+    if zl is not None and z3 is not None:
+        late_bullets.append(
+            f"- A zero-fill model needs the grouping at every step, as expected: for seed 3, "
+            f"{z3['test']['crps']:.4f} in one shot, {z3['test_grouped']['crps']:.4f} with three groups at every "
+            f"step and {zl['test_grouped']['crps']:.4f} with groups below step 20."
+        )
+    runner_late = []
+    for seed in (0, 1, 2):
+        one, full, part = terms(f"noise_s{seed}"), terms(f"noise_s{seed}_grouped"), terms(f"noise_s{seed}_late30")
+        if one is None or full is None or part is None:
+            continue
+        cost = ((STEPS - 30) + K * 30) / STEPS
+        runner_late.append(
+            (
+                change(one[:2], part[:2], 4, 4),
+                change(one[:2], full[:2], 4, 4),
+                change(one[:2], part[:2], 16, cost * 16),
+                change(one[:2], full[:2], 16, K * 16),
+            )
+        )
+    if runner_late:
+        def pcts(i):
+            vals = [f"{r[i]:+.1f}%" for r in runner_late]
+            return vals[0] if len(vals) == 1 else ", ".join(vals[:-1]) + " and " + vals[-1]
+        late_bullets.append(
+            f"- Suite runner, noise-fill checkpoints, all missing cells, {len(runner_late)} seed"
+            f"{'s' if len(runner_late) > 1 else ''}: grouping below step 30 changes CRPS by {pcts(0)} at the same 4 "
+            f"draws (grouping at every step: {pcts(1)}). At the same cost and 16 draws: {pcts(2)} (grouping at every "
+            f"step: {pcts(3)})."
+        )
+    late_bullets.append(
+        "- The divergence of Proposition 5(a) per cell of unit size is 0.064 at step 30, 0.53 at step 20 and 5.0 "
+        "at step 10. The gain is kept where the grouping starts before that divergence is large."
+    )
+    parts.append("\n".join(wrap(b, "  ") for b in late_bullets))
+
+text = "\n\n".join(parts) + "\n\n"
+p = Path("docs/optimal_masking.md")
+s = p.read_text()
+j = s.index("### 2.6 ") if "### 2.6 " in s else s.index("## 3. What \"optimal masking\" means")
+i = s.index("### 2.5 Cost") if "### 2.5 Cost" in s else j
+p.write_text(s[:i] + text + s[j:])
+print(text)

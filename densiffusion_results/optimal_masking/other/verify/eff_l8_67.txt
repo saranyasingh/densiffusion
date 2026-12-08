@@ -1,0 +1,38 @@
+{
+ "kernel": "laplace",
+ "parameters": 2,
+ "observed_fraction": 0.4141666666666667,
+ "risk_times_2N": {
+  "bernoulli": 2.35538,
+  "uniform": 2.19144,
+  "gap": 2.30759,
+  "historical": 2.13478,
+  "mix": 2.15058,
+  "telescoping": 2.09095,
+  "even_mix": 2.1788,
+  "best_mixture_of_menu": 2.13478
+ },
+ "maximum_likelihood_bound": 2.09095,
+ "efficiency_vs_bound": {
+  "bernoulli": 0.8877,
+  "uniform": 0.9541,
+  "gap": 0.9061,
+  "historical": 0.9795,
+  "mix": 0.9723,
+  "telescoping": 1.0,
+  "even_mix": 0.9597,
+  "best_mixture_of_menu": 0.9795
+ },
+ "best_mixture_weights": {
+  "bernoulli": 0.0,
+  "uniform": 0.0,
+  "gap": 0.0,
+  "historical": 1.0,
+  "mix": 0.0
+ },
+ "gain_of_best_mixture_over_even_mix": 0.0202
+}
+
+real	0m52.730s
+user	0m45.577s
+sys	0m4.534s

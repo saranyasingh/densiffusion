@@ -1,0 +1,21 @@
+"""Build the repo-format electricity dataset from the already-downloaded gz file."""
+import gzip, json, sys
+from pathlib import Path
+import numpy as np
+
+src, out, n_channels = Path(sys.argv[1]), Path(sys.argv[2]), int(sys.argv[3])
+text = gzip.decompress(src.read_bytes()).decode("utf-8")
+values = np.asarray([[float(p) for p in line.split(",")] for line in text.splitlines() if line.strip()])
+assert values.ndim == 2 and values.shape[1] == 321 and np.isfinite(values).all(), values.shape
+variance = values.var(axis=0)
+jitter = np.random.default_rng(0).uniform(0, 1e-12, size=variance.shape)   # same rule as prepare_electricity.py
+chosen = np.sort(np.argsort(-(variance + jitter), kind="stable")[:n_channels])
+values = values[:, chosen]
+channels = [f"client_{int(i):03d}" for i in chosen]
+config = {"dataset": "lstnet_electricity", "start": "2012-01-01T00", "freq": "h", "dt": 1.0,
+          "n_series": 1, "n_steps": int(values.shape[0]), "n_channels": int(values.shape[1]),
+          "channels": channels, "client_ids": [int(i) for i in chosen], "item_id": "electricity",
+          "selection": "highest_variance", "seed": 0}
+np.savez_compressed(out, values=values[None], times=np.arange(values.shape[0], dtype=np.float64),
+                    channels=np.asarray(channels), config=json.dumps(config, sort_keys=True))
+print(values.shape, channels[:5])

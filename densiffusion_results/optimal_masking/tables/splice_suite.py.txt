@@ -1,0 +1,240 @@
+"""Write section 5.6 (suite runner) of docs/optimal_masking.md from the suite outputs."""
+import json
+import os
+import sys
+from pathlib import Path
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from calibration import ranks  # noqa: E402
+from median_fill import score as median_score  # noqa: E402
+
+S = "/tmp/claude-0/s/252973844253/scratchpad"
+COLS = ("zeros", "zeros_g", "noise", "noise_g")
+SEEDS = (0, 1, 2)
+
+
+def run_name(col, seed):
+    return f"{col[:-2]}_s{seed}_grouped" if col.endswith("_g") else f"{col}_s{seed}"
+
+
+def load(name):
+    f = f"{S}/runs/suite/{name}/results.json"
+    if not os.path.exists(f):
+        return None
+    d = json.load(open(f))
+    im = d.get("imputation")
+    if im is None:
+        return None
+    med = median_score(name)
+    out = {k: im[k] for k in im if k.endswith("_crps")}
+    out["median_all"] = None if med is None else med["mae_all"]
+    return out
+
+
+def cell(v):
+    return "not run" if v is None else f"{v:.4f}"
+
+
+def pct(a, b):
+    return "" if a is None or b is None else f" ({100 * (b / a - 1):+.1f}%)"
+
+
+def rel(a, b):
+    return 100 * (b / a - 1)
+
+
+def span(values, digits=0):
+    lo, hi = min(values), max(values)
+    f = f"{{:.{digits}f}}"
+    return f"{f.format(-hi)}%" if abs(hi - lo) < 0.5 * 10 ** -digits else f"{f.format(-hi)}% to {f.format(-lo)}%"
+
+
+SCORES = (
+    ("base_test_csdi_crps", "`base_test_csdi_crps`", "base_test_linear_crps"),
+    ("base_all_csdi_crps", "`base_all_csdi_crps`", "base_all_linear_crps"),
+    ("median_all", "median fill, absolute error", "base_all_linear_crps"),
+    ("ssl_test_csdi_crps", "`ssl_test_csdi_crps`", "ssl_test_linear_crps"),
+    ("ssl_all_csdi_crps", "`ssl_all_csdi_crps`", "ssl_all_linear_crps"),
+)
+
+found = {seed: {c: load(run_name(c, seed)) for c in COLS} for seed in SEEDS}
+seeds = [s for s in SEEDS if found[s]["zeros"] is not None]
+rows = ["| Seed | Score | Straight line | Current | Current + grouped | Noise fill | Noise fill + grouped |",
+        "| ---: | --- | ---: | ---: | ---: | ---: | ---: |"]
+for seed in seeds:
+    runs = found[seed]
+    for key, label, lin_key in SCORES:
+        base = runs["zeros"][key]
+        vals = [None if runs[c] is None else runs[c][key] for c in COLS[1:]]
+        rows.append(f"| {seed} | {label} | {runs['zeros'][lin_key]:.4f} | {cell(base)} | " + " | ".join(cell(v) + pct(base, v) for v in vals) + " |")
+table = "\n".join(rows)
+
+
+def paired(a_col, b_col, key):
+    """Relative changes (percent) of b against a over the seeds where both exist."""
+    out = []
+    for seed in seeds:
+        a, b = found[seed][a_col], found[seed][b_col]
+        if a is not None and b is not None and a[key] is not None and b[key] is not None:
+            out.append(rel(a[key], b[key]))
+    return out
+
+
+def count(n):
+    return {1: "the one seed", 2: "both seeds", 3: "all three seeds"}.get(n, f"all {n} seeds")
+
+
+lines = []
+zg = {k: paired("zeros", "zeros_g", k) for k, _, _ in SCORES}
+n = len(zg["base_test_csdi_crps"])
+if n and max(zg["base_test_csdi_crps"]) < 0:
+    lines.append(
+        f"- **Grouped sampling on the current checkpoints.** `base_test_csdi_crps` falls in {count(n)}, by "
+        f"{span(zg['base_test_csdi_crps'], 1)}; `base_all_csdi_crps` by {span(zg['base_all_csdi_crps'], 1)}. "
+        "Nothing was retrained, so the comparison within a seed has no training noise. The smallest change is "
+        f"{-max(zg['base_test_csdi_crps']):.1f}%, against the 2% of the team rule. This is at the same number "
+        "of draws; section 2.5 has the comparison at the same sampling cost."
+    )
+    lines.append(
+        f"- **The median fill**, which is the series Chronos-2 reads, has {span(zg['median_all'], 1)} less absolute "
+        "error. The gain is in the centre of the draws and not only in their spread."
+    )
+    def signed(values):
+        values = [f"{v:+.1f}%" for v in values]
+        return values[0] if len(values) == 1 else ", ".join(values[:-1]) + " and " + values[-1]
+
+    ng_all = paired("noise", "noise_g", "ssl_all_csdi_crps")
+    ng_true = paired("noise", "noise_g", "base_all_csdi_crps")
+    ng_test = paired("noise", "noise_g", "ssl_test_csdi_crps")
+    every = zg["ssl_all_csdi_crps"] + ng_all
+    line = (
+        "- **Without dense data.** `ssl_all_csdi_crps` scores held-out observed cells over the whole series and "
+        f"needs no dense value. Grouped sampling changes it by {signed(zg['ssl_all_csdi_crps'])} on the current "
+        f"checkpoints, where the true `base_all_csdi_crps` changes by {signed(zg['base_all_csdi_crps'])}"
+    )
+    if ng_all:
+        line += f", and by {signed(ng_all)} on the noise-fill checkpoints, where the true score changes by {signed(ng_true)}"
+    line += (
+        f". It has the sign of the true change in {sum(v < 0 for v in every)} of {len(every)} checkpoints and a "
+        "similar size, so the choice between the two samplers can be made from the sparse series (section 2.8). "
+        f"`ssl_test_csdi_crps` covers the last 15% of the series and is noisier: {signed(zg['ssl_test_csdi_crps'])}"
+    )
+    line += " on the current checkpoints"
+    if ng_test:
+        line += f", and {signed(ng_test)} on the noise-fill ones"
+    line += "."
+    lines.append(line)
+inside = {}
+for col in COLS:
+    vals = []
+    for seed in seeds:
+        r = ranks(run_name(col, seed))
+        if r is not None and found[seed]["zeros_g" if col.startswith("zeros") else "noise_g"] is not None and found[seed][col] is not None:
+            vals.append(100 * (1 - r[0][0] - r[0][-1]))
+    inside[col] = vals
+if inside["zeros"] and inside["zeros_g"]:
+    def listing(v):
+        return ", ".join(f"{x:.0f}%" for x in v[:-1]) + (" and " if len(v) > 1 else "") + f"{v[-1]:.0f}%"
+    line = (
+        "- **Calibration.** A calibrated sampler puts the true value inside the range of its four draws at 60% of "
+        f"the cells. One-shot sampling on the current checkpoints does so at {listing(inside['zeros'])} of the "
+        f"missing cells, grouped sampling at {listing(inside['zeros_g'])}."
+    )
+    if min(b - a for a, b in zip(inside["zeros"], inside["zeros_g"])) > 0:
+        line += " The grouped draws are narrower and closer to calibrated, so the gain is not bought with overconfidence."
+    lines.append(line)
+from gap_position import changes as gap_changes  # noqa: E402
+
+by_gap = {fill: [gap_changes(f"{fill}_s{seed}", f"{fill}_s{seed}_grouped") for seed in seeds] for fill in ("zeros", "noise")}
+if all(v is not None for v in by_gap["zeros"]):
+    def four(values):
+        return ", ".join(f"{v:+.0f}%" for v in values[:-1]) + f" and {values[-1]:+.0f}%"
+    line = (
+        "- **By position in the gap.** The error of the median fill falls by about the same share at every distance "
+        "from the nearest observed cell of the channel. At 1, 2, 3 to 4 and 5 to 7 steps: "
+        + "; ".join(f"{four(v)} for the current checkpoint of seed {seed}" for seed, v in zip(seeds, by_gap["zeros"]))
+    )
+    noise_vals = [x for v in by_gap["noise"] if v is not None for x in v]
+    if noise_vals:
+        n_noise = sum(v is not None for v in by_gap["noise"])
+        line += (
+            f"; and between {max(noise_vals):+.0f}% and {min(noise_vals):+.0f}% at every distance for the {n_noise} "
+            "noise-fill checkpoints"
+        )
+    line += (
+        ". The change acts on the whole gap, as the removal of an input mismatch would, and not on its centre alone."
+    )
+    lines.append(line)
+nz = paired("zeros", "noise", "base_test_csdi_crps")
+if nz:
+    better = sum(v < 0 for v in nz)
+    lines.append(
+        f"- **Noise fill** (retrained): `base_test_csdi_crps` is lower than the current pipeline's in {better} of "
+        f"{len(nz)} seeds (" + ", ".join(f"{v:+.1f}%" for v in nz) + ")."
+    )
+ng = paired("noise", "noise_g", "base_test_csdi_crps")
+both = paired("zeros", "noise_g", "base_test_csdi_crps")
+if ng:
+    better = sum(v < 0 for v in ng)
+    lines.append(
+        f"- **Grouped sampling on the noise-fill checkpoints:** lower in {better} of {len(ng)} seeds ("
+        + ", ".join(f"{v:+.1f}%" for v in ng) + f"). Both changes together against the current pipeline: "
+        + ", ".join(f"{v:+.1f}%" for v in both) + "."
+    )
+late = {seed: load(f"noise_s{seed}_late30") for seed in seeds}
+late_seeds = [seed for seed in seeds if late[seed] is not None and found[seed]["noise"] is not None and found[seed]["noise_g"] is not None]
+if late_seeds:
+    key = "base_test_csdi_crps"
+    def listing_text(values):
+        return values[0] if len(values) == 1 else ", ".join(values[:-1]) + " and " + values[-1]
+
+    def listing3(values):
+        return listing_text([f"{v:.4f}" for v in values])
+    one = [found[seed]["noise"][key] for seed in late_seeds]
+    full = [found[seed]["noise_g"][key] for seed in late_seeds]
+    part = [late[seed][key] for seed in late_seeds]
+    kept = [100 * (o - p) / (o - f) for o, f, p in zip(one, full, part)]
+    lines.append(
+        "- **Grouping only below step 30** (`--sampling-group-below 30`, 2.2 passes) on the noise-fill "
+        f"checkpoints: `base_test_csdi_crps` {listing3(part)}, against {listing3(one)} in one shot and "
+        f"{listing3(full)} with the grouping at every step. That is "
+        + listing_text([f"{k:.0f}%" for k in kept])
+        + " of the gain."
+    )
+lines.append(
+    "- The model here is the suite's architecture at a fraction of its size, and the forecast step was not run. "
+    "The same paired check on the full-size checkpoints needs no training."
+)
+import textwrap  # noqa: E402
+
+comment = "\n".join(textwrap.fill(line, width=78, subsequent_indent="  ", break_on_hyphens=False, break_long_words=False) for line in lines)
+
+text = f"""### 5.6 The suite runner
+
+The same comparison in `scripts/run_csdi_chronos2_bandit.py`, with its own
+training loop, its own sampler and its own scores (`--mask-strategy even_mix
+--impute-only`). The model and the data are cut to what a CPU can train: the
+first eight channels, the 13-hour block, hidden size 32, two layers, 42 epochs
+(2,016 steps), four draws. `base_*` scores the missing cells against the
+dense series (`test` is the last 15% of the series, `all` the whole of it).
+`ssl_test` and `ssl_all` score held-out observed cells and need no dense data. The median
+fill is the per-cell median of the four draws, scored on all missing cells.
+CRPS or absolute error, change against the current pipeline in brackets:
+
+{table}
+
+"Current + grouped" loads the checkpoint of the "Current" column and changes
+nothing but `--sampling-groups 3`; "Noise fill + grouped" does the same with
+the noise-fill checkpoint.
+
+{comment}
+"""
+p = Path("docs/optimal_masking.md")
+s = p.read_text()
+i = s.index("### 5.6 The suite runner")
+j = s.index("### 5.7 Limits")
+s = s[:i] + text + "\n" + s[j:]
+p.write_text(s)
+print(table)
+print()
+print(comment)

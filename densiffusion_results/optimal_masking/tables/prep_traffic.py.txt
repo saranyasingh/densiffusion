@@ -1,0 +1,41 @@
+"""LSTNet traffic (hourly road occupancy) -> densiffusion dataset, as prepare_electricity.py does for electricity.
+
+usage: python -I prep_traffic.py <traffic.txt.gz> <out.npz>
+"""
+import gzip
+import json
+import sys
+
+import numpy as np
+
+src, out = sys.argv[1], sys.argv[2]
+with gzip.open(src, "rt") as handle:
+    values = np.loadtxt(handle, delimiter=",")
+if values.ndim != 2 or not np.isfinite(values).all():
+    raise SystemExit(f"unexpected traffic matrix {values.shape}")
+variance = values.var(axis=0)
+order = np.argsort(-variance, kind="stable")
+chosen = np.sort(order[:20])
+kept = values[:, chosen]
+channels = [f"sensor_{int(index):03d}" for index in chosen]
+config = {
+    "dataset": "lstnet_traffic",
+    "start": "2015-01-01T00",
+    "freq": "h",
+    "dt": 1.0,
+    "n_series": 1,
+    "n_steps": int(kept.shape[0]),
+    "n_channels": int(kept.shape[1]),
+    "channels": channels,
+    "item_id": "traffic",
+    "selection": "highest_variance",
+    "seed": 0,
+}
+np.savez_compressed(
+    out,
+    values=kept[None],
+    times=np.arange(kept.shape[0], dtype=np.float64),
+    channels=np.asarray(channels),
+    config=json.dumps(config, sort_keys=True),
+)
+print(values.shape, "->", kept.shape, "mean", kept.mean().round(4), "sd", kept.std(axis=0).round(3)[:8])

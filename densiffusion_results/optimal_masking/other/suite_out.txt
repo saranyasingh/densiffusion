@@ -1,0 +1,62 @@
+| Seed | Score | Straight line | Current | Current + grouped | Noise fill | Noise fill + grouped |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| 0 | `base_test_csdi_crps` | 0.7516 | 0.2896 | 0.2616 (-9.7%) | 0.2691 (-7.1%) | 0.2537 (-12.4%) |
+| 0 | `base_all_csdi_crps` | 0.7435 | 0.2726 | 0.2345 (-14.0%) | 0.2456 (-9.9%) | 0.2261 (-17.1%) |
+| 0 | median fill, absolute error | 0.7435 | 0.3456 | 0.2972 (-14.0%) | 0.3119 (-9.7%) | 0.2868 (-17.0%) |
+| 0 | `ssl_test_csdi_crps` | 0.5105 | 0.3221 | 0.2790 (-13.4%) | 0.2563 (-20.4%) | 0.2529 (-21.5%) |
+| 0 | `ssl_all_csdi_crps` | 0.5142 | 0.2777 | 0.2312 (-16.7%) | 0.2295 (-17.3%) | 0.2172 (-21.8%) |
+| 1 | `base_test_csdi_crps` | 0.7718 | 0.4232 | 0.2885 (-31.8%) | 0.2758 (-34.8%) | 0.2516 (-40.5%) |
+| 1 | `base_all_csdi_crps` | 0.7504 | 0.3890 | 0.2701 (-30.6%) | 0.2508 (-35.5%) | 0.2281 (-41.4%) |
+| 1 | median fill, absolute error | 0.7504 | 0.4825 | 0.3394 (-29.6%) | 0.3176 (-34.2%) | 0.2883 (-40.3%) |
+| 1 | `ssl_test_csdi_crps` | 0.4974 | 0.3762 | 0.2801 (-25.5%) | 0.2569 (-31.7%) | 0.2595 (-31.0%) |
+| 1 | `ssl_all_csdi_crps` | 0.5046 | 0.3649 | 0.2444 (-33.0%) | 0.2364 (-35.2%) | 0.2222 (-39.1%) |
+| 2 | `base_test_csdi_crps` | 0.7600 | 0.2655 | 0.2431 (-8.4%) | 0.2760 (+4.0%) | 0.2468 (-7.0%) |
+| 2 | `base_all_csdi_crps` | 0.7649 | 0.2378 | 0.2150 (-9.6%) | 0.2503 (+5.3%) | 0.2235 (-6.0%) |
+| 2 | median fill, absolute error | 0.7649 | 0.3022 | 0.2728 (-9.7%) | 0.3152 (+4.3%) | 0.2811 (-7.0%) |
+| 2 | `ssl_test_csdi_crps` | 0.4813 | 0.2482 | 0.2315 (-6.7%) | 0.2376 (-4.3%) | 0.2276 (-8.3%) |
+| 2 | `ssl_all_csdi_crps` | 0.5122 | 0.2281 | 0.2092 (-8.3%) | 0.2282 (+0.0%) | 0.2141 (-6.1%) |
+
+- **Grouped sampling on the current checkpoints.** `base_test_csdi_crps` falls
+  in all three seeds, by 8.4% to 31.8%; `base_all_csdi_crps` by 9.6% to 30.6%.
+  Nothing was retrained, so the comparison within a seed has no training
+  noise. The smallest change is 8.4%, against the 2% of the team rule. This is
+  at the same number of draws; section 2.5 has the comparison at the same
+  sampling cost.
+- **The median fill**, which is the series Chronos-2 reads, has 9.7% to 29.6%
+  less absolute error. The gain is in the centre of the draws and not only in
+  their spread.
+- **Without dense data.** `ssl_all_csdi_crps` scores held-out observed cells
+  over the whole series and needs no dense value. Grouped sampling changes it
+  by -16.7%, -33.0% and -8.3% on the current checkpoints, where the true
+  `base_all_csdi_crps` changes by -14.0%, -30.6% and -9.6%, and by -5.4%,
+  -6.0% and -6.2% on the noise-fill checkpoints, where the true score changes
+  by -7.9%, -9.0% and -10.7%. It has the sign of the true change in 6 of 6
+  checkpoints and a similar size, so the choice between the two samplers can
+  be made from the sparse series (section 2.8). `ssl_test_csdi_crps` covers
+  the last 15% of the series and is noisier: -13.4%, -25.5% and -6.7% and
+  -1.3%, +1.0% and -4.2%.
+- **Calibration.** A calibrated sampler puts the true value inside the range
+  of its four draws at 60% of the cells. One-shot sampling on the current
+  checkpoints does so at 49%, 48% and 53% of the missing cells, grouped
+  sampling at 53%, 54% and 55%. The grouped draws are narrower and closer to
+  calibrated, so the gain is not bought with overconfidence.
+- **By position in the gap.** The error of the median fill falls by about the
+  same share at every distance from the nearest observed cell of the channel.
+  At 1, 2, 3 to 4 and 5 to 7 steps: -14%, -14%, -14% and -15% for the current
+  checkpoint of seed 0; -29%, -30%, -31% and -31% for the current checkpoint
+  of seed 1; -10%, -9%, -9% and -11% for the current checkpoint of seed 2; and
+  between -8% and -12% at every distance for the 3 noise-fill checkpoints. The
+  change acts on the whole gap, as the removal of an input mismatch would, and
+  not on its centre alone.
+- **Noise fill** (retrained): `base_test_csdi_crps` is lower than the current
+  pipeline's in 2 of 3 seeds (-7.1%, -34.8%, +4.0%).
+- **Grouped sampling on the noise-fill checkpoints:** lower in 3 of 3 seeds
+  (-5.7%, -8.8%, -10.6%). Both changes together against the current pipeline:
+  -12.4%, -40.5%, -7.0%.
+- **Grouping only below step 30** (`--sampling-group-below 30`, 2.2 passes) on
+  the noise-fill checkpoints: `base_test_csdi_crps` 0.2522, 0.2530 and 0.2479,
+  against 0.2691, 0.2758 and 0.2760 in one shot and 0.2537, 0.2516 and 0.2468
+  with the grouping at every step. That is 110%, 94% and 96% of the gain.
+- The model here is the suite's architecture at a fraction of its size, and
+  the forecast step was not run. The same paired check on the full-size
+  checkpoints needs no training.

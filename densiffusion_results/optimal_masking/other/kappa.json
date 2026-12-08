@@ -1,0 +1,122 @@
+{
+ "true_kappa": {
+  "P1 one block of 16 at the tail": 394.91,
+  "P2 two blocks of 8": 32.15,
+  "P3 eight blocks of 2": 3.0,
+  "P4 sixteen single cells": 1.0
+ },
+ "estimates": [
+  {
+   "series_length": 20000,
+   "observed_fraction": 0.506,
+   "fewest_pairs_at_any_lag": 3115,
+   "covariance_error_norm_median": 7.2414,
+   "patterns": {
+    "P1 one block of 16 at the tail": {
+     "kappa_hat_median": Infinity,
+     "kappa_hat_10_90": [
+      NaN,
+      NaN
+     ],
+     "interval_median": [
+      0.0,
+      Infinity
+     ],
+     "interval_contains_truth": 1.0
+    },
+    "P2 two blocks of 8": {
+     "kappa_hat_median": Infinity,
+     "kappa_hat_10_90": [
+      NaN,
+      NaN
+     ],
+     "interval_median": [
+      0.0,
+      Infinity
+     ],
+     "interval_contains_truth": 1.0
+    },
+    "P3 eight blocks of 2": {
+     "kappa_hat_median": Infinity,
+     "kappa_hat_10_90": [
+      NaN,
+      NaN
+     ],
+     "interval_median": [
+      0.0,
+      Infinity
+     ],
+     "interval_contains_truth": 1.0
+    },
+    "P4 sixteen single cells": {
+     "kappa_hat_median": Infinity,
+     "kappa_hat_10_90": [
+      NaN,
+      NaN
+     ],
+     "interval_median": [
+      0.0,
+      Infinity
+     ],
+     "interval_contains_truth": 1.0
+    }
+   }
+  },
+  {
+   "series_length": 200000,
+   "observed_fraction": 0.502,
+   "fewest_pairs_at_any_lag": 31302,
+   "covariance_error_norm_median": 1.5499,
+   "patterns": {
+    "P1 one block of 16 at the tail": {
+     "kappa_hat_median": Infinity,
+     "kappa_hat_10_90": [
+      13350.34,
+      NaN
+     ],
+     "interval_median": [
+      0.0,
+      Infinity
+     ],
+     "interval_contains_truth": 1.0
+    },
+    "P2 two blocks of 8": {
+     "kappa_hat_median": Infinity,
+     "kappa_hat_10_90": [
+      NaN,
+      NaN
+     ],
+     "interval_median": [
+      0.0,
+      Infinity
+     ],
+     "interval_contains_truth": 1.0
+    },
+    "P3 eight blocks of 2": {
+     "kappa_hat_median": Infinity,
+     "kappa_hat_10_90": [
+      414.7,
+      NaN
+     ],
+     "interval_median": [
+      0.0,
+      Infinity
+     ],
+     "interval_contains_truth": 1.0
+    },
+    "P4 sixteen single cells": {
+     "kappa_hat_median": Infinity,
+     "kappa_hat_10_90": [
+      599.45,
+      NaN
+     ],
+     "interval_median": [
+      0.0,
+      Infinity
+     ],
+     "interval_contains_truth": 1.0
+    }
+   }
+  }
+ ]
+}

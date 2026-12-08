@@ -1,0 +1,75 @@
+"""Markdown tables for docs/optimal_masking.md, straight from the run outputs."""
+import glob
+import json
+import os
+
+import numpy as np
+
+S = "/tmp/claude-0/s/252973844253/scratchpad"
+runs = {}
+for f in sorted(glob.glob(S + "/runs/b[1-9]/*.json")):
+    runs[os.path.basename(f)[:-5]] = json.load(open(f))
+
+
+def crps(name, key="test"):
+    r = runs.get(name)
+    return None if r is None or key not in r else r[key]["crps"]
+
+
+def cell(v):
+    return "not run" if v is None else f"{v:.4f}"
+
+
+def pct(a, b):
+    return "" if a is None or b is None else f"{100 * (b / a - 1):+.1f}%"
+
+
+def first(*values):
+    return next((v for v in values if v is not None), None)
+
+
+print("LAB: even mix, zeros/noise x plain/grouped")
+rows = []
+for s in range(5):
+    zp = crps(f"even_mix_zeros_s{s}")
+    zg = crps(f"even_mix_zeros_s{s}", "test_grouped")
+    np_ = first(crps(f"even_mix_noise_s{s}"), crps(f"evenmixg_noise_s{s}"))
+    ng = first(crps(f"even_mix_noise_s{s}", "test_grouped"), crps(f"evenmixg_noise_s{s}", "test_grouped"))
+    rows.append((zp, zg, np_, ng))
+    print(f"| {s} | {cell(zp)} | {cell(zg)} | {cell(np_)} | {cell(ng)} | {pct(zp, zg)} | {pct(zp, np_)} | {pct(np_, ng)} | {pct(zp, ng)} |")
+a = np.array([[np.nan if v is None else v for v in r] for r in rows])
+print("| Mean | " + " | ".join(f"{v:.4f}" for v in np.nanmean(a, axis=0)) + " |")
+print("| sd | " + " | ".join(f"{v:.4f}" for v in np.nanstd(a, axis=0, ddof=1)) + " |")
+both = ~np.isnan(a[:, 2]) & ~np.isnan(a[:, 3])
+print("seeds with noise plain and grouped:", int(both.sum()), "means", np.round(a[both, 2].mean(), 4), np.round(a[both, 3].mean(), 4))
+
+print("\nLAB: chain (noise fill) plain/grouped against even mix")
+for s in range(5):
+    cp = first(crps(f"chain_noise_s{s}"), crps(f"chaing_noise_s{s}"))
+    cg = crps(f"chaing_noise_s{s}", "test_grouped")
+    ep, eg = rows[s][2], rows[s][3]
+    print(f"| {s} | {cell(ep)} | {cell(cp)} | {pct(ep, cp)} | {cell(eg)} | {cell(cg)} | {pct(eg, cg)} | {pct(ep, cg)} |")
+
+print("\nGROUP COUNT (seed 3 models)")
+for fill in ("noise", "zeros"):
+    base = f"even_mix_{fill}_s3"
+    line = [cell(crps(base))]
+    for g in (2, 3, 5):
+        name = base if g == 3 else f"groups{g}_{fill}_s3"
+        line.append(cell(crps(name, "test_grouped")))
+    print(f"| {fill} | " + " | ".join(line) + " |")
+
+print("\nSUITE RUNNER")
+for seed in (0, 1, 2):
+    out = []
+    for name in (f"zeros_s{seed}", f"zeros_s{seed}_grouped", f"noise_s{seed}", f"noise_s{seed}_grouped"):
+        f = f"{S}/runs/suite/{name}/results.json"
+        d = json.load(open(f)) if os.path.exists(f) else {}
+        im = d.get("imputation")
+        out.append(None if im is None else (im["base_test_csdi_crps"], im["base_all_csdi_crps"], im["ssl_test_csdi_crps"], im["base_test_linear_crps"]))
+    if out[0] is None:
+        continue
+    for k, label in enumerate(("base test", "base all", "ssl test")):
+        vals = [None if o is None else o[k] for o in out]
+        print(f"| {seed} | {label} | " + " | ".join(cell(v) for v in vals) + " | " + " | ".join(pct(vals[0], v) for v in vals[1:]) + " |")
+    print(f"   linear base test: {out[0][3]:.4f}")

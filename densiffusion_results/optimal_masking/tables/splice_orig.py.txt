@@ -1,0 +1,46 @@
+"""Rewrite the small-model table of section 1.2 (current benchmark) from the run outputs."""
+import glob
+import json
+import os
+from pathlib import Path
+
+S = "/tmp/claude-0/s/252973844253/scratchpad"
+runs = {os.path.basename(f)[:-5]: json.load(open(f)) for f in sorted(glob.glob(S + "/runs/b[1-9]/*.json"))}
+
+
+def row(label, name, key="test"):
+    r = runs.get(name)
+    if r is None or key not in r:
+        return None
+    t = r[key]
+    return f"| {label} | {t['mae']:.2f} | {t['learnable_mae']:.2f} | {t['unlearnable_mae']:.2f} |"
+
+
+t = runs["orig_even_mix_zeros_s0"]["test"]
+lines = [
+    f"| Imputer | All scored cells | Learnable cells ({t['learnable_n_cells']}) | Never-observed hours ({t['unlearnable_n_cells']:,}) |",
+    "| --- | ---: | ---: | ---: |",
+    f"| Straight line | {t['linear_mae']:.2f} | {t['learnable_linear_mae']:.2f} | {t['unlearnable_linear_mae']:.2f} |",
+]
+for label, name, key in (
+    ("Even mix, current inputs", "orig_even_mix_zeros_s0", "test"),
+    ("Even mix, current inputs, grouped sampling (section 2.3)", "orig_grouped_zeros_s0", "test_grouped"),
+    ("Even mix, noise fill (section 2.2)", "orig_even_mix_noise_s0", "test"),
+    ("Even mix, noise fill, grouped sampling", "orig_grouped_noise_s0", "test_grouped"),
+    ("Historical arm, noise fill", "orig_historical_noise_s0", "test"),
+):
+    line = row(label, name, key)
+    if line:
+        lines.append(line)
+table = "\n".join(lines)
+for name in ("orig_grouped_zeros_s0", "orig_grouped_noise_s0"):
+    r = runs.get(name)
+    if r:
+        a, b = r["test"], r["test_grouped"]
+        print(name, "CRPS all", round(a["crps"], 4), "->", round(b["crps"], 4), "learnable", round(a["learnable_crps"], 4), "->", round(b["learnable_crps"], 4), "unlearnable", round(a["unlearnable_crps"], 4), "->", round(b["unlearnable_crps"], 4))
+p = Path("docs/optimal_masking.md")
+s = p.read_text()
+i = s.index("| Imputer | All scored cells |")
+j = s.index("\n\n", i)
+p.write_text(s[:i] + table + s[j:])
+print(table)

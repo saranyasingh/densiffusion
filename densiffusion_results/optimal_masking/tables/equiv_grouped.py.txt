@@ -1,0 +1,56 @@
+"""Old lab wrapper (results of seeds 1-2) against the packaged GroupedDDPMSampler."""
+import argparse, sys
+import numpy as np, torch
+sys.path.insert(0, "scripts")
+import run_mask_design_lab as lab_mod
+from densiffusion.architectures.csdi import CSDIDenoiser
+from densiffusion.grouped_sampling import GroupedDDPMSampler
+from densiffusion.samplers import DDPMSampler
+from densiffusion.training import TrainingConfig
+
+S = "/tmp/claude-0/s/252973844253/scratchpad"
+args = argparse.Namespace(data=S + "/data/electricity.npz", n_channels=8, observe_length=12, block_length=13, gap_rate=0.1, channel_specific=0.35, period=24, window=73, stride=24, eval_stride=72, mask_seed=0, menu="family", dilate_depth=4, carve_run=10, design_draws=4, weight_cap=10.0)
+lab = lab_mod.Lab(args)
+torch.set_num_threads(1)
+model = CSDIDenoiser(8, hidden_channels=32, residual_layers=2, attention_heads=4)
+model.load_state_dict(torch.load(S + "/models/even_mix_zeros_s3.pt"))
+availability, truth = lab.avail["test"][:3], lab.z["test"][:3]
+observed = np.where(availability, truth, 0.0)
+n_samples, groups = 2, 3
+config = TrainingConfig(diffusion_steps=50, beta_start=1e-4, beta_end=0.5, schedule="quadratic", batch_size=len(availability) * n_samples)
+
+
+class ActiveOnly(torch.nn.Module):  # the wrapper the earlier lab runs used (zeros mode)
+    def __init__(self, model, active):
+        super().__init__()
+        self.model = model
+        self.register_buffer("active", torch.as_tensor(active), persistent=False)
+
+    def forward(self, noisy, steps, *, observed, mask, dt):
+        return self.model(noisy * self.active, steps, observed=observed, mask=mask, dt=dt)
+
+
+def old_labels(availability, groups, mode, rng):
+    if mode == "cells":
+        return rng.integers(0, groups, size=availability.shape)
+    n, length, channels = availability.shape
+    hidden = ~availability
+    before = np.concatenate((np.zeros((n, 1, channels), bool), hidden[:, :-1]), axis=1)
+    time = np.arange(length)[None, :, None]
+    run_start = np.maximum.accumulate(np.where(hidden & ~before, time, -1), axis=1)
+    by_start = rng.integers(0, groups, size=(n, length))
+    return by_start[np.arange(n)[:, None, None], np.maximum(run_start, 0)]
+
+
+for mode in ("cells", "runs"):
+    rng = np.random.default_rng(123)
+    label = old_labels(availability, groups, mode, rng)
+    old = np.repeat(observed[:, None], n_samples, axis=1)
+    for group in range(groups):
+        active = ~availability & (label == group)
+        shown = ActiveOnly(model, np.repeat(active, n_samples, axis=0))
+        draws = DDPMSampler(shown, config).sample(observed, factor=1, n_samples=n_samples, dt=1.0, rng=rng, mask=~availability)
+        old = np.where(active[:, None], draws, old)
+    new = GroupedDDPMSampler(model, config, groups=groups, mode=mode, unavailable_fill="zeros").sample(
+        observed, factor=1, n_samples=n_samples, dt=1.0, rng=np.random.default_rng(123), mask=~availability)
+    print(mode, "identical:", np.array_equal(old, new), "max abs difference:", float(np.abs(old - new).max()))

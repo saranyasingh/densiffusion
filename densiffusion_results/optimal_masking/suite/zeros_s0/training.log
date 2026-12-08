@@ -1,0 +1,74 @@
+2026-12-08 01:39:18,823 even_mix: per-window uniform draw over 5 arms (bernoulli, uniform, gap, historical, mix)
+2026-12-08 01:39:18,824 lstnet_electricity bandit-runner strategy=even_mix arm_set=family natural=False probe=pattern_base_densify reward=n/a: T=26304 C=8; windows train/val/probe=765/162/162; probe target fraction=0.581; steps=2016 (warmup 201, burst 200); easiness_penalty=0.000
+2026-12-08 01:39:32,691 epoch=1 train_loss=0.57315 lr=0.001
+2026-12-08 01:39:45,899 epoch=2 train_loss=0.338582 lr=0.001
+2026-12-08 01:39:59,741 epoch=3 train_loss=0.329489 lr=0.001
+2026-12-08 01:40:15,017 epoch=4 train_loss=0.288973 lr=0.001
+2026-12-08 01:40:30,288 epoch=5 train_loss=0.274656 lr=0.001
+2026-12-08 01:40:44,129 epoch=6 train_loss=0.261203 lr=0.001
+2026-12-08 01:40:57,405 epoch=7 train_loss=0.254756 lr=0.001
+2026-12-08 01:41:10,858 epoch=8 train_loss=0.242225 lr=0.001
+2026-12-08 01:41:24,227 epoch=9 train_loss=0.234705 lr=0.001
+2026-12-08 01:41:38,172 epoch=10 train_loss=0.237387 validation_loss=0.35458 lr=0.001
+2026-12-08 01:41:51,406 epoch=11 train_loss=0.253692 lr=0.001
+2026-12-08 01:42:04,462 epoch=12 train_loss=0.240656 lr=0.001
+2026-12-08 01:42:17,458 epoch=13 train_loss=0.217188 lr=0.001
+2026-12-08 01:42:30,590 epoch=14 train_loss=0.236794 lr=0.001
+2026-12-08 01:42:43,612 epoch=15 train_loss=0.213844 lr=0.001
+2026-12-08 01:42:56,540 epoch=16 train_loss=0.213943 lr=0.001
+2026-12-08 01:43:09,617 epoch=17 train_loss=0.226103 lr=0.001
+2026-12-08 01:43:22,564 epoch=18 train_loss=0.223894 lr=0.001
+2026-12-08 01:43:35,320 epoch=19 train_loss=0.221789 lr=0.001
+2026-12-08 01:43:48,456 epoch=20 train_loss=0.207832 validation_loss=0.364164 lr=0.001
+2026-12-08 01:44:01,153 epoch=21 train_loss=0.217916 lr=0.001
+2026-12-08 01:44:13,815 epoch=22 train_loss=0.200517 lr=0.001
+2026-12-08 01:44:26,418 epoch=23 train_loss=0.216841 lr=0.001
+2026-12-08 01:44:39,186 epoch=24 train_loss=0.203694 lr=0.001
+2026-12-08 01:44:52,525 epoch=25 train_loss=0.214589 lr=0.001
+2026-12-08 01:45:07,031 epoch=26 train_loss=0.220901 lr=0.001
+2026-12-08 01:45:21,402 epoch=27 train_loss=0.225502 lr=0.001
+2026-12-08 01:45:35,403 epoch=28 train_loss=0.20575 lr=0.001
+2026-12-08 01:45:49,415 epoch=29 train_loss=0.195723 lr=0.001
+2026-12-08 01:46:03,135 epoch=30 train_loss=0.200051 validation_loss=0.405026 lr=0.001
+2026-12-08 01:46:15,722 epoch=31 train_loss=0.206482 lr=0.001
+2026-12-08 01:46:27,941 epoch=32 train_loss=0.190398 lr=0.0001
+2026-12-08 01:46:40,193 epoch=33 train_loss=0.198237 lr=0.0001
+2026-12-08 01:46:52,374 epoch=34 train_loss=0.210892 lr=0.0001
+2026-12-08 01:47:04,331 epoch=35 train_loss=0.209884 lr=0.0001
+2026-12-08 01:47:16,539 epoch=36 train_loss=0.19138 lr=0.0001
+2026-12-08 01:47:28,965 epoch=37 train_loss=0.188094 lr=0.0001
+2026-12-08 01:47:41,433 epoch=38 train_loss=0.196121 lr=1e-05
+2026-12-08 01:47:53,845 epoch=39 train_loss=0.189128 lr=1e-05
+2026-12-08 01:48:06,659 epoch=40 train_loss=0.19852 validation_loss=0.420231 lr=1e-05
+2026-12-08 01:48:19,506 epoch=41 train_loss=0.195022 lr=1e-05
+2026-12-08 01:48:31,850 epoch=42 train_loss=0.20119 validation_loss=0.4211 lr=1e-05
+2026-12-08 01:48:31,855 Imputing full series with 4 CSDI draws
+2026-12-08 01:55:59,556 even_mix: per-window uniform draw over 5 arms (bernoulli, uniform, gap, historical, mix)
+2026-12-08 01:55:59,573 lstnet_electricity bandit-runner strategy=even_mix arm_set=family natural=False probe=pattern_base_densify reward=n/a: T=26304 C=8; windows train/val/probe=765/162/162; probe target fraction=0.581; steps=2016 (warmup 201, burst 200); easiness_penalty=0.000
+2026-12-08 01:56:00,040 Loading checkpoint /tmp/claude-0/s/252973844253/scratchpad/runs/suite/zeros_s0/csdi.pt
+2026-12-08 01:56:00,277 Imputing full series with 4 CSDI draws
+2026-12-08 02:05:59,821 Imputation CRPS:
+{
+  "base_all_csdi_crps": 0.2725914196509222,
+  "base_all_linear_crps": 0.7434831197555867,
+  "base_all_n_cells": 120606,
+  "base_test_csdi_crps": 0.2896349364737085,
+  "base_test_linear_crps": 0.751644166358516,
+  "base_test_n_cells": 17713,
+  "ssl_all_csdi_crps": 0.2777068393752795,
+  "ssl_all_linear_crps": 0.5141624423517984,
+  "ssl_all_n_cells": 18002,
+  "ssl_test_csdi_crps": 0.322134750010152,
+  "ssl_test_linear_crps": 0.5105241347732502,
+  "ssl_test_n_cells": 4186,
+  "policy": "skip_fully_missing_windows_linear_fallback",
+  "n_windows": 366,
+  "n_windows_skipped_fully_missing": 0,
+  "windows_skipped_fraction": 0.0,
+  "n_hidden_cells": 120606,
+  "n_hidden_cells_csdi": 120606,
+  "n_hidden_cells_linear_fallback": 0,
+  "hidden_cells_linear_fallback_fraction": 0.0,
+  "skipped_window_starts_sample": [],
+  "skipped_window_starts_truncated": false
+}

@@ -1,0 +1,239 @@
+"""Print the check_numbers.py block for section 2.9, with the numbers the write-up quotes.
+
+The quoted values are read from the tables of docs/optimal_masking.md, so the
+block compares the text of the write-up with the saved outputs.
+"""
+import re
+from pathlib import Path
+
+doc = Path("docs/optimal_masking.md").read_text()
+section = doc[doc.index("### 2.9 "):doc.index('## 3. What "optimal masking" means')]
+
+
+def table(header_start):
+    lines = section.split("\n")
+    i = next(k for k, line in enumerate(lines) if line.startswith(header_start))
+    rows = []
+    for line in lines[i + 2:]:
+        if not line.startswith("|"):
+            break
+        rows.append([c.strip() for c in line.strip("|").split("|")])
+    return rows
+
+
+def number(text):
+    return float(text.replace("%", "").replace(",", "").replace("+", ""))
+
+
+def run_name(model, fill, seed):
+    fill = "zeros" if fill == "zero" else "noise"
+    stem = {"PriSTI": "pristi", "SSSD": "sssd32x10k", "SSSD, wide": "sssd64",
+            "TimeAutoDiff": "tad64", "CSDI": "csdi"}[model]
+    return f"{stem}_{fill}_s{seed}"
+
+
+out = []
+out.append("# " + "-" * 74)
+out.append('section("Section 2.9: other architectures (test split, 8 draws)")')
+out.append("ARCHITECTURES = [")
+for model, fill, seed, mae, one, grouped, change, cost in table("| Model | Fill | Seed | Median error"):
+    value, error = change.split("±")
+    out.append(
+        f'    ("{run_name(model, fill, seed)}", {mae}, {one}, {grouped}, '
+        f"{number(value)}, {number(error)}, {number(cost)}),"
+    )
+out.append("]")
+out.append('''for run, mae, one, grouped, change, error, cost in ARCHITECTURES:
+    result = lab(run)
+    check(f"{run}, median error", result["test"]["mae"], mae, 3)
+    check(f"{run}, one-shot", result["test"]["crps"], one, 4)
+    check(f"{run}, grouped", result["test_grouped"]["crps"], grouped, 4)
+    check(f"{run}, change (%)", 100 * result["test_change"]["change"], change, 1)
+    check(
+        f"{run}, standard error (points)",
+        100 * result["test_change"]["standard_error"],
+        error,
+        1,
+    )
+    check(
+        f"{run}, equal cost at 16 draws (%)",
+        cost_change(result["test"], result["test_grouped"], 16, 3),
+        cost,
+        1,
+    )
+''')
+out.append('section("Section 2.9: what the other missing cells hold (two draws)")')
+out.append("FOLLOW = [")
+for model, fill, seed, one, a, b, c, share in table("| Model | Fill | Seed | One-shot | (a) fill"):
+    out.append(
+        f'    ("{run_name(model, fill, seed)}", {one}, {a}, {b}, {c}, {number(share)}),'
+    )
+out.append("]")
+out.append('''LAB_NAME = {
+    "csdi_noise_s1": "ab_noise_s1",
+    "csdi_noise_s3": "ab_noise_s3",
+    "csdi_zeros_s3": "ab_zeros_s3",
+}
+for run, one, shown_fill, shown_true, shown_day, share in FOLLOW:
+    result = other(f"denoiser_inputs/follow/{run}.json")
+    one_shot = lab(LAB_NAME.get(run, run))["test"]["abs_error"]
+    check(f"{run}, one-shot", one_shot, one, 3)
+    check(f"{run}, fill shown", result["fill"]["abs_error"], shown_fill, 3)
+    check(f"{run}, true values shown", result["true"]["abs_error"], shown_true, 3)
+    check(f"{run}, another day shown", result["wrong"]["abs_error"], shown_day, 3)
+    check(f"{run}, share followed (%)", 100 * result["followed"], share, 1)
+''')
+out.append('section("Section 2.9: single denoising steps")')
+out.append("SINGLE_STEP = [")
+for row in table("| Model | Fill | Seed | 4% |"):
+    model, fill, seed = row[:3]
+    changes = ", ".join(str(int(number(v))) for v in row[3:8])
+    out.append(f'    ("{run_name(model, fill, seed)}", [{changes}], {number(row[8])}),')
+out.append("]")
+out.append('''for run, changes, moves in SINGLE_STEP:
+    result = other(f"denoiser_inputs/single_step/{run}.json")
+    pairs = list(zip(result["grouped"], result["one_shot"], strict=True))
+    for level, (grouped, one_shot) in zip(result["levels"], pairs, strict=True):
+        quoted = changes[result["levels"].index(level)]
+        check(f"{run}, step {level}, change (%)", percent(grouped, one_shot), quoted, 0)
+    moved = max(
+        100 * a / b for a, b in zip(result["switched"], result["one_shot"], strict=True)
+    )
+    check(f"{run}, prediction moves by (%)", moved, moves, 1)
+''')
+out.append('section("Section 2.9: CSDI at eight draws, other content at the other cells")')
+out.append("OTHER_CONTENT = [")
+label_to_run = {
+    "CSDI, noise fill, seed 1": "csdi_noise_s1",
+    "CSDI, noise fill, seed 3": "csdi_noise_s3",
+    "CSDI, zero fill, seed 3": "csdi_zeros_s3",
+}
+for label, one, grouped, true, draft in table("| Model | One-shot | Grouped | (i)"):
+    draft = "None" if draft == "not run" else draft
+    out.append(f'    ("{label_to_run[label]}", {one}, {grouped}, {true}, {draft}),')
+out.append("]")
+out.append('''for run, one, grouped, shown_true, shown_draft in OTHER_CONTENT:
+    known = lab(LAB_NAME[run])
+    check(f"{run}, one-shot", known["test"]["crps"], one, 4)
+    check(f"{run}, grouped", known["test_grouped"]["crps"], grouped, 4)
+    result = other(f"denoiser_inputs/true_others/{run}.json")
+    check(f"{run}, true values shown", result["oracle_others"]["crps"], shown_true, 4)
+    if shown_draft is not None:
+        result = other(f"denoiser_inputs/draft_others/{run}.json")
+        check(f"{run}, grouped draw shown", result["draft_others"]["crps"], shown_draft, 4)
+        check(f"{run}, grouped, second run", result["grouped"]["crps"], grouped, 4)
+''')
+# the noise-fill bullet: one-shot CRPS of the noise-fill model against the zero-fill one
+flat = " ".join(section.split())
+m = re.search(
+    r"by ([\d.%, and]+) for PriSTI and by ([\d.%, and]+) for SSSD\. For TimeAutoDiff "
+    r"the change is ([-+\d.%, and]+): no direction",
+    flat,
+)
+assert m, "noise-fill bullet not found"
+
+
+def numbers(text):
+    return [float(v) for v in re.findall(r"[-+]?\d+\.\d+", text)]
+
+
+out.append('section("Section 2.9: the noise fill against the zero fill, one-shot CRPS")')
+out.append("FILL_EFFECT = [")
+for stem, quoted, sign in (
+    ("pristi", numbers(m.group(1)), -1), ("sssd32x10k", numbers(m.group(2)), -1),
+    ("tad64", numbers(m.group(3)), 1),
+):
+    for seed, value in enumerate(quoted):
+        out.append(f'    ("{stem}", {seed}, {sign * value}),')
+out.append("]")
+out.append('''for stem, seed, quoted in FILL_EFFECT:
+    noise = lab(f"{stem}_noise_s{seed}")["test"]["crps"]
+    zeros = lab(f"{stem}_zeros_s{seed}")["test"]["crps"]
+    check(f"{stem}, seed {seed}, noise fill against zero fill (%)", percent(noise, zeros), quoted, 1)
+''')
+
+try:
+    rows = table("| Model | One-shot | (a) fill")
+except StopIteration:
+    rows = []
+if rows:
+    out.append('section("Section 2.9: the traffic models under the same test (two draws)")')
+    out.append("TRAFFIC_FOLLOW = [")
+    for label, ones, a, b, c, share in rows:
+        found = re.fullmatch(r"CSDI on traffic, (zero|noise) fill, seed (\d)", label)
+        fill = "zeros" if found.group(1) == "zero" else "noise"
+        name = f"traffic_{fill}_s{found.group(2)}"
+        ones = "[" + ", ".join(v.strip() for v in ones.split(",")) + "]"
+        out.append(f'    ("{name}", {ones}, {a}, {b}, {c}, {number(share)}),')
+    out.append("]")
+    out.append('''for run, ones, shown_fill, shown_true, shown_day, share in TRAFFIC_FOLLOW:
+    result = other(f"denoiser_inputs/follow/{run}.json")
+    for name, one in zip((run, run + "_all"), ones, strict=False):
+        check(f"{name}, one-shot", lab(name)["test"]["abs_error"], one, 3)
+    check(f"{run}, fill shown", result["fill"]["abs_error"], shown_fill, 3)
+    check(f"{run}, true values shown", result["true"]["abs_error"], shown_true, 3)
+    check(f"{run}, another day shown", result["wrong"]["abs_error"], shown_day, 3)
+    check(f"{run}, share followed (%)", 100 * result["followed"], share, 1)
+''')
+
+rows = table("| Model | Windows | Held-out cells | Held-out change | True change | The rule")
+if rows:
+    out.append('section("Section 2.9: the check of section 2.8 on these models")')
+    out.append("WHOLE_SERIES = [")
+    stem = {"PriSTI": "pristi", "SSSD": "sssd32x10k", "TimeAutoDiff": "tad64"}
+    missed = []
+    for label, windows, cells, held, true, takes, right in rows:
+        model, fill = label.split(", ")
+        name = f"ws_{stem[model]}_{'zeros' if fill.startswith('zero') else 'noise'}_s0"
+        h, he = held.split("±")
+        t, te = true.split("±")
+        if right != "yes":
+            assert right == "no: misses a gain", right
+            missed.append(name)
+        out.append(
+            f'    ("{name}", {int(number(windows))}, {int(number(cells))}, {number(h)}, '
+            f'{number(he)}, {number(t)}, {number(te)}, "{takes}", {right == "yes"}),'
+        )
+    out.append("]")
+    out.append('''for run, windows, cells, held, held_error, true, true_error, takes, right in WHOLE_SERIES:
+    result = lab(run)
+    check(f"{run}, windows", result["windows"]["all"], windows, 0)
+    check(f"{run}, held-out cells", result["ssl_sampled_all"]["n_cells"], cells, 0)
+    change = result["ssl_sampled_all_change"]
+    check(f"{run}, held-out change (%)", 100 * change["change"], held, 1)
+    check(f"{run}, its error (points)", 100 * change["standard_error"], held_error, 1)
+    decided = "grouped" if change["z"] < -2 else "one-shot"
+    check(f"{run}, the rule takes {takes}", float(decided == takes), 1.0, 0)
+    change = result["all_change"]
+    check(f"{run}, true change (%)", 100 * change["change"], true, 1)
+    check(f"{run}, its error (points)", 100 * change["standard_error"], true_error, 1)
+    gains = change["z"] < -2 and change["change"] < -0.02
+    agrees = gains if decided == "grouped" else abs(change["z"]) < 2
+    check(f"{run}, the rule is right: {right}", float(agrees == right), 1.0, 0)
+''')
+    found = re.search(
+        r"the held-out change is ([-+][\d.]+)% ± ([\d.]+) on the windows inside it and "
+        r"([-+][\d.]+)% ± ([\d.]+) on the rest, against a true change of "
+        r"([-+][\d.]+)% ± ([\d.]+) and ([-+][\d.]+)% ± ([\d.]+)\.",
+        flat,
+    )
+    assert bool(found) == bool(missed) and len(missed) <= 1, missed
+    if found:
+        q = [float(v) for v in found.groups()]
+        out.append("STRETCH = [")
+        out.append(
+            f'    ("{missed[0]}", ({q[0]}, {q[1]}), ({q[2]}, {q[3]}), ({q[4]}, {q[5]}), '
+            f"({q[6]}, {q[7]})),"
+        )
+        out.append("]")
+        out.append('''for run, held_in, held_rest, true_in, true_rest in STRETCH:
+    result = lab(run)
+    parts = stretch(result, "ssl_sampled_all", "ssl_sampled_all_grouped")
+    parts += stretch(result, "all", "all_grouped")
+    labels = ("held-out, training stretch", "held-out, rest", "true, training stretch", "true, rest")
+    quoted = (held_in, held_rest, true_in, true_rest)
+    for label, part, (value, error) in zip(labels, parts, quoted, strict=True):
+        check(f"{run}, {label} (%)", 100 * part["change"], value, 1)
+        check(f"{run}, {label}, its error (points)", 100 * part["standard_error"], error, 1)
+''')
+print("\n".join(out))

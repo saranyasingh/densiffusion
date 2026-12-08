@@ -1,0 +1,4 @@
+lg30_noise_s4 --policy even_mix --fill noise --seed 4 --load-model /tmp/claude-0/s/252973844253/scratchpad/models/even_mix_noise_s4.pt --groups 3 --group-mode runs --group-below 30
+lg30_noise_s0 --policy even_mix --fill noise --seed 0 --load-model /tmp/claude-0/s/252973844253/scratchpad/models/even_mix_noise_s0.pt --groups 3 --group-mode runs --group-below 30
+lg30_noise_s2 --policy even_mix --fill noise --seed 2 --load-model /tmp/claude-0/s/252973844253/scratchpad/models/even_mix_noise_s2.pt --groups 3 --group-mode runs --group-below 30
+lg30_noise_s3 --policy even_mix --fill noise --seed 3 --load-model /tmp/claude-0/s/252973844253/scratchpad/models/even_mix_noise_s3.pt --groups 3 --group-mode runs --group-below 30

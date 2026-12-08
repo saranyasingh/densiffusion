@@ -1,0 +1,1 @@
+ws_pristi_noise_s0 --arch pristi --hidden 32 --layers 2 --heads 4 --beta-end 0.2 --policy even_mix --groups 3 --group-mode runs --n-samples 4 --ssl-sampled --ssl-arm historical --whole-series --eval-stride 144 --fill noise --seed 0 --load-model /tmp/claude-0/s/252973844253/scratchpad/models/pristi_noise_s0.pt

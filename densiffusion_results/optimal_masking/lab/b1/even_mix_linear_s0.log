@@ -1,0 +1,18 @@
+Traceback (most recent call last):
+  File "/home/user/densiffusion/scripts/run_mask_design_lab.py", line 451, in <module>
+    main()
+  File "/home/user/densiffusion/scripts/run_mask_design_lab.py", line 434, in main
+    results["train_loss"] = train(lab, model, config, probs, design if args.iw else None, args)
+                            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/user/densiffusion/scripts/run_mask_design_lab.py", line 239, in train
+    error = denoising_error(
+            ^^^^^^^^^^^^^^^^
+  File "/home/user/densiffusion/scripts/run_mask_design_lab.py", line 210, in denoising_error
+    other = other_cells(fill, alpha, noise, conditioning.numpy(), target.numpy(), target.dtype)
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/user/densiffusion/scripts/run_mask_design_lab.py", line 200, in other_cells
+    line = linear_fill(np.where(conditioning_np, target_np, 0.0), ~conditioning_np)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/user/densiffusion/src/densiffusion/fx.py", line 820, in linear_fill
+    raise ValueError("each series/channel needs at least one observation")
+ValueError: each series/channel needs at least one observation

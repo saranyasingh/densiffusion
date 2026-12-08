@@ -1,0 +1,85 @@
+### 2.5 Cost: the same compute spent on more draws
+
+Grouped sampling runs three passes for every draw. The same compute could buy
+three times as many one-shot draws, and more draws lower the score of any
+sampler: the ensemble CRPS of `n` draws has expectation `A - (n - 1) / (2n) ·
+B`, where `A` is the mean distance from a draw to the truth and `B` the mean
+distance between two draws. Both are properties of the sampler and not of `n`,
+so the draws of one run give the score that any other number of draws would
+have had (`abs_error` and `pair_distance` in the lab output; the runner saves
+its draws). The suite's default is 16 draws. The lab used 8 and the runner
+experiments 4.
+
+Change in CRPS, grouped against one-shot sampling of the same model (all
+scored cells):
+
+| Model | Passes | Same draws, as run | Same cost, as run | Same draws, 16 | Same cost, 16 | Unlimited draws |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Lab, noise fill, seed 0 | 3.0 | -4.5% | +2.0% | -4.4% | -1.0% | -4.2% |
+| Lab, noise fill, seed 1 | 3.0 | -16.4% | -12.0% | -16.8% | -14.5% | -17.2% |
+| Lab, noise fill, seed 2 | 3.0 | -4.8% | +1.0% | -4.9% | -1.9% | -5.0% |
+| Lab, noise fill, seed 3 | 3.0 | -6.2% | -0.9% | -6.1% | -3.4% | -6.0% |
+| Lab, noise fill, seed 4 | 3.0 | -11.1% | -6.3% | -11.3% | -8.9% | -11.5% |
+| Lab, current inputs, seed 3 | 3.0 | -32.9% | -30.3% | -33.4% | -32.1% | -34.0% |
+| Runner, current checkpoint, seed 0 | 3.0 | -14.0% | -3.3% | -14.2% | -11.4% | -14.3% |
+| Runner, current checkpoint, seed 1 | 3.0 | -30.6% | -22.6% | -31.7% | -29.6% | -32.1% |
+| Runner, current checkpoint, seed 2 | 3.0 | -9.6% | +2.0% | -9.9% | -6.9% | -10.0% |
+| Runner, noise-fill checkpoint, seed 0 | 3.0 | -7.9% | +3.6% | -8.1% | -5.1% | -8.1% |
+| Runner, noise-fill checkpoint, seed 1 | 3.0 | -9.0% | +3.4% | -8.9% | -5.7% | -8.9% |
+| Runner, noise-fill checkpoint, seed 2 | 3.0 | -10.7% | +1.2% | -10.9% | -7.8% | -11.0% |
+
+("Same cost" gives one-shot sampling as many times the draws as grouped
+sampling runs passes: 8 against 24 in the lab, 4 against 12 in the runner, 16
+against 48 in the fifth column.)
+
+- At the same number of draws the gain is 4.4% to 33.4% over the 12 models,
+  whatever the number.
+- With unlimited draws for both it is 4.2% to 34.0%. The sampler itself is
+  better in every model.
+- At the same cost and the suite's 16 draws it is 1.0% to 32.1%: at least 2%
+  in 10 of 12 models. The exceptions are lab models whose one-shot sampling
+  was already good.
+- At the same cost and the 4 or 8 draws of these experiments it is between
+  -30.3% and +3.6%: at least 2% in 5 of 12 models and worse than one-shot
+  sampling in 6. With so few draws the penalty `B / (2n)` is large, and extra
+  draws remove it as well as grouping removes the mismatch.
+- Direct check on the noise-fill model of seed 3: one-shot sampling with 24
+  draws scores 0.2221, and the formula applied to the 8-draw run gives 0.2223.
+  Grouped sampling with 8 draws scores 0.2202. The absolute error of the
+  per-cell median, which is what the forecaster reads, is 0.3064 for one-shot
+  sampling with 8 draws, 0.2977 with 24, and 0.2844 for grouped sampling with
+  8: at the same cost the median is still 4.5% better.
+
+Grouping only at the low-noise steps (section 2.3) is cheaper. Lab, noise-fill
+models, 8 draws, CRPS with the change against one-shot sampling in brackets;
+the number of passes is in the heading:
+
+| Seed | One-shot | All steps (3.0 passes) | Below step 30 (2.2) | Below step 20 (1.8) | Below step 10 (1.4) |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 0 | 0.2215 | 0.2115 (-4.5%) | 0.2108 (-4.8%) | 0.2122 (-4.2%) | not run |
+| 1 | 0.2876 | 0.2404 (-16.4%) | 0.2407 (-16.3%) | 0.2497 (-13.2%) | 0.2717 (-5.5%) |
+| 2 | 0.2236 | 0.2128 (-4.8%) | 0.2115 (-5.4%) | 0.2129 (-4.8%) | not run |
+| 3 | 0.2346 | 0.2202 (-6.2%) | 0.2191 (-6.6%) | 0.2199 (-6.3%) | not run |
+| 4 | 0.2581 | 0.2295 (-11.1%) | 0.2287 (-11.4%) | 0.2362 (-8.5%) | not run |
+
+- Below step 30: 99% to 112% of the gain of grouping at every step (5 seeds),
+  at 2.2 passes. At the same cost and 16 draws: -2.1%, -14.8%, -3.0%, -4.4%,
+  -9.7%.
+- Below step 20: 76% to 102% of the gain of grouping at every step (5 seeds),
+  at 1.8 passes. At the same cost and 16 draws: -2.0%, -11.9%, -2.8%, -4.5%,
+  -7.1%.
+- Below step 10: 34% of the gain of grouping at every step (1 seed), at 1.4
+  passes. At the same cost and 16 draws: -4.6%.
+- A zero-fill model needs the grouping at every step, as expected: for seed 3,
+  0.4178 in one shot, 0.2802 with three groups at every step and 0.3461 with
+  groups below step 20.
+- Suite runner, noise-fill checkpoints, all missing cells, 3 seeds: grouping
+  below step 30 changes CRPS by -7.9%, -8.6% and -8.9% at the same 4 draws
+  (grouping at every step: -7.9%, -9.0% and -10.7%). At the same cost and 16
+  draws: -5.6%, -5.7% and -6.5% (grouping at every step: -5.1%, -5.7% and
+  -7.8%).
+- The divergence of Proposition 5(a) per cell of unit size is 0.064 at step
+  30, 0.53 at step 20 and 5.0 at step 10. The gain is kept where the grouping
+  starts before that divergence is large.
+
+

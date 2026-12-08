@@ -1,0 +1,1 @@
+big_zeros_s0 --policy even_mix --fill zeros --seed 0 --hidden 64 --layers 4 --heads 8 --n-samples 4 --groups 3 --group-mode runs --save-model /tmp/claude-0/s/252973844253/scratchpad/models/big_zeros_s0.pt

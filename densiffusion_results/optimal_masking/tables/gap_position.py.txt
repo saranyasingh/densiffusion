@@ -1,0 +1,49 @@
+"""Change of the median fill's absolute error by distance to the nearest observed cell (runner outputs)."""
+import os
+
+import numpy as np
+
+S = "/tmp/claude-0/s/252973844253/scratchpad"
+BINS = ((1, 1), (2, 2), (3, 4), (5, 7))
+
+
+def _load(name):
+    f = f"{S}/runs/suite/{name}/imputed.npz"
+    if not os.path.exists(f):
+        return None
+    z = np.load(f, allow_pickle=False)
+    return z["draws_norm"], z["target_norm"][0], z["observed"][0]
+
+
+def _distance(observed):
+    steps, channels = observed.shape
+    far = 10**6
+    left = np.full((steps, channels), far)
+    right = np.full((steps, channels), far)
+    last = np.full(channels, -far)
+    for t in range(steps):
+        last = np.where(observed[t], t, last)
+        left[t] = t - last
+    nxt = np.full(channels, far)
+    for t in range(steps - 1, -1, -1):
+        nxt = np.where(observed[t], t, nxt)
+        right[t] = nxt - t
+    return np.minimum(left, right)
+
+
+def changes(one_name, grouped_name):
+    """Percent change of the median fill's error in each distance bin, or None."""
+    one, grouped = _load(one_name), _load(grouped_name)
+    if one is None or grouped is None:
+        return None
+    draws_one, target, observed = one
+    draws_grouped = grouped[0]
+    distance = _distance(observed)
+    missing = ~observed
+    error_one = np.abs(np.median(draws_one, axis=0) - target)
+    error_grouped = np.abs(np.median(draws_grouped, axis=0) - target)
+    out = []
+    for low, high in BINS:
+        cells = missing & (distance >= low) & (distance <= high)
+        out.append(100 * (error_grouped[cells].mean() / error_one[cells].mean() - 1))
+    return out

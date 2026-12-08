@@ -1,0 +1,10 @@
+"""Replace the Summary section of docs/optimal_masking.md with work/summary.md."""
+from pathlib import Path
+
+S = "/tmp/claude-0/s/252973844253/scratchpad"
+p = Path("docs/optimal_masking.md")
+s = p.read_text()
+i = s.index("## Summary")
+j = s.index("## 1. The benchmark cannot separate mask policies")
+p.write_text(s[:i] + Path(S + "/work/summary_now.md").read_text().rstrip("\n") + "\n\n" + s[j:])
+print("summary replaced")

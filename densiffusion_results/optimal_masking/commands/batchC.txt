@@ -1,0 +1,3 @@
+sel_zeros_s3 --policy even_mix --fill zeros --seed 3 --load-model /tmp/claude-0/s/252973844253/scratchpad/models/even_mix_zeros_s3.pt --groups 3 --group-mode runs --proxy-only --ssl-sampled
+sel_noise_s4 --policy even_mix --fill noise --seed 4 --load-model /tmp/claude-0/s/252973844253/scratchpad/models/even_mix_noise_s4.pt --groups 3 --group-mode runs --proxy-only --ssl-sampled --group-below 30
+sel_long_noise_s1 --policy even_mix --fill noise --seed 1 --load-model /tmp/claude-0/s/252973844253/scratchpad/models/long_noise_s1.pt --groups 3 --group-mode runs --proxy-only --ssl-sampled --group-below 30

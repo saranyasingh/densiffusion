@@ -1,0 +1,182 @@
+{
+ "true_kappa": {
+  "P1 one block of 16 at the tail": 46.17,
+  "P2 two blocks of 8": 21.49,
+  "P3 eight blocks of 2": 2.88,
+  "P4 sixteen single cells": 1.0
+ },
+ "estimates": [
+  {
+   "series_length": 20000,
+   "observed_fraction": 0.5,
+   "fewest_pairs_at_any_lag": 2956,
+   "covariance_error_norm_median": 1.6551,
+   "patterns": {
+    "P1 one block of 16 at the tail": {
+     "kappa_hat_median": 46.02,
+     "kappa_hat_10_90": [
+      43.72,
+      50.9
+     ],
+     "interval_median": [
+      0.0,
+      Infinity
+     ],
+     "interval_contains_truth": 1.0
+    },
+    "P2 two blocks of 8": {
+     "kappa_hat_median": 22.85,
+     "kappa_hat_10_90": [
+      21.48,
+      24.55
+     ],
+     "interval_median": [
+      0.0,
+      Infinity
+     ],
+     "interval_contains_truth": 1.0
+    },
+    "P3 eight blocks of 2": {
+     "kappa_hat_median": 3.45,
+     "kappa_hat_10_90": [
+      3.28,
+      3.7
+     ],
+     "interval_median": [
+      0.0,
+      Infinity
+     ],
+     "interval_contains_truth": 1.0
+    },
+    "P4 sixteen single cells": {
+     "kappa_hat_median": 1.36,
+     "kappa_hat_10_90": [
+      1.24,
+      1.48
+     ],
+     "interval_median": [
+      0.0,
+      Infinity
+     ],
+     "interval_contains_truth": 1.0
+    }
+   }
+  },
+  {
+   "series_length": 200000,
+   "observed_fraction": 0.501,
+   "fewest_pairs_at_any_lag": 30967,
+   "covariance_error_norm_median": 0.375,
+   "patterns": {
+    "P1 one block of 16 at the tail": {
+     "kappa_hat_median": 46.93,
+     "kappa_hat_10_90": [
+      45.08,
+      48.15
+     ],
+     "interval_median": [
+      0.0,
+      Infinity
+     ],
+     "interval_contains_truth": 1.0
+    },
+    "P2 two blocks of 8": {
+     "kappa_hat_median": 21.87,
+     "kappa_hat_10_90": [
+      21.41,
+      22.73
+     ],
+     "interval_median": [
+      0.0,
+      Infinity
+     ],
+     "interval_contains_truth": 1.0
+    },
+    "P3 eight blocks of 2": {
+     "kappa_hat_median": 3.06,
+     "kappa_hat_10_90": [
+      3.03,
+      3.18
+     ],
+     "interval_median": [
+      0.0,
+      Infinity
+     ],
+     "interval_contains_truth": 1.0
+    },
+    "P4 sixteen single cells": {
+     "kappa_hat_median": 1.09,
+     "kappa_hat_10_90": [
+      1.07,
+      1.13
+     ],
+     "interval_median": [
+      0.0,
+      Infinity
+     ],
+     "interval_contains_truth": 1.0
+    }
+   }
+  },
+  {
+   "series_length": 2000000,
+   "observed_fraction": 0.5,
+   "fewest_pairs_at_any_lag": 309848,
+   "covariance_error_norm_median": 0.1074,
+   "patterns": {
+    "P1 one block of 16 at the tail": {
+     "kappa_hat_median": 46.32,
+     "kappa_hat_10_90": [
+      45.64,
+      46.7
+     ],
+     "interval_median": [
+      0.0,
+      Infinity
+     ],
+     "interval_contains_truth": 1.0
+    },
+    "P2 two blocks of 8": {
+     "kappa_hat_median": 21.65,
+     "kappa_hat_10_90": [
+      21.42,
+      21.81
+     ],
+     "interval_median": [
+      0.0,
+      Infinity
+     ],
+     "interval_contains_truth": 1.0
+    },
+    "P3 eight blocks of 2": {
+     "kappa_hat_median": 2.94,
+     "kappa_hat_10_90": [
+      2.92,
+      2.95
+     ],
+     "interval_median": [
+      0.0,
+      Infinity
+     ],
+     "interval_contains_truth": 1.0
+    },
+    "P4 sixteen single cells": {
+     "kappa_hat_median": 1.03,
+     "kappa_hat_10_90": [
+      1.02,
+      1.04
+     ],
+     "interval_median": [
+      0.0,
+      Infinity
+     ],
+     "interval_contains_truth": 1.0
+    }
+   }
+  }
+ ]
+}
+
+real	0m31.551s
+user	0m29.288s
+sys	0m0.216s

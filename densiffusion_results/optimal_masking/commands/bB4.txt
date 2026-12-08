@@ -1,0 +1,2 @@
+tad64_zeros_s0 --arch timeautodiff --hidden 64 --layers 2 --heads 4 --diffusion-steps 100 --beta-end 0.1 --schedule linear --policy even_mix --fill zeros --seed 0 --groups 3 --group-mode runs --save-model /tmp/claude-0/s/252973844253/scratchpad/models/tad64_zeros_s0.pt
+tad64_noise_s0 --arch timeautodiff --hidden 64 --layers 2 --heads 4 --diffusion-steps 100 --beta-end 0.1 --schedule linear --policy even_mix --fill noise --seed 0 --groups 3 --group-mode runs --save-model /tmp/claude-0/s/252973844253/scratchpad/models/tad64_noise_s0.pt

@@ -1,0 +1,38 @@
+"""Error of the per-cell median fill (the series the forecaster reads) in the suite-runner outputs."""
+import os
+import sys
+
+import numpy as np
+
+S = "/tmp/claude-0/s/252973844253/scratchpad"
+
+
+def score(name):
+    f = f"{S}/runs/suite/{name}/imputed.npz"
+    if not os.path.exists(f):
+        return None
+    z = np.load(f, allow_pickle=False)
+    draws, target, observed = z["draws_norm"], z["target_norm"][0], z["observed"][0]
+    median = np.median(draws, axis=0)
+    miss = ~observed
+    err = np.abs(median - target)
+    n = target.shape[0]
+    test = np.zeros_like(miss)
+    test[int(0.85 * n):] = True
+    width = np.quantile(draws, 0.75, axis=0) - np.quantile(draws, 0.25, axis=0)
+    return {
+        "mae_all": float(err[miss].mean()),
+        "mae_test": float(err[miss & test].mean()),
+        "rmse_all": float(np.sqrt((err[miss] ** 2).mean())),
+        "iqr": float(width[miss].mean()),
+    }
+
+
+if __name__ == "__main__":
+    names = sys.argv[1:] or [f"{fill}_s{seed}{g}" for seed in (0, 1, 2) for fill in ("zeros", "noise") for g in ("", "_grouped")]
+    for name in names:
+        r = score(name)
+        if r is None:
+            print(f"{name:18s} (no output)")
+        else:
+            print(f"{name:18s} median MAE all={r['mae_all']:.4f} test={r['mae_test']:.4f} RMSE all={r['rmse_all']:.4f} IQR of draws={r['iqr']:.4f}")

@@ -1,0 +1,190 @@
+"""Write section 6 of docs/optimal_masking_handoff.md from the same runs as 2.9."""
+import sys
+from pathlib import Path
+
+sys.path.insert(0, "/tmp/claude-0/s/252973844253/scratchpad/work")
+import splice_arch as a  # noqa: E402
+
+wrap = a.wrap
+out = ["## 6. Other architectures on electricity", ""]
+out.append(wrap(
+    """The user asked for the same test on the repository's other models. Full
+    tables and the measurements behind the explanations: write-up 2.9."""
+))
+out.append("")
+out.append(wrap(
+    """**What was run.** The lab got an `--arch` switch. It builds the
+    repository's own denoisers (`PriSTIDenoiser` with `PriSTIEncoder`,
+    `SSSDDenoiser`, `TimeAutoDiffDenoiser` with `TimeAutoDiffEncoder`) and
+    trains and samples them with the code used for CSDI. Data, mask, splits,
+    policy (even mix), eight draws and scoring are those of section 5.1. Each
+    checkpoint is sampled one-shot and grouped, three groups at every step."""
+))
+out.append("")
+out.append("\n".join([
+    "| Model | Size | Parameters | Diffusion steps | Training steps |",
+    "| --- | --- | ---: | --- | ---: |",
+    "| PriSTI | width 32, two layers, four heads | 104,257 | 50, quadratic to 0.2 | 2,000 |",
+    "| SSSD | width 32, two blocks | 79,688 | 200, linear to 0.02 | 10,000 |",
+    "| SSSD, wide | width 64, four blocks | 546,568 | 200, linear to 0.02 | 2,000 |",
+    "| TimeAutoDiff | hidden 64, two layers | 406,088 | 100, linear to 0.1 | 2,000 |",
+]))
+out.append("")
+out.append(wrap(
+    """CRPS on the test split, one-shot and grouped, with the paired standard
+    error of the change in points. "Equal cost" gives one-shot sampling three
+    times the draws (section 5.3)."""
+))
+out.append("")
+out.append("\n".join(a.table))
+out.append("")
+bullets = "\n".join(a.bullets)
+assert "(section 2.2)" in bullets and bullets.count("section ") == 1, "section references"
+out.append(bullets.replace("(section 2.2)", "(write-up 2.2)"))
+out.append("")
+
+tad = [k for k, v in a.pulled.items() if v["model"] == "TimeAutoDiff"]
+use = [k for k, v in a.pulled.items() if v["model"] != "TimeAutoDiff"]
+out.append(wrap(
+    f"""**Why TimeAutoDiff differs (measured, not derived).** The two samplers
+    differ only in what the other missing cells hold while a cell is filled. So
+    the cells were filled group by group with the same random numbers while the
+    other groups' cells showed (a) the training fill, (b) their true values,
+    noised, (c) another day's values, noised. TimeAutoDiff's error is the same
+    in all three and in one-shot sampling, to within {a.tad_spread:.1f}%, and at
+    most {a.tad_follow:.1f}% of a change at the other cells reaches the fill of
+    a cell. It does not use the other missing cells, so for it the two samplers
+    are the same computation. CSDI, PriSTI and SSSD do use them
+    ({a.span([a.followed[k] for k in use], sign=False)} reaches the fill), and
+    not well: against (a), their error changes by {a.span(a.true_cost)} with
+    the true values, by {a.span(a.day_cost)} with another day's, and by
+    {a.span(a.own_cost)} with the sampler's own state (one-shot sampling). What
+    in the architecture makes TimeAutoDiff different was not isolated. This
+    diagnostic reads the dense series; it explains and steers nothing."""
+))
+out.append("")
+n1 = a.feedback["csdi_noise_s1"]
+drafts = {k: v for k, v in a.feedback.items() if v["draft"] is not None}
+draft_text = "; ".join(
+    f"seed {k[-1]}: {v['draft']:.4f} against {v['grp']:.4f} grouped and "
+    f"{v['one']:.4f} one-shot"
+    for k, v in drafts.items()
+)
+assert all("noise" in k for k in drafts), drafts
+out.append(wrap(
+    f"""**The same for CSDI in CRPS, eight draws** (write-up 2.9, last table but
+    one). With the true values, noised, at the other missing cells the score is
+    near that of grouped sampling ({n1['true']:.4f} against {n1['grp']:.4f}
+    grouped and {n1['one']:.4f} one-shot, noise fill, seed 1). With a noised
+    draw of the model's own there, which needs no dense value, it is near that
+    of one-shot sampling ({draft_text}). So the loss of one-shot sampling comes
+    from the sampler's own state at the other missing cells."""
+))
+out.append("")
+if a.traffic:
+    n = len(a.traffic)
+    out.append(wrap(
+        f"""**The traffic models of section 5.5 under the same test** ({n}
+        checkpoint{'s' if n > 1 else ''}, two draws). The CSDI trained on
+        traffic reads the other missing cells too
+        ({a.span(a.t_follow, sign=False)} of a change there reaches the fill).
+        But its error in one-shot sampling is {a.span(a.t_own)} against (a),
+        in no one direction, where the same architecture on electricity is
+        {a.span(a.csdi_own, sign=False)} worse. So the two cases without a gain
+        have different reasons: TimeAutoDiff ignores the other missing cells;
+        CSDI on traffic reads them and its own state there does no visible
+        harm. Why that state misleads on electricity and not on traffic was
+        not found. This is weak evidence: a test split of 36 windows, two
+        draws, and two one-shot runs of the same model differ by
+        {a.rerun_gap}."""
+    ))
+    out.append("")
+if a.ws:
+    out.append(wrap(
+        """**The dense-free check on these models** (whole series, every other
+        window, four draws):"""
+    ))
+    out.append("")
+    out.append("\n".join(a.ws_table))
+    out.append("")
+    right = len(a.right_grouped) + len(a.right_one)
+    text = f"It is right for {right} of the {len(a.ws)} models."
+    if a.right_grouped:
+        text += f" It takes grouped sampling for {a.models(a.right_grouped)}"
+        text += (
+            f" and keeps one-shot sampling for {a.models(a.right_one)}"
+            if a.right_one else ""
+        )
+        text += ", and the dense series agrees."
+    elif a.right_one:
+        text += (
+            f" It keeps one-shot sampling for {a.models(a.right_one)}, and the"
+            " dense series agrees."
+        )
+    if a.missed:
+        text += (
+            f""" It also keeps one-shot sampling for {a.models(a.missed)}, where
+            the dense series shows a gain of
+            {a.listing([-100 * v['true']['change'] for v in a.missed], sign=False)}:
+            the held-out change there is
+            {' and '.join(a.pm(v['held']) for v in a.missed)}, less than two
+            standard errors. So the check can pass over a real gain. It has not
+            chosen grouped sampling for a model that does not gain. Splitting
+            the windows into the training stretch and the rest does not explain
+            the miss (the held-out change is small in both parts)."""
+        )
+    out.append(wrap(text))
+    out.append("")
+out.append("**Decisions made for this part**")
+out.append("")
+out.append("\n".join(wrap(b, "   ") for b in (
+    """1. Sizes were chosen to train on a CPU in the time available. TimeAutoDiff
+    has the size of this repository's own TimeAutoDiff runs (hidden 64, two
+    layers). None is the size the suite would use.""",
+    """2. Each model has the noise schedule this repository uses for it: PriSTI as
+    in `run_csdi_chronos2_selfsup.py`, SSSD as in `docs/sssd.md`, TimeAutoDiff
+    as in the arguments saved in `outputs/timeautodiff_gp.json`.""",
+    f"""3. The small SSSD was trained for 10,000 steps. After 2,000 its fill was
+    worse than a straight line (error {a.weak['test']['mae']:.3f} against
+    {a.weak['test']['linear_mae']:.3f}); that run is kept and not used. A wider
+    SSSD trained for 2,000 steps is reported as one extra row.""",
+    """4. Groups at every step. Grouping only at the low-noise steps was not
+    tried here: the step 30 of section 5.3 belongs to CSDI's schedule.""",
+    """5. The lab only. The runner accepts `--imputer pristi` together with
+    `--sampling-groups`; that combination was not run.""",
+)))
+out.append("")
+out.append(wrap(
+    """**How to check.** `check_numbers.py` recomputes the tables of write-up
+    2.9 from `lab/b13` (test split), `lab/b14` (whole series) and
+    `other/denoiser_inputs/`. One run, about 25 minutes on a CPU core:"""
+))
+out.append("")
+out.append("\n".join([
+    "    uv run python scripts/run_mask_design_lab.py --data data/electricity.npz \\",
+    "        --arch pristi --hidden 32 --layers 2 --heads 4 --beta-end 0.2 \\",
+    "        --policy even_mix --fill noise --seed 0 --groups 3 --group-mode runs \\",
+    "        --out outputs/lab/pristi.json",
+]))
+out.append("")
+p0 = a.runs["pristi_noise_s0"]
+out.append(wrap(
+    f"""Expected: `test.crps` {p0['test']['crps']:.4f} and `test_grouped.crps`
+    {p0['test_grouped']['crps']:.4f}. The arguments of every run are in
+    `commands/bB*.txt`. The scripts of the diagnostics are in
+    `tables/pull.py.txt`, `tables/sensitivity.py.txt`,
+    `tables/oracle_others.py.txt` and `tables/plausible_others.py.txt`; they
+    need the checkpoints, which are not kept."""
+))
+out.append("")
+SECTION = "\n".join(out) + "\n"
+
+if __name__ == "__main__":
+    print(SECTION)
+    if "--write" in sys.argv:
+        doc = Path("docs/optimal_masking_handoff.md")
+        d = doc.read_text()
+        i = d.index("## 6. Other architectures on electricity")
+        j = d.index("## 7. Theory: what is proved")
+        doc.write_text(d[:i] + SECTION + d[j:])
+        print("handoff section 6 written")

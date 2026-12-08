@@ -1,0 +1,71 @@
+2026-12-08 03:42:45,403 Historical ssl_eval hide frac 27.0% -> 25.0% (min conditioning floor 75.0%; 65409 conditioning cells; draws=8)
+2026-12-08 03:42:45,405 even_mix: per-window uniform draw over 5 arms (bernoulli, uniform, gap, historical, mix)
+2026-12-08 03:42:45,405 lstnet_electricity bandit-runner strategy=even_mix arm_set=family natural=False probe=pattern_base_densify reward=n/a: T=26304 C=8; windows train/val/probe=765/162/162; probe target fraction=0.599; steps=2016 (warmup 201, burst 200); easiness_penalty=0.000
+2026-12-08 03:43:01,733 epoch=1 train_loss=0.600776 lr=0.001
+2026-12-08 03:43:16,435 epoch=2 train_loss=0.361569 lr=0.001
+2026-12-08 03:43:30,617 epoch=3 train_loss=0.305023 lr=0.001
+2026-12-08 03:43:43,936 epoch=4 train_loss=0.290698 lr=0.001
+2026-12-08 03:43:57,675 epoch=5 train_loss=0.284172 lr=0.001
+2026-12-08 03:44:10,718 epoch=6 train_loss=0.256352 lr=0.001
+2026-12-08 03:44:24,921 epoch=7 train_loss=0.256556 lr=0.001
+2026-12-08 03:44:39,213 epoch=8 train_loss=0.232571 lr=0.001
+2026-12-08 03:44:53,997 epoch=9 train_loss=0.26706 lr=0.001
+2026-12-08 03:45:09,837 epoch=10 train_loss=0.24016 validation_loss=0.332803 lr=0.001
+2026-12-08 03:45:24,206 epoch=11 train_loss=0.236703 lr=0.001
+2026-12-08 03:45:39,347 epoch=12 train_loss=0.242743 lr=0.001
+2026-12-08 03:45:53,740 epoch=13 train_loss=0.24081 lr=0.001
+2026-12-08 03:46:08,058 epoch=14 train_loss=0.240077 lr=0.001
+2026-12-08 03:46:22,128 epoch=15 train_loss=0.232179 lr=0.001
+2026-12-08 03:46:36,761 epoch=16 train_loss=0.226501 lr=0.001
+2026-12-08 03:46:50,650 epoch=17 train_loss=0.197543 lr=0.001
+2026-12-08 03:47:05,022 epoch=18 train_loss=0.212211 lr=0.001
+2026-12-08 03:47:19,871 epoch=19 train_loss=0.22915 lr=0.001
+2026-12-08 03:47:34,327 epoch=20 train_loss=0.216268 validation_loss=0.371567 lr=0.001
+2026-12-08 03:47:48,492 epoch=21 train_loss=0.223687 lr=0.001
+2026-12-08 03:48:02,323 epoch=22 train_loss=0.219907 lr=0.001
+2026-12-08 03:48:15,716 epoch=23 train_loss=0.211534 lr=0.001
+2026-12-08 03:48:29,321 epoch=24 train_loss=0.206254 lr=0.001
+2026-12-08 03:48:43,242 epoch=25 train_loss=0.213119 lr=0.001
+2026-12-08 03:48:56,967 epoch=26 train_loss=0.212474 lr=0.001
+2026-12-08 03:49:13,634 epoch=27 train_loss=0.231637 lr=0.001
+2026-12-08 03:49:28,126 epoch=28 train_loss=0.206121 lr=0.001
+2026-12-08 03:49:44,257 epoch=29 train_loss=0.203956 lr=0.001
+2026-12-08 03:50:01,212 epoch=30 train_loss=0.203906 validation_loss=0.35803 lr=0.001
+2026-12-08 03:50:17,011 epoch=31 train_loss=0.191877 lr=0.001
+2026-12-08 03:50:32,147 epoch=32 train_loss=0.201524 lr=0.0001
+2026-12-08 03:50:47,607 epoch=33 train_loss=0.20169 lr=0.0001
+2026-12-08 03:51:03,130 epoch=34 train_loss=0.185234 lr=0.0001
+2026-12-08 03:51:17,347 epoch=35 train_loss=0.192949 lr=0.0001
+2026-12-08 03:51:32,869 epoch=36 train_loss=0.212688 lr=0.0001
+2026-12-08 03:51:46,915 epoch=37 train_loss=0.193203 lr=0.0001
+2026-12-08 03:52:01,647 epoch=38 train_loss=0.211111 lr=1e-05
+2026-12-08 03:52:16,720 epoch=39 train_loss=0.192534 lr=1e-05
+2026-12-08 03:52:32,353 epoch=40 train_loss=0.191534 validation_loss=0.375886 lr=1e-05
+2026-12-08 03:52:47,099 epoch=41 train_loss=0.189271 lr=1e-05
+2026-12-08 03:53:01,955 epoch=42 train_loss=0.193836 validation_loss=0.376425 lr=1e-05
+2026-12-08 03:53:01,960 Imputing full series with 4 CSDI draws
+2026-12-08 04:02:13,444 Imputation CRPS:
+{
+  "base_all_csdi_crps": 0.23779506257331032,
+  "base_all_linear_crps": 0.7648661890044374,
+  "base_all_n_cells": 123221,
+  "base_test_csdi_crps": 0.2654779524316437,
+  "base_test_linear_crps": 0.7600449398996975,
+  "base_test_n_cells": 18390,
+  "ssl_all_csdi_crps": 0.22806999695954142,
+  "ssl_all_linear_crps": 0.5122176618791442,
+  "ssl_all_n_cells": 21802,
+  "ssl_test_csdi_crps": 0.24824506972771315,
+  "ssl_test_linear_crps": 0.481274715555198,
+  "ssl_test_n_cells": 2308,
+  "policy": "skip_fully_missing_windows_linear_fallback",
+  "n_windows": 366,
+  "n_windows_skipped_fully_missing": 0,
+  "windows_skipped_fraction": 0.0,
+  "n_hidden_cells": 123221,
+  "n_hidden_cells_csdi": 123221,
+  "n_hidden_cells_linear_fallback": 0,
+  "hidden_cells_linear_fallback_fraction": 0.0,
+  "skipped_window_starts_sample": [],
+  "skipped_window_starts_truncated": false
+}

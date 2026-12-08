@@ -1,0 +1,111 @@
+"""Collect every lab run into the tables used by docs/optimal_masking.md."""
+
+import glob
+import json
+import os
+
+import numpy as np
+from scipy.stats import spearmanr
+
+S = "/tmp/claude-0/s/252973844253/scratchpad"
+runs = {}
+for f in sorted(glob.glob(S + "/runs/b[1-9]/*.json")):
+    runs[os.path.basename(f)[:-5]] = json.load(open(f))
+
+
+def get(name, *keys, default=None):
+    r = runs.get(name)
+    if r is None:
+        return default
+    for k in keys:
+        if not isinstance(r, dict) or k not in r:
+            return default
+        r = r[k]
+    return r
+
+
+def fmt(v, d=4):
+    return "   -   " if v is None else f"{v:.{d}f}"
+
+
+print("=== 1. zeros vs noise, even mix, 2000 steps (CRPS / MAE) ===")
+rows = []
+for s in range(5):
+    z, n = f"even_mix_zeros_s{s}", f"even_mix_noise_s{s}"
+    zc, nc = get(z, "test", "crps"), get(n, "test", "crps")
+    zm, nm = get(z, "test", "mae"), get(n, "test", "mae")
+    zg, ng = get(z, "test_grouped", "crps"), get(n, "test_grouped", "crps")
+    zgm, ngm = get(z, "test_grouped", "mae"), get(n, "test_grouped", "mae")
+    mode = get(z, "args", "group_mode")
+    lin = get(z, "test", "linear_mae")
+    rel = None if zc is None or nc is None else 100 * (nc / zc - 1)
+    relg = None if zc is None or zg is None else 100 * (zg / zc - 1)
+    rows.append((zc, nc, zg, ng))
+    print(
+        f"seed {s}: zeros {fmt(zc)}/{fmt(zm)}  noise {fmt(nc)}/{fmt(nm)}"
+        f"  change {fmt(rel, 1)}%  | zeros grouped({mode}) {fmt(zg)}/{fmt(zgm)}"
+        f" change {fmt(relg, 1)}%  noise grouped {fmt(ng)}/{fmt(ngm)}  | linear MAE {fmt(lin)}"
+    )
+arr = np.array([[np.nan if v is None else v for v in r] for r in rows])
+print("mean  zeros %.4f noise %.4f zeros-grouped %.4f noise-grouped %.4f" % tuple(np.nanmean(arr, axis=0)))
+print("sd    zeros %.4f noise %.4f" % (np.nanstd(arr[:, 0], ddof=1), np.nanstd(arr[:, 1], ddof=1)))
+
+print("\n=== 2. policies with noise fill (CRPS / MAE) ===")
+for pol in ("even_mix", "historical", "uniform", "bernoulli", "design", "chain"):
+    line = f"{pol:11s}"
+    for s in range(5):
+        name = f"{pol}_noise_s{s}"
+        line += f"  s{s} {fmt(get(name, 'test', 'crps'))}/{fmt(get(name, 'test', 'mae'))}"
+    print(line)
+print("zeros-fill policies seed 0:", {p: fmt(get(f"{p}_zeros_s0", "test", "crps")) for p in ("even_mix", "historical", "uniform")})
+print("IW runs seed 0:", {n: fmt(get(n, "test", "crps")) + "/" + fmt(get(n, "test", "mae")) for n in ("even_mix_iw_zeros_s0", "design_iw_zeros_s0", "design_iw_noise_s0")})
+
+print("\n=== 3. original benchmark (block 12, period 24) ===")
+for name in ("orig_even_mix_zeros_s0", "orig_even_mix_noise_s0", "orig_historical_noise_s0"):
+    t = get(name, "test")
+    if t is None:
+        print(name, "missing")
+        continue
+    print(
+        f"{name:26s} crps {t['crps']:.4f} mae {t['mae']:.4f} linear {t['linear_mae']:.4f} n {t['n_cells']}"
+        f" | learnable n {t.get('learnable_n_cells')} crps {fmt(t.get('learnable_crps'))} mae {fmt(t.get('learnable_mae'))} linear {fmt(t.get('learnable_linear_mae'))}"
+        f" | unlearnable n {t.get('unlearnable_n_cells')} crps {fmt(t.get('unlearnable_crps'))} mae {fmt(t.get('unlearnable_mae'))} linear {fmt(t.get('unlearnable_linear_mae'))}"
+    )
+    a = get(name, "audit")
+    print("    audit: dead slots", a["dead_slots"], "/", a["total_slots"], "unlearnable share", round(a["unlearnable_share_of_missing"], 4), "| proxy_val ssl", fmt(get(name, "proxy_val", "ssl")), "true", fmt(get(name, "proxy_val", "true")))
+
+print("\n=== 4. other runs ===")
+for name in sorted(runs):
+    if name.startswith(("even_mix_linear", "long_", "resample_", "chain_", "proxy_")):
+        t = get(name, "test") or {}
+        g = get(name, "test_grouped") or {}
+        print(f"{name:26s} crps {fmt(t.get('crps'))} mae {fmt(t.get('mae'))} rmse {fmt(t.get('rmse_mean'))} grouped {fmt(g.get('crps'))} steps {get(name, 'args', 'steps')} train_s {fmt(get(name, 'train_seconds'), 0)}")
+
+print("\n=== 5. proxies (val split) against test CRPS ===")
+names = [n for n in runs if get(n, "test", "crps") is not None and not n.startswith(("orig_", "resample_", "groups", "evenmixg_", "chaing_"))]
+crps = np.array([get(n, "test", "crps") for n in names])
+print("runs:", len(names))
+for key in ("ssl", "iw_ssl", "ssl_sampler", "true"):
+    for sub in ("", "_x0"):
+        vals = [get(n, "proxy_val", key + sub) for n in names]
+        keep = [i for i, v in enumerate(vals) if v is not None]
+        if len(keep) < 4:
+            print(f"  {key + sub:16s} n={len(keep)} (too few)")
+            continue
+        rho, p = spearmanr(np.array(vals, dtype=float)[keep], crps[keep])
+        print(f"  {key + sub:16s} n={len(keep):2d} Spearman {rho:+.2f} (p={p:.3f})")
+    by = [get(n, "proxy_val", key + "_by_level") for n in names]
+    for level in ("20", "30", "40"):
+        keep = [i for i, v in enumerate(by) if v is not None]
+        if len(keep) < 4:
+            continue
+        rho, p = spearmanr([by[i][level] for i in keep], crps[keep])
+        print(f"  {key}@{level:13s} n={len(keep):2d} Spearman {rho:+.2f} (p={p:.3f})")
+
+print("\n=== 6. zero-fill models: SSL loss with training-style and sampler-style inputs, by level (val) ===")
+for n in sorted(runs):
+    if get(n, "args", "fill") == "zeros" and get(n, "proxy_val", "ssl_sampler_by_level") is not None:
+        a, b, c = (get(n, "proxy_val", k + "_by_level") for k in ("ssl", "ssl_sampler", "true"))
+        print(f"{n:26s} crps {fmt(get(n, 'test', 'crps'))}")
+        for level in a:
+            print(f"     level {level:>2s}: ssl {a[level]:.4f}  ssl_sampler {b[level]:.4f}  true {c[level]:.4f}")

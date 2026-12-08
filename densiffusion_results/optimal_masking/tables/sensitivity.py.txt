@@ -1,0 +1,144 @@
+"""How a trained denoiser reacts to what the other missing cells hold.
+
+For one checkpoint of the lab, on the test windows, at five noise levels:
+
+``one_shot``   noise-prediction error on the missing cells when every missing
+               cell holds its noised value (what one-shot sampling shows);
+``grouped``    the same error when only the cell's own group holds noised
+               values and the other missing cells hold the training fill
+               (what grouped sampling shows);
+``moved``      mean squared change of the prediction at a cell when the other
+               groups' cells are noised again with other random numbers
+               (how much the network reads the other missing cells).
+``switched``   mean squared difference between the two predictions above
+               (how far the answer at a cell moves when the other missing
+               cells go from noised values to the fill).
+``misled``     the error when the other groups' cells hold a WRONG value noised
+               to the current level: the true value of the next window, which
+               is 72 hours later (how far content at the other missing cells
+               that is plausible and not true pulls the answer off).
+
+The noised values are built from the dense series, so this is a diagnostic
+for the write-up and steers nothing.
+
+usage: sensitivity.py <name> <checkpoint> <fill> [lab arguments such as --arch ...]
+"""
+
+import argparse
+import importlib.util
+import json
+import sys
+
+import numpy as np
+import torch
+
+from densiffusion.grouped_sampling import group_labels
+from densiffusion.training import TrainingConfig
+
+S = "/tmp/claude-0/s/252973844253/scratchpad"
+spec = importlib.util.spec_from_file_location(
+    "lab_script", "scripts/run_mask_design_lab.py"
+)
+lab_script = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(lab_script)
+
+name, checkpoint, fill = sys.argv[1:4]
+parser = argparse.ArgumentParser()
+parser.add_argument("--arch", default="csdi")
+parser.add_argument("--hidden", type=int, default=32)
+parser.add_argument("--layers", type=int, default=2)
+parser.add_argument("--heads", type=int, default=4)
+parser.add_argument("--diffusion-steps", type=int, default=50)
+parser.add_argument("--beta-start", type=float, default=1e-4)
+parser.add_argument("--beta-end", type=float, default=0.5)
+parser.add_argument("--schedule", default="quadratic")
+parser.add_argument("--data", default=S + "/data/electricity.npz")
+parser.add_argument("--split", default="test")
+args = parser.parse_args(sys.argv[4:])
+for key, value in dict(
+    n_channels=8, observe_length=12, block_length=13, gap_rate=0.1,
+    channel_specific=0.35, period=24, window=73, stride=24, eval_stride=72,
+    menu="family", mask_seed=0, dilate_depth=4, carve_run=10, design_draws=4,
+    weight_cap=10.0,
+).items():
+    setattr(args, key, value)
+
+torch.set_num_threads(1)
+torch.manual_seed(0)
+lab = lab_script.Lab(args)
+config = TrainingConfig(
+    diffusion_steps=args.diffusion_steps, beta_start=args.beta_start,
+    beta_end=args.beta_end, schedule=args.schedule, batch_size=256,
+)
+model = lab_script.build_model(args, config.diffusion_steps)
+model.load_state_dict(torch.load(checkpoint))
+model.eval()
+
+alpha_bar = (1 - config.betas(dtype=torch.float32, device="cpu")).cumprod(0)
+available = torch.as_tensor(lab.avail[args.split])
+truth = torch.as_tensor(lab.z[args.split], dtype=torch.float32)
+hidden = ~available
+centre = torch.as_tensor(lab.centre)[None, :, None]
+scored = hidden & centre
+labels = torch.as_tensor(
+    group_labels(hidden.numpy(), 3, np.random.default_rng(5), mode="runs")
+)
+observed = torch.where(available, truth, torch.zeros_like(truth))
+generator = torch.Generator().manual_seed(5)
+levels = [round(v * config.diffusion_steps / 50) for v in (2, 10, 20, 30, 40)]
+out = {"name": name, "fill": fill, "levels": levels, "n_cells": int(scored.sum()),
+       "one_shot": [], "grouped": [], "moved": [], "prediction_power": [],
+       "switched": [], "misled": []}
+with torch.no_grad():
+    for level in levels:
+        steps = torch.full((len(truth),), level, dtype=torch.long)
+        alpha = alpha_bar[steps, None, None]
+
+        def noised(noise, alpha=alpha):
+            return alpha.sqrt() * truth + (1 - alpha).sqrt() * noise
+
+        def call(noisy, steps=steps):
+            return model(noisy, steps, observed=observed, mask=hidden, dt=1.0)
+
+        totals = {"one_shot": 0.0, "grouped": 0.0, "moved": 0.0, "power": 0.0,
+                  "switched": 0.0, "misled": 0.0}
+        repeats = 4
+        for _ in range(repeats):
+            noise = torch.randn(truth.shape, generator=generator)
+            x_one = torch.where(available, truth, noised(noise))
+            p_one = call(x_one)
+            p_grouped = torch.zeros_like(p_one)
+            p_moved = torch.zeros_like(p_one)
+            p_misled = torch.zeros_like(p_one)
+            wrong = alpha.sqrt() * truth.roll(1, dims=0) + (1 - alpha).sqrt() * noise
+            for group in range(3):
+                active = hidden & (labels == group)
+                other = hidden & ~active
+                fresh = torch.randn(truth.shape, generator=generator)
+                shown = (
+                    (1 - alpha).sqrt() * fresh
+                    if fill == "noise"
+                    else torch.zeros_like(truth)
+                )
+                p = call(torch.where(other, shown, x_one))
+                p_grouped = torch.where(active, p, p_grouped)
+                again = torch.randn(truth.shape, generator=generator)
+                p = call(torch.where(other, noised(again), x_one))
+                p_moved = torch.where(active, p, p_moved)
+                p = call(torch.where(other, wrong, x_one))
+                p_misled = torch.where(active, p, p_misled)
+            totals["one_shot"] += float((p_one - noise).square()[scored].mean())
+            totals["grouped"] += float((p_grouped - noise).square()[scored].mean())
+            totals["moved"] += float((p_moved - p_one).square()[scored].mean())
+            totals["power"] += float(p_one.square()[scored].mean())
+            totals["switched"] += float(
+                (p_grouped - p_one).square()[scored].mean()
+            )
+            totals["misled"] += float((p_misled - noise).square()[scored].mean())
+        out["one_shot"].append(totals["one_shot"] / repeats)
+        out["grouped"].append(totals["grouped"] / repeats)
+        out["moved"].append(totals["moved"] / repeats)
+        out["prediction_power"].append(totals["power"] / repeats)
+        out["switched"].append(totals["switched"] / repeats)
+        out["misled"].append(totals["misled"] / repeats)
+print(json.dumps(out))

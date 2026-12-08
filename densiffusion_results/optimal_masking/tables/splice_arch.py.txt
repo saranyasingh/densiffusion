@@ -1,0 +1,880 @@
+"""Write section 2.9 (other architectures) of docs/optimal_masking.md from the runs.
+
+    python splice_arch.py            print the section
+    python splice_arch.py --write    and put it into the write-up
+
+Every number comes from the JSON files. Sentences that state an outcome are
+guarded by assertions, so a later run that changes an outcome stops the script
+instead of leaving a false sentence.
+"""
+import glob
+import json
+import os
+import sys
+import textwrap
+from pathlib import Path
+
+S = "/tmp/claude-0/s/252973844253/scratchpad"
+EVIDENCE = "densiffusion_results/optimal_masking/lab"
+INF = float("inf")
+LABEL = {"csdi": "CSDI", "pristi": "PriSTI", "sssd": "SSSD", "timeautodiff": "TimeAutoDiff"}
+ORDER = {"csdi": -1, "pristi": 0, "sssd": 1, "timeautodiff": 2}
+
+
+def load(folder):
+    out = {}
+    for f in sorted(glob.glob(f"{S}/runs/{folder}/*.json")):
+        try:
+            out[os.path.basename(f)[:-5]] = json.load(open(f))
+        except json.JSONDecodeError:
+            pass
+    return out
+
+
+def evidence(name):
+    found = glob.glob(f"{EVIDENCE}/*/{name}.json")
+    assert len(found) == 1, (name, found)
+    return json.load(open(found[0]))
+
+
+def paired_change(first, second):
+    """Relative change of the summed scores with its delta-method error, as
+    ``densiffusion.grouped_sampling.paired_score_change`` computes it."""
+    pairs = [(a, b) for a, b in zip(first, second, strict=True) if a != 0 or b != 0]
+    total = sum(a for a, _ in pairs)
+    change = sum(b - a for a, b in pairs) / total
+    n = len(pairs)
+    squares = sum(((b - a) - change * a) ** 2 for a, b in pairs)
+    error = (n / (n - 1) * squares) ** 0.5 / total
+    return {"change": change, "standard_error": error, "z": change / error}
+
+
+def stretch(run, first, second):
+    """The change inside the first 70% of the windows (training stretch) and outside."""
+    a, b = run[first]["window_crps"], run[second]["window_crps"]
+    cut = int(0.7 * len(a))
+    return paired_change(a[:cut], b[:cut]), paired_change(a[cut:], b[cut:])
+
+
+def crps_at(score, draws):
+    share = 0.5 if draws == INF else (draws - 1) / (2 * draws)
+    return score["abs_error"] - share * score["pair_distance"]
+
+
+def wrap(text, indent=""):
+    return textwrap.fill(
+        " ".join(text.split()), width=78, subsequent_indent=indent,
+        break_on_hyphens=False, break_long_words=False,
+    )
+
+
+def pm(change):
+    return f"{100 * change['change']:+.1f}% ± {100 * change['standard_error']:.1f}"
+
+
+def model_name(args):
+    if args["arch"] == "sssd":
+        return "SSSD, wide" if args["hidden"] == 64 else "SSSD"
+    return LABEL[args["arch"]]
+
+
+def listing(values, unit="%", digits=1, sign=True):
+    form = f"+.{digits}f" if sign else f".{digits}f"
+    values = [f"{v:{form}}{unit}" for v in values]
+    if len(values) == 1:
+        return values[0]
+    return ", ".join(values[:-1]) + " and " + values[-1]
+
+
+def number_word(n):
+    return ["no", "one", "two", "three", "four", "five", "six"][n]
+
+
+def fill_word(fill):
+    return "zero" if fill == "zeros" else "noise"
+
+
+runs, whole = load("b13"), {**load("b13ws"), **load("b13ws2")}
+sens = load("sens3")
+oracle, plausible, pull = load("oracle"), load("plausible"), load("pull")
+
+# ---- results on the test split -----------------------------------------------------
+rows = []
+for name, r in runs.items():
+    a = r["args"]
+    if "test_grouped" not in r or name == "sssd32_zeros_s0":
+        continue
+    one, grp = r["test"], r["test_grouped"]
+    cost = 100 * (crps_at(grp, 16) / crps_at(one, 3 * 16) - 1)
+    rows.append(
+        dict(name=name, arch=a["arch"], model=model_name(a), fill=a["fill"],
+             seed=a["seed"], one=one, grp=grp, change=r["test_change"], cost=cost,
+             wide=a["hidden"] == 64 and a["arch"] == "sssd")
+    )
+rows.sort(key=lambda t: (ORDER[t["arch"]], t["wide"], t["fill"] != "zeros", t["seed"]))
+table = [
+    "| Model | Fill | Seed | Median error | One-shot | Grouped | Change | Equal cost, 16 draws |",
+    "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |",
+]
+for t in rows:
+    table.append(
+        f"| {t['model']} | {fill_word(t['fill'])} | {t['seed']} | "
+        f"{t['one']['mae']:.3f} | {t['one']['crps']:.4f} | {t['grp']['crps']:.4f} | "
+        f"{pm(t['change'])} | {t['cost']:+.1f}% |"
+    )
+
+
+def part_of(model, fill=None):
+    return [t for t in rows if t["model"] == model and fill in (None, t["fill"])]
+
+
+def gains(model):
+    """One bullet for an architecture whose models all gain."""
+    part = part_of(model)
+    n = len(part)
+    changes = [100 * t["change"]["change"] for t in part]
+    assert all(c <= -2 for c in changes), (model, changes)
+    assert all(t["change"]["z"] < -2 for t in part), model
+    costs = [t["cost"] for t in part]
+    assert all(c < 0 for c in costs), (model, costs)
+    by_fill = []
+    for fill in ("zeros", "noise"):
+        sub = [-100 * t["change"]["change"] for t in part_of(model, fill)]
+        if sub:
+            many = "s" if len(sub) > 1 else ""
+            by_fill.append(
+                f"{listing(sub, sign=False)} for the {fill_word(fill)}-fill model{many}"
+            )
+    return (
+        f"- **{model}:** CRPS falls in {n} of {n} models: by {', and by '.join(by_fill)}. "
+        f"Every change is larger than 2% and more than two standard errors below "
+        f"zero, so the team rule is met. At equal cost and 16 draws grouped sampling "
+        f"is ahead in {n} of {n}, by {min(-c for c in costs):.1f}% to "
+        f"{max(-c for c in costs):.1f}%."
+    )
+
+
+bullets = [wrap(gains("PriSTI"), "  "), wrap(gains("SSSD"), "  ")]
+wide = part_of("SSSD, wide")
+if wide:
+    t = wide[0]
+    assert len(wide) == 1 and t["change"]["z"] < -2
+    bullets.append(wrap(
+        f"""- **The wide SSSD** (one model, trained for 2,000 steps): {pm(t['change'])},
+        and {t['cost']:+.1f}% at equal cost and 16 draws.""", "  "
+    ))
+tad = part_of("TimeAutoDiff")
+tad_changes = [100 * t["change"]["change"] for t in tad]
+tad_costs = [t["cost"] for t in tad]
+assert all(abs(t["change"]["z"]) < 2 for t in tad), [t["change"]["z"] for t in tad]
+assert max(tad_costs) > 0
+tad_lower = sum(c < 0 for c in tad_changes)
+assert min(tad_costs) < 0 < max(tad_costs)
+pooled = sum(t["grp"]["crps"] for t in tad) / sum(t["one"]["crps"] for t in tad) - 1
+bullets.append(wrap(
+    f"""- **TimeAutoDiff:** no change that can be told from zero. The {len(tad)} models
+    give {listing(tad_changes)}. None is two standard errors from zero;
+    {tad_lower} of the {len(tad)} are lower, and the sum of their scores changes by
+    {100 * pooled:+.1f}%. At equal cost and 16 draws grouped sampling is between
+    {-min(tad_costs):.1f}% ahead and {max(tad_costs):.1f}% behind. It does not pay
+    for its passes here.""", "  "
+))
+
+
+def fill_effect(model):
+    """Change of the one-shot CRPS from the zero-fill to the noise-fill model, by seed."""
+    effect = []
+    for z in part_of(model, "zeros"):
+        for nz in part_of(model, "noise"):
+            if nz["seed"] == z["seed"]:
+                effect.append(100 * (nz["one"]["crps"] / z["one"]["crps"] - 1))
+    return effect
+
+
+pri_fill, sssd_fill, tad_fill = (
+    fill_effect("PriSTI"), fill_effect("SSSD"), fill_effect("TimeAutoDiff")
+)
+assert len(pri_fill) == 3 and len(tad_fill) == 3 and sssd_fill
+assert all(c < -5 for c in pri_fill + sssd_fill), (pri_fill, sssd_fill)
+assert min(tad_fill) < 0 < max(tad_fill), tad_fill
+bullets.append(wrap(
+    f"""- **The noise fill** (section 2.2) splits the models the same way. In
+    one-shot sampling it lowers CRPS, against the zero-fill model of the same
+    seed, by {listing([-c for c in pri_fill], sign=False)} for PriSTI and by
+    {listing([-c for c in sssd_fill], sign=False)} for SSSD. For TimeAutoDiff
+    the change is {listing(tad_fill)}: no direction. What a cell without a
+    value shows in training matters to the first two and not to the third.""", "  "
+))
+
+# ---- the denoiser and the other missing cells --------------------------------------
+SENS_ROWS = [
+    ("csdi_zeros_s3", "CSDI", "zero", 3),
+    ("csdi_zeros_s4", "CSDI", "zero", 4),
+    ("pristi_zeros_s0", "PriSTI", "zero", 0),
+    ("pristi_zeros_s1", "PriSTI", "zero", 1),
+    ("sssd32x10k_zeros_s0", "SSSD", "zero", 0),
+    ("tad64_zeros_s0", "TimeAutoDiff", "zero", 0),
+    ("tad64_zeros_s1", "TimeAutoDiff", "zero", 1),
+    ("csdi_noise_s1", "CSDI", "noise", 1),
+    ("csdi_noise_s3", "CSDI", "noise", 3),
+    ("pristi_noise_s0", "PriSTI", "noise", 0),
+    ("pristi_noise_s1", "PriSTI", "noise", 1),
+    ("sssd32x10k_noise_s0", "SSSD", "noise", 0),
+    ("tad64_noise_s0", "TimeAutoDiff", "noise", 0),
+    ("tad64_noise_s1", "TimeAutoDiff", "noise", 1),
+]
+sens_table = [
+    "| Model | Fill | Seed | 4% | 20% | 40% | 60% | 80% | Prediction moves by |",
+    "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+]
+change_of, moves_of = {}, {}
+for key, model, fill, seed in SENS_ROWS:
+    r = sens.get(key)
+    if r is None:
+        continue
+    change = [100 * (g / o - 1) for g, o in zip(r["grouped"], r["one_shot"])]
+    moves = max(100 * m / o for m, o in zip(r["switched"], r["one_shot"]))
+    change_of[key], moves_of[key] = change, moves
+    cells = " | ".join(f"{c:+.0f}%" for c in change)
+    sens_table.append(f"| {model} | {fill} | {seed} | {cells} | {moves:.1f}% |")
+
+
+def keys_of(model, fill):
+    return [k for k, m, f, _ in SENS_ROWS if m == model and f == fill and k in change_of]
+
+
+def best(model, fill):
+    return -min(min(change_of[k]) for k in keys_of(model, fill))
+
+
+# ---- sampling with other values at the other cells ---------------------------------
+KNOWN = {  # one-shot and grouped scores of the same checkpoints (section 2.4)
+    "csdi_noise_s1": ("CSDI, noise fill, seed 1", "ab_noise_s1"),
+    "csdi_noise_s3": ("CSDI, noise fill, seed 3", "ab_noise_s3"),
+    "csdi_zeros_s3": ("CSDI, zero fill, seed 3", "ab_zeros_s3"),
+}
+oracle_table = [
+    "| Model | One-shot | Grouped | (i) True values, noised | (ii) Grouped draw, noised |",
+    "| --- | ---: | ---: | ---: | ---: |",
+]
+feedback = {}
+for key, (label, source) in KNOWN.items():
+    r = oracle.get(key)
+    if r is None or "oracle_others" not in r:
+        continue
+    known = evidence(source)
+    one, grp = known["test"]["crps"], known["test_grouped"]["crps"]
+    true = r["oracle_others"]["crps"]
+    second = plausible.get(key, {})
+    draft = second.get("draft_others", {}).get("crps")
+    feedback[key] = dict(one=one, grp=grp, true=true, draft=draft,
+                         again=second.get("grouped", {}).get("crps"))
+    oracle_table.append(
+        f"| {label} | {one:.4f} | {grp:.4f} | {true:.4f} | "
+        f"{'not run' if draft is None else format(draft, '.4f')} |"
+    )
+
+# ---- whole pass: what the other cells hold, same random numbers ---------------------
+PULL_ROWS = [
+    ("csdi_zeros_s3", "CSDI", "zero", 3),
+    ("pristi_zeros_s0", "PriSTI", "zero", 0),
+    ("sssd32x10k_zeros_s0", "SSSD", "zero", 0),
+    ("tad64_zeros_s0", "TimeAutoDiff", "zero", 0),
+    ("csdi_noise_s1", "CSDI", "noise", 1),
+    ("csdi_noise_s3", "CSDI", "noise", 3),
+    ("pristi_noise_s0", "PriSTI", "noise", 0),
+    ("pristi_noise_s1", "PriSTI", "noise", 1),
+    ("sssd32x10k_noise_s0", "SSSD", "noise", 0),
+    ("tad64_noise_s0", "TimeAutoDiff", "noise", 0),
+    ("tad64_noise_s1", "TimeAutoDiff", "noise", 1),
+]
+LAB_RUN = {
+    "csdi_noise_s1": "ab_noise_s1", "csdi_noise_s3": "ab_noise_s3",
+    "csdi_zeros_s3": "ab_zeros_s3",
+}
+pull_table = [
+    "| Model | Fill | Seed | One-shot | (a) fill | (b) true values | (c) another day | Share followed |",
+    "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |",
+]
+followed, pulled = {}, {}
+for key, model, fill, seed in PULL_ROWS:
+    r = pull.get(key)
+    if r is None:
+        continue
+    lab_run = evidence(LAB_RUN[key]) if key in LAB_RUN else runs[key]
+    one = lab_run["test"]["abs_error"]
+    followed[key] = 100 * r["followed"]
+    pulled[key] = dict(
+        model=model, fill=fill, one=one, a=r["fill"]["abs_error"],
+        b=r["true"]["abs_error"], c=r["wrong"]["abs_error"],
+        lab_grouped=lab_run["test_grouped"]["abs_error"],
+    )
+    pull_table.append(
+        f"| {model} | {fill} | {seed} | {one:.3f} | {r['fill']['abs_error']:.3f} | "
+        f"{r['true']['abs_error']:.3f} | {r['wrong']['abs_error']:.3f} | "
+        f"{100 * r['followed']:.1f}% |"
+    )
+
+# ---- whole series, with and without the dense series -------------------------------
+WS_ROWS = [
+    ("ws_pristi_zeros_s0", "PriSTI, zero fill"),
+    ("ws_pristi_noise_s0", "PriSTI, noise fill"),
+    ("ws_sssd32x10k_zeros_s0", "SSSD, zero fill"),
+    ("ws_sssd32x10k_noise_s0", "SSSD, noise fill"),
+    ("ws_tad64_zeros_s0", "TimeAutoDiff, zero fill"),
+    ("ws_tad64_noise_s0", "TimeAutoDiff, noise fill"),
+]
+ws_table = [
+    "| Model | Windows | Held-out cells | Held-out change | True change | The rule takes | Right? |",
+    "| --- | ---: | ---: | ---: | ---: | --- | --- |",
+]
+ws = {}
+for key, label in WS_ROWS:
+    r = whole.get(key)
+    if r is None or "ssl_sampled_all_change" not in r or "all_change" not in r:
+        continue
+    held, true = r["ssl_sampled_all_change"], r["all_change"]
+    takes = "grouped" if held["z"] < -2 else "one-shot"
+    gain = true["z"] < -2 and true["change"] < -0.02
+    no_change = abs(true["z"]) < 2
+    assert gain or no_change, (key, true)
+    if takes == "grouped":
+        verdict = "yes" if gain else "no: no gain there"
+    else:
+        verdict = "yes" if no_change else "no: misses a gain"
+    assert abs(paired_change(r["all"]["window_crps"], r["all_grouped"]["window_crps"])["change"] - true["change"]) < 1e-9
+    ws[key] = dict(
+        label=label, held=held, true=true, takes=takes, verdict=verdict,
+        held_parts=stretch(r, "ssl_sampled_all", "ssl_sampled_all_grouped"),
+        true_parts=stretch(r, "all", "all_grouped"),
+    )
+    ws_table.append(
+        f"| {label} | {r['windows']['all']} | {r['ssl_sampled_all']['n_cells']:,} | "
+        f"{pm(held)} | {pm(true)} | {takes} | {verdict} |"
+    )
+
+# ---- reference numbers of the small CSDI --------------------------------------------
+csdi_mae = {"noise": [], "zeros": []}
+for seed in range(5):
+    for fill, source in (("noise", f"ab_noise_s{seed}"), ("zeros", f"even_mix_zeros_s{seed}")):
+        known = evidence(source)
+        csdi_mae[fill].append(known["test"]["mae"])
+        line = known["test"]["linear_mae"]
+
+out = []
+out.append("### 2.9 Other architectures\n")
+out.append(wrap(
+    """The repository has three more denoisers that train with the same loss and
+    are sampled by the same sampler: PriSTI, SSSD and TimeAutoDiff (`--arch` in
+    the lab). Each was trained on the electricity setup of section 5.1 (same
+    mask, same splits, even mix), with the noise schedule this repository uses
+    for it. The same checkpoint was then sampled both ways: three groups at
+    every step, eight draws, test split."""
+))
+out.append("")
+out.append("\n".join([
+    "| Model | Size | Parameters | Diffusion steps | Training steps |",
+    "| --- | --- | ---: | --- | ---: |",
+    "| CSDI (sections 2.4 and 5) | hidden 32, two layers, four heads | 103,905 | 50, quadratic to 0.5 | 2,000 |",
+    "| PriSTI | width 32, two layers, four heads | 104,257 | 50, quadratic to 0.2 | 2,000 |",
+    "| SSSD | width 32, two blocks | 79,688 | 200, linear to 0.02 | 10,000 |",
+    "| SSSD, wide | width 64, four blocks | 546,568 | 200, linear to 0.02 | 2,000 |",
+    "| TimeAutoDiff | hidden 64, two layers | 406,088 | 100, linear to 0.1 | 2,000 |",
+]))
+out.append("")
+weak = runs["sssd32_zeros_s0"]
+assert weak["test"]["mae"] > weak["test"]["linear_mae"]
+out.append(wrap(
+    f"""The small SSSD needed 10,000 steps. After 2,000 its median fill was worse
+    than a straight line (absolute error {weak['test']['mae']:.3f} against
+    {weak['test']['linear_mae']:.3f}), so that model is not in the table below;
+    grouped sampling changed its CRPS by {pm(weak['test_change'])}. The first
+    trials of SSSD and TimeAutoDiff used CSDI's schedule by mistake and are not
+    shown either (SSSD diverged)."""
+))
+out.append("")
+out.append("\n".join(table))
+out.append("")
+out.append(wrap(
+    f"""("Median error" is the absolute error of the per-cell median of the
+    one-shot draws. A straight line through each gap has {line:.3f}; the small
+    CSDI of section 2.4 has {min(csdi_mae['noise']):.2f} to
+    {max(csdi_mae['noise']):.2f} with the noise fill and
+    {min(csdi_mae['zeros']):.2f} to {max(csdi_mae['zeros']):.2f} with the zero
+    fill. The error after ± is the paired standard error over the 54 test
+    windows, in points. "Equal cost" gives one-shot sampling three times the
+    draws, as in section 2.5.)"""
+))
+out.append("")
+out.append("\n".join(bullets))
+out.append("")
+
+# ---- what decides it ----------------------------------------------------------------
+def spread(values):
+    return 100 * (max(values) / min(values) - 1)
+
+
+def span(values, digits=1, sign=True):
+    low, high = min(values), max(values)
+    form = f"+.{digits}f" if sign else f".{digits}f"
+    if format(low, form) == format(high, form):
+        return f"{low:{form}}%"
+    return f"{low:{form}}% to {high:{form}}%"
+
+
+out.append(wrap(
+    """**What decides it: what the network does with the other missing cells.**
+    The two samplers differ in one thing: what the other missing cells hold while
+    a cell is filled. That can be varied directly. The missing cells of the test
+    windows were filled group by group, three times with the same random
+    numbers, and only the content of the other groups' cells was changed:"""
+))
+out.append("")
+out.append("\n".join(wrap(b, "  ") for b in (
+    "- (a) the training fill. This is grouped sampling.",
+    """- (b) their true values, noised to the current level: what an exact
+    one-shot sampler would hold there.""",
+    """- (c) the values of the next window, 72 hours later, noised the same way:
+    plausible for the hour of the day, and not true.""",
+)))
+out.append("")
+out.append(wrap(
+    """(b) and (c) read the dense series, so this is a diagnostic and steers
+    nothing. The table gives the mean absolute error of a draw, two draws per
+    window. "One-shot" is the same error for one-shot sampling, from the
+    eight-draw runs above (other random numbers); there the other missing cells
+    hold the sampler's own state. "Share
+    followed" is the share of the difference between the two days that turns up
+    in the fill of a cell when the other cells go from (b) to (c), although the
+    cell itself is shown neither day (a regression slope over the scored
+    cells)."""
+))
+out.append("")
+out.append("\n".join(pull_table))
+out.append("")
+
+tad_pull = [k for k, v in pulled.items() if v["model"] == "TimeAutoDiff"]
+use_pull = [k for k, v in pulled.items() if v["model"] != "TimeAutoDiff"]
+tad_spread = max(spread([pulled[k][c] for c in ("one", "a", "b", "c")]) for k in tad_pull)
+tad_follow = max(abs(followed[k]) for k in tad_pull)
+assert tad_spread < 1.5 and tad_follow < 1.5, (tad_spread, tad_follow)
+example = pulled[tad_pull[0]]
+use_models = []
+for k in use_pull:
+    if pulled[k]["model"] not in use_models:
+        use_models.append(pulled[k]["model"])
+assert use_models == ["CSDI", "PriSTI", "SSSD"], use_models
+for k in use_pull:
+    v = pulled[k]
+    assert v["one"] > v["c"] > v["b"] and v["c"] > v["a"], (k, v)
+    assert followed[k] > 2 * tad_follow, (k, followed[k])
+true_cost = [100 * (pulled[k]["b"] / pulled[k]["a"] - 1) for k in use_pull]
+day_cost = [100 * (pulled[k]["c"] / pulled[k]["a"] - 1) for k in use_pull]
+own_cost = [100 * (pulled[k]["one"] / pulled[k]["a"] - 1) for k in use_pull]
+helped = [-c for c in true_cost if c < 0]
+if helped:
+    true_helps = (
+        f"""The true content helps in {len(helped)} of the {len(true_cost)} rows, by
+        {max(helped):.1f}% at most; in the others showing nothing is better."""
+    )
+    worth = f"at most {max(helped):.1f}%, in this table"
+else:
+    true_helps = (
+        """Even the true content does not help these networks: showing nothing
+        is better in every row."""
+    )
+    worth = "nothing, in this table"
+mech = []
+mech.append(
+    f"""- **TimeAutoDiff does not use the other missing cells.** Its error is the
+    same in every column to within {tad_spread:.1f}%, and at most
+    {tad_follow:.1f}% of a change at the other cells reaches the fill of a
+    cell. If the prediction at a group's cells did not depend on the other
+    missing cells at all, the one-shot reverse process would factorise over the
+    groups and the two samplers would give every cell the same law. This
+    denoiser is within about 1% of that, which is why the scores above do not
+    differ. Which part of the architecture is responsible was not isolated.
+    Missing attention is not it: SSSD has none either, and it gains."""
+)
+mech.append(
+    f"""- **CSDI, PriSTI and SSSD use them, and not well.** A change at the other
+    cells reaches the fill ({span([followed[k] for k in use_pull], sign=False)}
+    of it). Against the fill, the true values change the error by
+    {span(true_cost)}, another day's values by {span(day_cost)}, and the
+    sampler's own state, in one-shot sampling, by {span(own_cost)}. The more
+    wrong the content at the other missing cells, the worse the fill of a cell.
+    {true_helps}"""
+)
+mech.append(
+    f"""- **So grouped sampling gains by withholding content the network has not
+    learned to use.** In training only the self-supervised targets hold noised
+    values, about a fifth of a window, and the cells that were never recorded
+    hold the fill (section 2.1). What a network does with noised values at many
+    other cells was never trained. What grouped sampling gives up is the
+    information in those cells, and column (b) says what that is worth to these
+    networks: {worth}."""
+)
+out.append("\n".join(wrap(b, "  ") for b in mech))
+out.append("")
+
+# ---- single denoising steps ---------------------------------------------------------
+out.append(wrap(
+    """**The same question in single denoising steps.** On the test windows the
+    noise prediction on the cells of a group was scored twice at the same noise
+    level: with the other missing cells holding their true values noised to
+    that level, as in (b), and with them holding the training fill, as in (a).
+    The table gives the change of the squared error from the first input to the
+    second (negative: the grouped input is answered better) at five noise
+    levels, given as the share of the model's diffusion steps (4% is step 2 of
+    50; the noise grows to the right). The last column says how far the
+    prediction itself moves between the two inputs: the mean squared difference
+    as a share of the mean squared error, at the level where that share is
+    largest."""
+))
+out.append("")
+out.append("\n".join(sens_table))
+out.append("")
+
+zero_models = ("CSDI", "PriSTI", "SSSD")
+for model in zero_models:
+    for key in keys_of(model, "zero") + keys_of("SSSD", "noise"):
+        assert max(change_of[key]) < 0, (key, change_of[key])
+tad_keys = keys_of("TimeAutoDiff", "zero") + keys_of("TimeAutoDiff", "noise")
+tad_most = max(max(abs(c) for c in change_of[k]) for k in tad_keys)
+tad_moves = max(moves_of[k] for k in tad_keys)
+others_moves = min(
+    moves_of[k] for m in zero_models for f in ("zero", "noise") for k in keys_of(m, f)
+)
+noise_keys = [k for m in ("CSDI", "PriSTI") for k in keys_of(m, "noise")]
+noise_low = min(min(change_of[k]) for k in noise_keys)
+noise_high = max(max(change_of[k]) for k in noise_keys)
+assert noise_low < 0 < noise_high
+assert tad_most < 2.5, tad_most
+assert tad_moves < others_moves, (tad_moves, others_moves)
+pristi_noise = [-100 * t["change"]["change"] for t in part_of("PriSTI", "noise")]
+reads = []
+reads.append(
+    f"""- **Zero fill, CSDI, PriSTI and SSSD:** the grouped input is answered better
+    at every level, by up to {best('CSDI', 'zero'):.0f}%,
+    {best('PriSTI', 'zero'):.0f}% and {best('SSSD', 'zero'):.0f}%. This is
+    Proposition 5(a) in a measurement: the one-shot input has noised values
+    where training showed zeros, and these networks answer it worse even when
+    every one of those values is exactly right. SSSD shows the same with the
+    noise fill, by up to {best('SSSD', 'noise'):.0f}%."""
+)
+reads.append(
+    f"""- **Noise fill, CSDI and PriSTI:** no consistent difference, between
+    {noise_low:+.0f}% and {noise_high:+.0f}%. Yet grouped sampling lowers their
+    CRPS by 4.5% to 16.4% (CSDI, section 2.4) and by {min(pristi_noise):.1f}%
+    to {max(pristi_noise):.1f}% (PriSTI). For these models the loss of one-shot
+    sampling does not show in a single step from the right state. It builds up
+    over the pass, from the state the sampler itself puts at the other cells."""
+)
+reads.append(
+    f"""- **TimeAutoDiff:** the same error for both inputs, to within
+    {tad_most:.1f}% at every level and with either fill. Its prediction moves by
+    at most {tad_moves:.1f}% of its error, against {others_moves:.1f}% or more
+    for every other model in the table."""
+)
+out.append("\n".join(wrap(b, "  ") for b in reads))
+out.append("")
+
+# ---- eight draws, CSDI ---------------------------------------------------------------
+recovered = {
+    k: 100 * (v["one"] - v["true"]) / (v["one"] - v["grp"]) for k, v in feedback.items()
+}
+assert set(feedback) == set(KNOWN)
+assert all(v["true"] < v["one"] for v in feedback.values())
+drafts = {k: v["draft"] for k, v in feedback.items() if v["draft"] is not None}
+out.append(wrap(
+    """**The same at eight draws, in CRPS, for CSDI.** Two more samplers fill
+    group by group and show the other missing cells (i) their true values,
+    noised, as in (b), or (ii) a finished grouped draw of the same model, noised
+    the same way: content of the kind a one-shot sampler holds there, with no
+    information from the dense series."""
+))
+out.append("")
+out.append("\n".join(oracle_table))
+out.append("")
+n1, n3, z3 = (feedback[k] for k in ("csdi_noise_s1", "csdi_noise_s3", "csdi_zeros_s3"))
+assert n3["true"] < n3["grp"] and n1["true"] > n1["grp"] and z3["true"] > z3["grp"]
+text = (
+    f"""With the true values at the other cells the score is close to that of
+    grouped sampling and far from that of one-shot sampling. (i) recovers
+    {recovered['csdi_noise_s1']:.0f}% of the gain of grouped sampling for the
+    noise-fill model of seed 1, more than all of it for that of seed 3 (the one
+    case here where the true content helps, by
+    {100 * (1 - n3['true'] / n3['grp']):.1f}%), and
+    {recovered['csdi_zeros_s3']:.0f}% for the zero-fill model. So noised values
+    at the other missing cells do little harm when they are the right ones.
+    One-shot sampling loses because they are not: they are the sampler's own."""
+)
+if drafts:
+    assert set(drafts) <= {"csdi_noise_s1", "csdi_noise_s3"}, drafts
+    worse = [100 * (drafts[k] / feedback[k]["grp"] - 1) for k in drafts]
+    assert all(w > 2 for w in worse), worse
+    share = [
+        100 * (drafts[k] - feedback[k]["grp"]) / (feedback[k]["one"] - feedback[k]["grp"])
+        for k in drafts
+    ]
+    which = "the two noise-fill models" if len(drafts) == 2 else "the one model run"
+    text += (
+        f""" (ii) shows the other half without the dense series. With a noised
+        draw of the model's own at the other cells, CRPS is
+        {span(worse, sign=False)} above grouped sampling for {which}, which is
+        {span(share, digits=0, sign=False)} of the loss of one-shot sampling.
+        The network takes its own output at the other missing cells for
+        information, and that is enough to produce the loss. (ii) is not the
+        sequential sampler that section 2.3 leaves out, which would show the
+        earlier groups as clean values, but it points the same way: a pass that
+        sees finished draws of the other groups does worse than one that sees
+        nothing."""
+    )
+text += (
+    """ This also fits what section 2.5 found for the noise-fill models:
+    grouping only below step 30 keeps the gain, and above that step the state
+    at the other cells is mostly noise, whatever the sampler has done."""
+)
+out.append(wrap(text))
+out.append("")
+
+# ---- the same test on the traffic models of section 2.7 ------------------------------
+TRAFFIC_ROWS = [
+    ("traffic_noise_s0", "noise", 0, ("traffic_noise_s0", "traffic_noise_s0_all")),
+    ("traffic_noise_s1", "noise", 1, ("traffic_noise_s1", "traffic_noise_s1_all")),
+    ("traffic_zeros_s0", "zero", 0, ("traffic_zeros_s0",)),
+]
+traffic = {}
+traffic_table = [
+    "| Model | One-shot | (a) fill | (b) true values | (c) another day | Share followed |",
+    "| --- | ---: | ---: | ---: | ---: | ---: |",
+]
+for key, fill, seed, lab_runs in TRAFFIC_ROWS:
+    r = pull.get(key)
+    if r is None:
+        continue
+    ones = [evidence(n)["test"]["abs_error"] for n in lab_runs]
+    traffic[key] = dict(
+        ones=ones, a=r["fill"]["abs_error"], b=r["true"]["abs_error"],
+        c=r["wrong"]["abs_error"], followed=100 * r["followed"], fill=fill,
+    )
+    traffic_table.append(
+        f"| CSDI on traffic, {fill} fill, seed {seed} | "
+        f"{', '.join(f'{o:.3f}' for o in ones)} | {r['fill']['abs_error']:.3f} | "
+        f"{r['true']['abs_error']:.3f} | {r['wrong']['abs_error']:.3f} | "
+        f"{100 * r['followed']:.1f}% |"
+    )
+if traffic:
+    n_traffic = len(traffic)
+    t_follow = [v["followed"] for v in traffic.values()]
+    t_true = [100 * (v["b"] / v["a"] - 1) for v in traffic.values()]
+    t_day = [100 * (v["c"] / v["a"] - 1) for v in traffic.values()]
+    t_own = [100 * (o / v["a"] - 1) for v in traffic.values() for o in v["ones"]]
+    csdi_keys = [k for k in use_pull if pulled[k]["model"] == "CSDI"]
+    csdi_own = [100 * (pulled[k]["one"] / pulled[k]["a"] - 1) for k in csdi_keys]
+    assert min(t_follow) > 2 * tad_follow, t_follow
+    assert max(abs(x) for x in t_own) < 5 < min(csdi_own), (t_own, csdi_own)
+    assert min(t_own) < 0 < max(t_own), t_own
+    assert max(t_true) < 0, t_true
+    many = "s" if n_traffic > 1 else ""
+    reruns = [
+        100 * abs(v["ones"][1] / v["ones"][0] - 1)
+        for v in traffic.values() if len(v["ones"]) == 2
+    ]
+    rerun_gap = span(reruns, sign=False) if len(reruns) > 1 else f"{reruns[0]:.1f}%"
+    out.append(wrap(
+        f"""**The traffic models of section 2.7, where grouped sampling does not
+        gain.** The test with (a), (b) and (c) on the small CSDI trained on
+        traffic ({n_traffic} checkpoint{many}, two draws; "another day" is again
+        the window 72 hours later). Where the one-shot column has two numbers
+        they are two eight-draw runs with different random numbers:"""
+    ))
+    out.append("")
+    out.append("\n".join(traffic_table))
+    out.append("")
+    out.append(wrap(
+        f"""This network reads the other missing cells too:
+        {span(t_follow, sign=False)} of a change there reaches the fill. But
+        what it finds there does not hurt it in any way that can be seen. With
+        the true values the error is {span(t_true)} against the fill (they
+        help in {n_traffic} of {n_traffic} rows here and in {len(helped)} of
+        {len(true_cost)} on electricity), with another day's values
+        {span(t_day)}, and with the sampler's own state,
+        in one-shot sampling, {span(t_own)}, in no one direction. On
+        electricity the same architecture is {span(csdi_own, sign=False)}
+        worse in one shot than with the fill. So the two cases without a gain
+        have different reasons. TimeAutoDiff does not read the other missing
+        cells. CSDI on traffic reads them, and its own state there does no
+        visible harm, so grouped sampling has nothing to remove and gives up
+        what those cells are worth. Why the sampler's own state misleads this
+        architecture on electricity and not on traffic was not found. The
+        numbers are weak: the traffic test split has 36 windows, two one-shot
+        runs of the same model differ by {rerun_gap}, and column (a) has two
+        draws. That grouped sampling does not gain on traffic rests on the
+        whole-series scores of section 2.7, not on this table."""
+    ))
+    out.append("")
+
+# ---- the rule of section 2.8 ---------------------------------------------------------
+if ws:
+    out.append(wrap(
+        """**The check of section 2.8 on these models.** Seed-0 checkpoints,
+        whole series, every other window, four draws, hidden cells drawn with
+        the gap pattern. The held-out change reads no dense value. The true
+        change is over the missing cells of the same windows and does:"""
+    ))
+    out.append("")
+    out.append("\n".join(ws_table))
+    out.append("")
+    def models(part):
+        """'the zero-fill PriSTI model', 'both TimeAutoDiff models', joined."""
+        fills = {}
+        for v in part:
+            model, fill = v["label"].split(", ")
+            fills.setdefault(model, []).append(fill.split()[0])
+        names = [
+            f"both {model} models" if len(f) == 2 else f"the {f[0]}-fill {model} model"
+            for model, f in fills.items()
+        ]
+        return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
+
+    right_grouped = [v for v in ws.values() if v["takes"] == "grouped" and v["verdict"] == "yes"]
+    right_one = [v for v in ws.values() if v["takes"] == "one-shot" and v["verdict"] == "yes"]
+    missed = [v for v in ws.values() if v["verdict"] == "no: misses a gain"]
+    alarms = [v for v in ws.values() if v["verdict"] == "no: no gain there"]
+    assert not alarms, alarms
+    assert all("TimeAutoDiff" in v["label"] for v in right_one), right_one
+    assert all("TimeAutoDiff" not in v["label"] for v in right_grouped + missed)
+    sentence = ""
+    if right_grouped:
+        sentence += (
+            f"""The rule takes grouped sampling for {models(right_grouped)}, where
+            the true change is
+            {span([100 * v['true']['change'] for v in right_grouped])}. """
+        )
+    if right_one:
+        sentence += (
+            f"""It keeps one-shot sampling for {models(right_one)}, where the true
+            change is {span([100 * v['true']['change'] for v in right_one])} and
+            not different from zero. """
+        )
+    if missed:
+        one = len(missed) == 1
+        sentence += (
+            f"""It also keeps one-shot sampling for {models(missed)}, and that is
+            {'a miss' if one else 'wrong'}: the true change there is
+            {listing([100 * v['true']['change'] for v in missed])}, and the
+            held-out change is {' and '.join(pm(v['held']) for v in missed)}, of
+            the right sign and less than two standard errors. On the thinned
+            task {'this model gains' if one else 'these models gain'} less than
+            on the real one. Proposition 6 does not promise otherwise: it makes
+            the comparison exact for the thinned task only. """
+        )
+        for v in missed:
+            (held_in, held_rest), (true_in, true_rest) = v["held_parts"], v["true_parts"]
+            assert abs(held_in["z"]) < 2 and abs(held_rest["z"]) < 2, v
+            assert true_in["z"] < -2 and true_rest["z"] < -2, v
+            sentence += (
+                f"""The training stretch of section 2.8 is not the reason: the
+                held-out change is {pm(held_in)} on the windows inside it and
+                {pm(held_rest)} on the rest, against a true change of
+                {pm(true_in)} and {pm(true_rest)}. """
+            )
+    right = len(right_grouped) + len(right_one)
+    sentence += (
+        f"""So the check is right for {right} of the {len(ws)} models here."""
+    )
+    if missed:
+        sentence += (
+            """ Its errors are on the side of the cheaper sampler: it has not
+            taken grouped sampling for a model that does not gain, here or in
+            section 2.8, and it can pass over a gain that is real. A held-out
+            change that is negative and short of two standard errors leaves
+            the question open. It is not evidence that grouped sampling does
+            not help."""
+        )
+    out.append(wrap(sentence))
+    out.append("")
+
+out.append(wrap(
+    """**Limits of this section.** One data set. Small models, 80,000 to 550,000
+    parameters, trained for minutes on a CPU. One to three models for each
+    architecture and fill. The lab only: the runner accepts `--imputer pristi`
+    together with `--sampling-groups`, and that combination was not run.
+    Grouping only at the low-noise steps was not tried on these models; the
+    step 30 of section 2.5 belongs to CSDI's schedule. The measurements above
+    say what the networks do with the other missing cells and not why
+    TimeAutoDiff differs from the other three in this. It was trained as
+    briefly as the others; whether a larger or longer-trained TimeAutoDiff
+    starts to use those cells, and then gains, is not known."""
+))
+out.append("")
+
+SECTION = "\n".join(out) + "\n"
+
+if __name__ == "__main__":
+    print(SECTION)
+    if "--write" in sys.argv:
+        doc = Path("docs/optimal_masking.md")
+        d = doc.read_text()
+        j = d.index('## 3. What "optimal masking" means')
+        i = d.index("### 2.9 ") if "### 2.9 " in d else j
+        doc.write_text(d[:i] + SECTION + d[j:])
+        print("section 2.9 written")
+    for key, v in pulled.items():
+        print(key, {k: (round(x, 3) if isinstance(x, float) else x) for k, x in v.items()})
+
+
+def summary_paragraph():
+    """The paragraph of the Summary on other architectures, from the same numbers."""
+    pristi = [-100 * t["change"]["change"] for t in part_of("PriSTI")]
+    sssd = [-100 * t["change"]["change"] for t in part_of("SSSD")]
+    rule = ""
+    if ws:
+        n_right = sum(v["verdict"] == "yes" for v in ws.values())
+        n_missed = sum(v["verdict"] == "no: misses a gain" for v in ws.values())
+        assert n_right + n_missed == len(ws)
+        rule = (
+            f""" The check of section 2.8 is right for {n_right} of the {len(ws)}
+            models it was run on"""
+        )
+        if n_missed:
+            what = "one real gain" if n_missed == 1 else f"{number_word(n_missed)} real gains"
+            rule += f""": it keeps one-shot sampling for TimeAutoDiff and passes over {what}."""
+        else:
+            rule += "."
+    own = ""
+    if len(drafts) == 2:
+        own = (
+            f""": shown a noised draw of its own at those cells, CSDI loses
+            {span(share, digits=0, sign=False)} of what it loses in one shot"""
+        )
+    return wrap(
+        f"""**Other architectures (section 2.9).** On the same electricity setup,
+        grouped sampling lowers CRPS for PriSTI in {len(pristi)} of {len(pristi)}
+        models, by {min(pristi):.1f}% to {max(pristi):.1f}%, and for SSSD in
+        {len(sssd)} of {len(sssd)}, by {min(sssd):.1f}% to {max(sssd):.1f}%. It
+        does nothing for TimeAutoDiff: {number_word(len(tad))} models between
+        {min(tad_changes):+.1f}% and {max(tad_changes):+.1f}%, none two standard
+        errors from zero. A measurement says why. TimeAutoDiff's fill of a cell
+        does not depend on what the other missing cells hold: at most
+        {tad_follow:.1f}% of a change there reaches it, so the two samplers are
+        the same computation for it. CSDI, PriSTI and SSSD do read those cells,
+        and their fills get worse the more wrong the content there is. In
+        one-shot sampling that content is the sampler's own output{own}.{rule}"""
+    )
+
+
+if __name__ == "__main__" and "--write" in sys.argv:
+    source = Path(S + "/work/summary_now.md")
+    text = source.read_text()
+    paragraph = summary_paragraph() + "\n\n"
+    marker = "**Other architectures (section 2.9).**"
+    anchor = "**How to choose without dense data (section 2.8).**"
+    if marker in text:
+        i = text.index(marker)
+        j = text.index("\n\n", i) + 2
+    else:
+        i = j = text.index(anchor)
+    source.write_text(text[:i] + paragraph + text[j:])
+    print("summary paragraph written to summary_now.md")

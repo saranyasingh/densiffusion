@@ -1,0 +1,473 @@
+"""Write section 2.8 (choosing the sampler without dense data) of docs/optimal_masking.md."""
+import glob
+import json
+import os
+import sys
+import textwrap
+from pathlib import Path
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from fair_crps import crps_at  # noqa: E402
+
+S = "/tmp/claude-0/s/252973844253/scratchpad"
+runs = {}
+for f in sorted(glob.glob(S + "/runs/b[1-9]/*.json") + glob.glob(S + "/runs/b1[0-9]/*.json")):
+    runs[os.path.basename(f)[:-5]] = json.load(open(f))
+
+
+def wrap(text, indent=""):
+    return textwrap.fill(" ".join(text.split()), width=78, subsequent_indent=indent, break_on_hyphens=False, break_long_words=False)
+
+
+def suite(name):
+    f = f"{S}/runs/suite/{name}/results.json"
+    return json.load(open(f)) if os.path.exists(f) else None
+
+
+def rel(a, b):
+    return 100 * (b / a - 1)
+
+
+# ---- suite runner: ssl_all against base_all -------------------------------
+import importlib.util  # noqa: E402
+
+sys.path.insert(0, "src")
+_spec = importlib.util.spec_from_file_location("compare_samplers", "scripts/compare_samplers.py")
+compare_samplers = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(compare_samplers)
+
+suite_rows, suite_pairs, suite_z = [], [], []
+hidden_cells, hidden_share = [], []
+for fill, label in (("zeros", "Current inputs"), ("noise", "Noise fill")):
+    for variant, how in (("grouped", "every step"), ("late30", "below step 30")):
+        for seed in (0, 1, 2):
+            one, two = suite(f"{fill}_s{seed}"), suite(f"{fill}_s{seed}_{variant}")
+            if one is None or two is None:
+                continue
+            a, b = one["imputation"], two["imputation"]
+            cap = one["ssl_masks"]["ssl_eval_cap"]
+            hidden_cells.append(a["ssl_all_n_cells"])
+            hidden_share.append(cap["frac_after"])
+            held = rel(a["ssl_all_csdi_crps"], b["ssl_all_csdi_crps"])
+            true = rel(a["base_all_csdi_crps"], b["base_all_csdi_crps"])
+            files = [
+                compare_samplers.load(Path(f"{S}/runs/suite/{name}"))
+                for name in (f"{fill}_s{seed}", f"{fill}_s{seed}_{variant}")
+            ]
+            h = compare_samplers.compare(*files)
+            t = compare_samplers.compare(*files, dense=True)
+            # The script must reproduce the runner's own scores.
+            assert abs(h["first"] - a["ssl_all_csdi_crps"]) < 1e-9 and abs(h["second"] - b["ssl_all_csdi_crps"]) < 1e-9
+            assert abs(t["first"] - a["base_all_csdi_crps"]) < 1e-9 and abs(t["second"] - b["base_all_csdi_crps"]) < 1e-9
+            suite_pairs.append((held, true))
+            suite_z.append((h["z"], t["z"], h["n_windows"]))
+            suite_rows.append(
+                f"| {label}, seed {seed} | {how} | {a['ssl_all_csdi_crps']:.4f} | {b['ssl_all_csdi_crps']:.4f} | "
+                f"{held:+.1f}% ± {100 * h['standard_error']:.1f} | {true:+.1f}% ± {100 * t['standard_error']:.1f} |"
+            )
+
+# ---- lab: validation split, two ways of hiding ------------------------------
+MODELS = (
+    # key, label, run holding the true test change
+    ("noise_s0", "Electricity, small, noise fill, seed 0", "lg30_noise_s0"),
+    ("noise_s1", "Electricity, small, noise fill, seed 1", "lg30_noise_s1"),
+    ("noise_s2", "Electricity, small, noise fill, seed 2", "lg30_noise_s2"),
+    ("noise_s3", "Electricity, small, noise fill, seed 3", "lg30_noise_s3"),
+    ("noise_s4", "Electricity, small, noise fill, seed 4", "lg30_noise_s4"),
+    ("zeros_s3", "Electricity, small, current inputs, seed 3", "ab_zeros_s3"),
+    ("zeros_s4", "Electricity, small, current inputs, seed 4", "even_mix_zeros_s4"),
+    ("long_noise_s1", "Electricity, small, 6,000 steps, noise fill", "long_noise_s1"),
+    ("big_noise_s0", "Electricity, full size, noise fill, seed 0", "big_noise_s0"),
+    ("big_zeros_s1", "Electricity, full size, current inputs, seed 1", "big_zeros_s1"),
+    ("traffic_noise_s0", "Traffic, small, noise fill, seed 0", "traffic_noise_s0"),
+    ("traffic_noise_s1", "Traffic, small, noise fill, seed 1", "traffic_noise_s1"),
+    ("traffic_zeros_s0", "Traffic, small, current inputs, seed 0", "traffic_zeros_s0"),
+    ("traffic_zeros_s1", "Traffic, small, current inputs, seed 1", "traffic_zeros_s1"),
+)
+
+
+def held_out(name):
+    r = runs.get(name)
+    if r is None or "ssl_sampled_val_grouped" not in r:
+        return None
+    a, b = r["ssl_sampled_val"], r["ssl_sampled_val_grouped"]
+    out = {"change": rel(a["crps"], b["crps"]), "n": a["n_cells"], "one": a["crps"], "two": b["crps"]}
+    if "ssl_sampled_val_change" in r:
+        c = r["ssl_sampled_val_change"]
+        out.update(se=100 * c["standard_error"], z=c["z"], windows=c["n_windows"])
+    return out
+
+
+def true_change(name):
+    """True test change, preferring the 32-draw run when it exists."""
+    for candidate in (name + "_n32", name):
+        r = runs.get(candidate)
+        if r is not None and "test_grouped" in r:
+            out = {"change": rel(r["test"]["crps"], r["test_grouped"]["crps"]), "draws": r["args"]["n_samples"]}
+            if "test_change" in r:
+                out.update(se=100 * r["test_change"]["standard_error"], z=r["test_change"]["z"])
+            return out
+    return None
+
+
+def show(v, with_se=True):
+    if v is None:
+        return "not run"
+    if with_se and "se" in v:
+        return f"{v['change']:+.1f}% ± {v['se']:.1f}"
+    return f"{v['change']:+.1f}%"
+
+
+lab_rows, lab = [], []
+for key, label, true_name in MODELS:
+    even = held_out(f"sel_{key}")
+    gap = held_out(f"selw_{key}") or held_out(f"selh_{key}")
+    true = true_change(true_name)
+    if gap is None and even is None:
+        continue
+    lab.append((key, even, gap, true))
+    lab_rows.append(f"| {label} | {show(even, False)} | {show(gap, False)} | {show(true, False)} |")
+
+def listing(values, fmt="{:+.1f}%"):
+    values = [fmt.format(v) for v in values]
+    return values[0] if len(values) == 1 else ", ".join(values[:-1]) + " and " + values[-1]
+
+
+THRESHOLD = -2.0  # the team's rule: a change counts from 2%
+
+
+def decision(change):
+    return change <= THRESHOLD
+
+
+suite_agree = sum(decision(h) == decision(t) for h, t in suite_pairs)
+elec = [(k, e, g, t) for k, e, g, t in lab if not k.startswith("traffic")]
+traf = [(k, e, g, t) for k, e, g, t in lab if k.startswith("traffic")]
+
+
+def agree(rows, which):
+    """Models where the held-out decision equals the decision the true change would give."""
+    rows = [(r[which], r[3]) for r in rows if r[which] is not None and r[3] is not None]
+    return sum(decision(h["change"]) == decision(t["change"]) for h, t in rows), len(rows)
+
+
+gap_e, n_gap_e = agree(elec, 2)
+even_e, n_even_e = agree(elec, 1)
+gap_t, n_gap_t = agree(traf, 2)
+
+intro = wrap(
+    """Grouped sampling helps on one data set and does next to nothing on the other (section 2.7), so the sampler
+    has to be chosen per data set, and the choice cannot use a dense value. It does not need one. Hide some of the
+    observed cells, fill them with both samplers, and score both on the hidden cells. Every number in that
+    comparison comes from the sparse series."""
+)
+prop = "\n\n".join(
+    [
+        wrap(
+            """**Proposition 6 (what the held-out comparison measures).** Let the observed set `O` be independent
+            of `x`, as in Lemma 1. Hide a set `S ⊂ O` chosen from the mask alone, give a sampler the cells
+            `O \\ S`, and score its draws on `S`."""
+        ),
+        wrap("(a) The score is a function of the observed values alone."),
+        wrap(
+            """(b) Its expectation is the dense-truth score of that sampler on the tasks `(O \\ S, t)` with `t` in
+            `S`. This is the self-supervised risk `R_π` of section 3.1, with the sampler in place of `f` and the
+            hiding rule in place of the policy. The real risk `R*` has the tasks `(O, t)` with `t` missing. The
+            two differ in the pattern and in nothing else."""
+        ),
+        wrap(
+            """(c) Score two samplers on the same hidden cells of `n` independent windows, with per-window totals
+            `a_i` and `b_i`, and let"""
+        ),
+        "    D = Σ (b_i − a_i) / Σ a_i,      se² = n/(n − 1) · Σ (b_i − a_i − D a_i)² / (Σ a_i)².",
+        wrap(
+            """`D` estimates the relative change `Δ` of the risk in (b) from the first sampler to the second, and
+            `(D − Δ) / se` is asymptotically standard normal. Taking the second sampler only when
+            `D + 2 se < 0` therefore picks a sampler that is worse on the tasks of (b) with a probability of
+            about 2.5% at most."""
+        ),
+        wrap(
+            """*Proof.* (a) holds by construction. (b) is Lemma 1: given `(O, S)`, `x` still has its marginal
+            law. (c) is the central limit theorem for a ratio of means. ∎"""
+        ),
+        wrap(
+            """So the comparison is exact for a thinned copy of the task, and it comes with an error bar small
+            enough to act on, which the kappa proxy of section 3.2 does not have. What it leaves open is the
+            step from `R_π` to `R*`: hiding makes the gaps longer and more numerous, and section 3 shows that no
+            weighting closes that gap here. That the *sign* of the change carries over from the thinned task to
+            the real one is therefore not proved. It is checked below. Two choices keep the two tasks close:
+            hide with the series' own gap pattern, so that the hidden cells sit in gaps shaped like the real
+            ones, and do not hide more than needed."""
+        ),
+    ]
+)
+suite_text = "\n\n".join(
+    [
+        wrap(
+            f"""**The suite runner already computes this score.** `ssl_all_csdi_crps` hides
+            {100 * min(hidden_share):.0f}% to {100 * max(hidden_share):.0f}% of the observed cells of the whole
+            series with shifted copies of its own gaps ({min(hidden_cells):,} to {max(hidden_cells):,} cells,
+            depending on the seed) and scores them. The same checkpoint sampled twice, eight channels,
+            four draws (section 5.6); the true change is that of `base_all_csdi_crps`, which reads the dense
+            series. `scripts/compare_samplers.py` computes both changes and their paired standard errors (in
+            points, over blocks of 72 hours) from the `imputed.npz` files that the two runs save:"""
+        ),
+        "\n".join(
+            [
+                "| Checkpoint | Groups at | Held-out, one-shot | Held-out, grouped | Held-out change | True change |",
+                "| --- | --- | ---: | ---: | ---: | ---: |",
+            ]
+            + suite_rows
+        ),
+        wrap(
+            f"""The held-out change has the sign of the true change in
+            {sum((h < 0) == (t < 0) for h, t in suite_pairs)} of {len(suite_pairs)} rows and gives the same
+            decision at the 2% threshold in {suite_agree}. It is within
+            {max(abs(h - t) for h, t in suite_pairs):.1f} points of the true change everywhere and understates the
+            gain of the noise-fill checkpoints by {min(h - t for h, t in suite_pairs[3:]):.1f} to
+            {max(h - t for h, t in suite_pairs[3:]):.1f} points. Every held-out change is
+            {min(abs(z) for z, _, _ in suite_z):.1f} to {max(abs(z) for z, _, _ in suite_z):.1f} standard errors
+            below zero."""
+        ),
+    ]
+)
+lab_table = "\n".join(
+    [
+        "| Model | Hidden with the even mix | Hidden with the gap pattern | True change, test split |",
+        "| --- | ---: | ---: | ---: |",
+    ]
+    + lab_rows
+)
+lab_intro = wrap(
+    """**The lab, on both data sets.** `--ssl-sampled` does the same on the validation split (the 15% of the
+    series before the test split), with the hidden cells drawn either from the even mix of training masks or
+    from the gap pattern alone (`--ssl-arm historical`). Noise-fill models are sampled with groups below step 30
+    and current-input models with groups at every step, as in sections 2.4 to 2.7. The gap pattern is one
+    shifted copy of the real gaps and hides 56% to 59% of the observed cells, more than the suite does. Change
+    in CRPS, grouped against one-shot:"""
+)
+# ---- lab: whole series ---------------------------------------------------------
+WHOLE = (
+    # run, label, run holding the true test-split change when this one has no dense score
+    ("wsp_noise_s0", "Electricity, small, noise fill, seed 0", "lg30_noise_s0"),
+    ("wsp_noise_s2", "Electricity, small, noise fill, seed 2", "lg30_noise_s2"),
+    ("ws_traffic_noise_s0", "Traffic, small, noise fill, seed 0", None),
+    ("ws_traffic_noise_s1", "Traffic, small, noise fill, seed 1", None),
+    ("ws_traffic_zeros_s0", "Traffic, small, current inputs, seed 0", None),
+    ("ws_traffic_zeros_s1", "Traffic, small, current inputs, seed 1", None),
+)
+whole_rows, whole = [], []
+for name, label, test_run in WHOLE:
+    r = runs.get(name)
+    if r is None or "ssl_sampled_all_change" not in r:
+        continue
+    held = r["ssl_sampled_all_change"]
+    if "all_change" in r:
+        true = r["all_change"]
+        true_text = f"{100 * true['change']:+.1f}% ± {100 * true['standard_error']:.1f}"
+    else:
+        t = runs[test_run]
+        true = {"change": t["test_grouped"]["crps"] / t["test"]["crps"] - 1}
+        true_text = f"{100 * true['change']:+.1f}% (test split)"
+    whole.append((name, held, true, r))
+    whole_rows.append(
+        f"| {label} | {held['n_windows']} | {r['ssl_sampled_all']['n_cells']:,} | "
+        f"{100 * held['change']:+.1f}% ± {100 * held['standard_error']:.1f} | {true_text} |"
+    )
+
+
+def takes_grouped(c):
+    """The rule: take the second sampler when it is better by more than two standard errors."""
+    return c["change"] + 2 * c["standard_error"] < 0
+
+
+val_se = [g["se"] for _, _, g, _ in lab if g is not None and "se" in g]
+noise_fill = [(k, g) for k, _, g, _ in elec if "noise" in k and g is not None and "z" in g]
+val_z = [g["z"] for _, g in noise_fill]
+val_change = [g["change"] for _, g in noise_fill]
+even_gap = [e["change"] - t["change"] for _, e, _, t in elec if e is not None and t is not None]
+even_wrong = sum(e["change"] > 0 > t["change"] for _, e, _, t in elec if e is not None and t is not None)
+gap_gap = [g["change"] - t["change"] for _, _, g, t in elec if g is not None and t is not None]
+
+bullets = [
+    f"""- **Hide with the gap pattern.** With the even mix the held-out change is {min(even_gap):.0f} to
+    {max(even_gap):.0f} points above the true change on electricity and has the wrong sign in {even_wrong} of the
+    {sum(1 for k, e, _, t in elec if e is not None)} models. The even mix draws scattered single cells in two of
+    its five arms, and those are not the cells the task asks for. With the gap pattern the held-out change is
+    within {max(abs(v) for v in gap_gap):.0f} points of the true change and gives the same decision at the 2%
+    threshold in {gap_e} of {n_gap_e} electricity models and {gap_t} of {n_gap_t} traffic models. This is
+    Proposition 6 (b) at work: the pattern is the only thing that separates the two tasks."""
+]
+if val_se:
+    bullets.append(
+        f"""- **Use the whole series.** On the 54 validation windows the paired standard error of
+        Proposition 6 (c) is {min(val_se):.1f} to {max(val_se):.1f} points (recorded for {len(val_se)} of the
+        models). That is enough for the current-input models and not for the noise-fill models"""
+        + (
+            f""": where the error was recorded, their held-out change of {min(val_change):.1f}% to
+            {max(val_change):.1f}% is {min(abs(z) for z in val_z):.1f} to {max(abs(z) for z in val_z):.1f} standard
+            errors from zero"""
+            if val_z
+            else ""
+        )
+        + """. The check needs no dense value, so nothing confines it to the validation split. The suite's
+        `ssl_all_csdi_crps` already covers the whole series, and `--whole-series` does the same in the lab."""
+    )
+text_parts = ["### 2.8 Choosing the sampler without dense data", intro, prop, suite_text, lab_intro, lab_table]
+if whole_rows:
+    text_parts.append(
+        wrap(
+            """Over the whole series, hidden with the gap pattern, four draws, with the paired standard error
+            in points. For traffic the true change is over all missing cells in the middle day of every window
+            and reads the dense series. The electricity runs are dense-free only and take every other
+            window:"""
+        )
+    )
+    text_parts.append(
+        "\n".join(
+            [
+                "| Model | Windows | Held-out cells | Held-out change | True change |",
+                "| --- | ---: | ---: | ---: | ---: |",
+            ]
+            + whole_rows
+        )
+    )
+if whole_rows:
+    sys.path.insert(0, "src")
+    from densiffusion.grouped_sampling import paired_score_change
+
+    def pm(c):
+        return f"{100 * c['change']:+.1f}% ± {100 * c['standard_error']:.1f}"
+
+    tr = [(h, t, r) for n, h, t, r in whole if "traffic" in n]
+    el = [(h, t, r) for n, h, t, r in whole if "traffic" not in n]
+    line = "- **The check and the dense series agree on both data sets.**"
+    if el:
+        line += (
+            f" Electricity, the two noise-fill models with the smallest true gain: the held-out change is "
+            f"{listing([pm(h) for h, _, _ in el], '{}')}, which is "
+            f"{listing([f'{abs(h['z']):.1f}' for h, _, _ in el], '{}')} standard errors below zero, against a true "
+            f"change of {listing([100 * t['change'] for _, t, _ in el])} on the test split."
+        )
+    real = [(h, t) for h, t, _ in tr if takes_grouped(t)]
+    if tr:
+        flat = [(h, t) for h, t, _ in tr if not takes_grouped(t)]
+        line += (
+            f" Traffic: for {len(flat)} of the {len(tr)} models neither the true change "
+            f"({listing([pm(t) for _, t in flat], '{}')}) nor the held-out change "
+            f"({listing([pm(h) for h, _ in flat], '{}')}) differs from zero."
+        )
+        if real:
+            line += (
+                f" For the other the true change is {listing([pm(t) for _, t in real], '{}')} and the held-out "
+                f"change {listing([pm(h) for h, _ in real], '{}')}: a small gain, which the check sees at "
+                f"{listing([f'{abs(h['z']):.1f}' for h, _ in real], '{}')} standard errors."
+            )
+    bullets.append(line)
+
+    # Inside and outside the stretch the network was trained on (the first 70% of the series).
+    def stretch(first, second):
+        cut = int(0.7 * len(first))
+        return pm(paired_score_change(first[:cut], second[:cut])), pm(paired_score_change(first[cut:], second[cut:]))
+
+    stretch_rows = [
+        "| Model | Held-out, training stretch | Held-out, rest | True, training stretch | True, rest |",
+        "| --- | ---: | ---: | ---: | ---: |",
+    ]
+    for (name, h, t, r), (_, label, _) in zip(whole, [w for w in WHOLE if w[0] in {n for n, *_ in whole}]):
+        held_in, held_out = stretch(r["ssl_sampled_all"]["window_crps"], r["ssl_sampled_all_grouped"]["window_crps"])
+        if "all" in r:
+            true_in, true_out = stretch(r["all"]["window_crps"], r["all_grouped"]["window_crps"])
+        else:
+            true_in = true_out = "not run"
+        stretch_rows.append(f"| {label} | {held_in} | {held_out} | {true_in} | {true_out} |")
+    equal = []
+    for h, t, r in tr:
+        if takes_grouped(t):
+            below = r["args"]["group_below"]
+            cost = 3 if below is None else ((50 - below) + 3 * below) / 50
+            a, b = r["all"], r["all_grouped"]
+            equal.append(
+                100 * (crps_at(b["abs_error"], b["pair_distance"], 16) / crps_at(a["abs_error"], a["pair_distance"], cost * 16) - 1)
+            )
+    # The traffic models pooled, window by window, inside and outside the training stretch.
+    pooled = None
+    if tr:
+        import numpy as np
+
+        first = sum(np.array(r["all"]["window_crps"]) for _, _, r in tr)
+        second = sum(np.array(r["all_grouped"]["window_crps"]) for _, _, r in tr)
+        cut = int(0.7 * len(first))
+        inner, outer = paired_score_change(first[:cut], second[:cut]), paired_score_change(first[cut:], second[cut:])
+        pooled = (
+            pm(inner),
+            pm(outer),
+            100 * (outer["change"] - inner["change"]),
+            100 * float(np.hypot(inner["standard_error"], outer["standard_error"])),
+            pm(paired_score_change(first, second)),
+        )
+    suite_n = len(suite_pairs)
+    rule = (
+        f"""- **The rule.** From one checkpoint, sample held-out observed cells of the whole series with both
+        samplers, hidden with the gap pattern. Take grouped sampling when it lowers the held-out score by more
+        than two standard errors (`scripts/compare_samplers.py` prints the change and the error for two
+        runs of the suite; the lab prints them itself). Otherwise keep one-shot sampling, which is cheaper. On the runs above the rule takes grouped
+        sampling in {sum(z < -2 for z, _, _ in suite_z)} of {suite_n} checkpoint comparisons of the suite on
+        electricity"""
+        + (f" and in {sum(takes_grouped(h) for h, _, _ in el)} of {len(el)} lab models there" if el else "")
+        + (
+            f", and keeps one-shot sampling for {sum(not takes_grouped(h) for h, _, _ in tr)} of the {len(tr)} "
+            "traffic models"
+            if tr
+            else ""
+        )
+        + ". The dense series supports the choice on electricity every time"
+        + (
+            f""". On traffic it shows no change for {len(tr) - len(real)} models and, for the other, a gain that
+            does not pay for three sampling passes ({listing(equal)} at equal cost and 16 draws, section 2.7)."""
+            if real
+            else " and shows no change on traffic."
+        )
+    )
+    after = [
+        "\n".join(stretch_rows),
+        "\n".join(
+            wrap(b, "  ")
+            for b in (
+                """- **The training stretch.** The whole series includes the 70% the network was trained on. It
+                has seen the hidden values there as training targets, so both samplers score too well on that
+                stretch, and only their comparison is used. The table above splits the whole-series changes."""
+                + (
+                    f""" With the four traffic models pooled window by window, the true change is {pooled[0]}
+                    inside the training stretch and {pooled[1]} outside it ({pooled[4]} over the whole series).
+                    The difference of {pooled[2]:.1f} points ± {pooled[3]:.1f} is an indication that grouping
+                    looks a little better on windows the network was trained on. It is not established."""
+                    if pooled
+                    else ""
+                )
+                + """ On electricity the gain does not depend on it: the test split lies outside the training
+                stretch (sections 2.4 and 5.6). Outside the stretch the check has fewer windows and wider
+                errors, as the table shows. Where the series is long enough for both, the windows outside the
+                training stretch are the safer ones to read.""",
+                rule,
+            )
+        ),
+    ]
+else:
+    after = []
+text_parts.append("\n".join(wrap(b, "  ") for b in bullets))
+if after:
+    text_parts.append(wrap("Inside and outside the stretch of the series that the network was trained on:"))
+    text_parts.extend(after)
+text = "\n\n".join(text_parts) + "\n\n"
+
+if __name__ == "__main__":
+    doc = Path("docs/optimal_masking.md")
+    d = doc.read_text()
+    j = d.index('## 3. What "optimal masking" means')
+    i = d.index("### 2.8 ") if "### 2.8 " in d else j
+    doc.write_text(d[:i] + text + d[j:])
+    print(text)
+    print(f"gap pattern: electricity {gap_e}/{n_gap_e}, traffic {gap_t}/{n_gap_t}; even mix: electricity {even_e}/{n_even_e}")
+    for name, h, t, _ in whole:
+        print(name, "held", h, "true", t, takes_grouped(h))

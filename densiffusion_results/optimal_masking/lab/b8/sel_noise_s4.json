@@ -1,0 +1,277 @@
+{
+ "args": {
+  "data": "/tmp/claude-0/s/252973844253/scratchpad/data/electricity.npz",
+  "out": "/tmp/claude-0/s/252973844253/scratchpad/runs/b8/sel_noise_s4.json",
+  "n_channels": 8,
+  "observe_length": 12,
+  "block_length": 13,
+  "gap_rate": 0.1,
+  "channel_specific": 0.35,
+  "period": 24,
+  "window": 73,
+  "stride": 24,
+  "eval_stride": 72,
+  "eval_max_windows": 0,
+  "policy": "even_mix",
+  "menu": "family",
+  "iw": false,
+  "fill": "noise",
+  "dilate_depth": 4,
+  "carve_run": 10,
+  "design_draws": 4,
+  "weight_cap": 10.0,
+  "steps": 2000,
+  "batch_size": 16,
+  "lr": 0.001,
+  "hidden": 32,
+  "layers": 2,
+  "heads": 4,
+  "n_samples": 8,
+  "seed": 4,
+  "mask_seed": 0,
+  "threads": 1,
+  "design_only": false,
+  "chain_depth": 3,
+  "sample_seed": null,
+  "ssl_sampled": true,
+  "proxy_only": true,
+  "group_mode": "runs",
+  "save_model": null,
+  "load_model": "/tmp/claude-0/s/252973844253/scratchpad/models/even_mix_noise_s4.pt",
+  "groups": 3,
+  "group_below": 30
+ },
+ "arms": [
+  "bernoulli",
+  "uniform",
+  "gap",
+  "historical",
+  "mix"
+ ],
+ "arm_probs": [
+  0.2,
+  0.2,
+  0.2,
+  0.2,
+  0.2
+ ],
+ "audit": {
+  "period": 24,
+  "min_fraction": 0.01,
+  "observed_fraction": 0.42686473540145986,
+  "dead_slots": 0,
+  "total_slots": 192,
+  "dead_phases_all_channels": [],
+  "missing_cells": 120606,
+  "unlearnable_missing_cells": 0,
+  "unlearnable_share_of_missing": 0.0,
+  "coverage_by_phase": [
+   0.4243841240875913,
+   0.4230155109489051,
+   0.4222171532846715,
+   0.42278740875912413,
+   0.41936587591240876,
+   0.4230155109489051,
+   0.4231295620437956,
+   0.4282618613138687,
+   0.4257527372262774,
+   0.42472627737226276,
+   0.4260948905109489,
+   0.42552463503649635,
+   0.42552463503649635,
+   0.42495437956204385,
+   0.4236998175182482,
+   0.4299726277372262,
+   0.43225364963503654,
+   0.4299726277372262,
+   0.43385036496350365,
+   0.4337363138686131,
+   0.43681569343065696,
+   0.4315693430656934,
+   0.42871806569343063,
+   0.42541058394160586
+  ]
+ },
+ "design": {
+  "arm_probs": [
+   0.2,
+   0.2,
+   0.2,
+   0.2,
+   0.2
+  ],
+  "cells_per_window": [
+   124.2392156862745,
+   124.94183006535948,
+   114.98692810457516,
+   141.95849673202613,
+   133.00882352941176
+  ],
+  "top_real_task_geometries": [
+   {
+    "geometry": "near 3-4, far 9-16, no other channel observed, medium surroundings",
+    "real_task_share": 0.17762135336119886,
+    "even_mix_share": 0.0054536511238120955,
+    "design_share": 0.0054536511238120955
+   },
+   {
+    "geometry": "near 5-8, far 5-8, no other channel observed, medium surroundings",
+    "real_task_share": 0.13528547888854695,
+    "even_mix_share": 0.0,
+    "design_share": 0.0
+   },
+   {
+    "geometry": "near 5-8, far 9-16, no other channel observed, medium surroundings",
+    "real_task_share": 0.10519303958957418,
+    "even_mix_share": 6.340265698037688e-05,
+    "design_share": 6.340265698037688e-05
+   },
+   {
+    "geometry": "near 2, far 9-16, no other channel observed, medium surroundings",
+    "real_task_share": 0.08531839553735943,
+    "even_mix_share": 0.0054807506465537085,
+    "design_share": 0.0054807506465537085
+   },
+   {
+    "geometry": "near 1, far 9-16, no other channel observed, medium surroundings",
+    "real_task_share": 0.08189818042998102,
+    "even_mix_share": 0.005712374869232021,
+    "design_share": 0.005712374869232021
+   },
+   {
+    "geometry": "near 5-8, far 33+, no other channel observed, medium surroundings",
+    "real_task_share": 0.05172004098025391,
+    "even_mix_share": 0.002210400694565881,
+    "design_share": 0.002210400694565881
+   },
+   {
+    "geometry": "near 9-16, far 33+, no other channel observed, sparse surroundings",
+    "real_task_share": 0.04972946020591409,
+    "even_mix_share": 0.02438650259695238,
+    "design_share": 0.02438650259695238
+   },
+   {
+    "geometry": "near 3-4, far 33+, no other channel observed, medium surroundings",
+    "real_task_share": 0.02830831797872299,
+    "even_mix_share": 0.004714294333540927,
+    "design_share": 0.004714294333540927
+   }
+  ],
+  "weight_cap": 10.0,
+  "capped_real_task_mass": 0.554378693384338,
+  "even_mix": {
+   "uncovered": 0.14301017884063277,
+   "renyi2": 254.65959723828288,
+   "max_ratio": 1935.9934459516821,
+   "effective_share": 0.003926810577118397,
+   "coverage": 0.5132511162398363
+  },
+  "this_policy": {
+   "uncovered": 0.14301017884063277,
+   "renyi2": 254.65959723828288,
+   "max_ratio": 1935.9934459516821,
+   "effective_share": 0.003926810577118397,
+   "coverage": 0.5132511162398363
+  }
+ },
+ "windows": {
+  "train": 765,
+  "val": 54,
+  "test": 54
+ },
+ "train_loss": [
+  NaN
+ ],
+ "train_seconds": 0.011155366897583008,
+ "proxy_val": {
+  "ssl": 0.27541224489699095,
+  "iw_ssl": 0.2688765010204215,
+  "ssl_sampler": 0.27541224489699095,
+  "true": 0.26683070734143255,
+  "ssl_by_level": {
+   "2": 0.9025180169732486,
+   "10": 0.34237272551374864,
+   "20": 0.10407733722033488,
+   "30": 0.025441275267687573,
+   "40": 0.0026518695099348732
+  },
+  "ssl_x0": 0.2763455638853056,
+  "iw_ssl_by_level": {
+   "2": 0.8494136195115732,
+   "10": 0.3570081942094719,
+   "20": 0.11146655837466783,
+   "30": 0.02398477412171489,
+   "40": 0.0025093588846793863
+  },
+  "iw_ssl_x0": 0.2653146131330603,
+  "ssl_sampler_by_level": {
+   "2": 0.9025180169732486,
+   "10": 0.34237272551374864,
+   "20": 0.10407733722033488,
+   "30": 0.025441275267687573,
+   "40": 0.0026518695099348732
+  },
+  "ssl_sampler_x0": 0.2763455638853056,
+  "true_by_level": {
+   "2": 0.888397216796875,
+   "10": 0.32261767983436584,
+   "20": 0.09787606447935104,
+   "30": 0.02264246717095375,
+   "40": 0.002620108425617218
+  },
+  "true_x0": 0.2649433271928345
+ },
+ "proxy_test": {
+  "ssl": 0.3019243658704503,
+  "iw_ssl": 0.319800901126075,
+  "ssl_sampler": 0.3019243658704503,
+  "true": 0.29613527841866016,
+  "ssl_by_level": {
+   "2": 0.9206459277399778,
+   "10": 0.39560978739295755,
+   "20": 0.15119992547979627,
+   "30": 0.03881880682867927,
+   "40": 0.003347381910840691
+  },
+  "ssl_x0": 0.3726103890977746,
+  "iw_ssl_by_level": {
+   "2": 0.9580414434811596,
+   "10": 0.4408350028326151,
+   "20": 0.16039698667984129,
+   "30": 0.036321717317438565,
+   "40": 0.0034093553193202185
+  },
+  "iw_ssl_x0": 0.3730676779425231,
+  "ssl_sampler_by_level": {
+   "2": 0.9206459277399778,
+   "10": 0.39560978739295755,
+   "20": 0.15119992547979627,
+   "30": 0.03881880682867927,
+   "40": 0.003347381910840691
+  },
+  "ssl_sampler_x0": 0.3726103890977746,
+  "true_by_level": {
+   "2": 0.9258756041526794,
+   "10": 0.391504168510437,
+   "20": 0.12476106733083725,
+   "30": 0.03455038368701935,
+   "40": 0.003985168412327766
+  },
+  "true_x0": 0.39574092805148675
+ },
+ "ssl_sampled_val": {
+  "n_cells": 6912,
+  "crps": 0.24472939136694832,
+  "mae": 0.3192796336217035,
+  "abs_error": 0.38734308122846783,
+  "pair_distance": 0.3259741482549018
+ },
+ "ssl_sampled_val_grouped": {
+  "n_cells": 6912,
+  "crps": 0.23648817767097233,
+  "mae": 0.3088378711820641,
+  "abs_error": 0.3698024600996358,
+  "pair_distance": 0.304718359836945
+ },
+ "eval_seconds": 3.5762786865234375e-06
+}

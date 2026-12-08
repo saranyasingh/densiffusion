@@ -1,0 +1,3 @@
+pristi_zeros_s0 --arch pristi --hidden 32 --layers 2 --heads 4 --policy even_mix --fill zeros --seed 0 --groups 3 --group-mode runs --save-model /tmp/claude-0/s/252973844253/scratchpad/models/pristi_zeros_s0.pt
+pristi_zeros_s1 --arch pristi --hidden 32 --layers 2 --heads 4 --policy even_mix --fill zeros --seed 1 --groups 3 --group-mode runs --save-model /tmp/claude-0/s/252973844253/scratchpad/models/pristi_zeros_s1.pt
+pristi_zeros_s2 --arch pristi --hidden 32 --layers 2 --heads 4 --policy even_mix --fill zeros --seed 2 --groups 3 --group-mode runs --save-model /tmp/claude-0/s/252973844253/scratchpad/models/pristi_zeros_s2.pt

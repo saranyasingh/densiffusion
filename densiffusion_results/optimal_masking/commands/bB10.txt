@@ -1,0 +1,1 @@
+ws_sssd32x10k_noise_s0 --arch sssd --hidden 32 --layers 2 --heads 4 --diffusion-steps 200 --beta-end 0.02 --schedule linear --policy even_mix --groups 3 --group-mode runs --n-samples 4 --ssl-sampled --ssl-arm historical --whole-series --eval-stride 144 --fill noise --seed 0 --load-model /tmp/claude-0/s/252973844253/scratchpad/models/sssd32x10k_noise_s0.pt

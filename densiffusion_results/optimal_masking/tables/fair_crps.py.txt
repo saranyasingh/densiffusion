@@ -1,0 +1,45 @@
+"""Ensemble-size-free comparison from the saved draws of the suite runner.
+
+A = mean |draw - truth|, B = mean |draw - other draw|. The ensemble CRPS with n draws
+has expectation A - (n - 1) / (2 n) * B, and A - B / 2 with infinitely many draws.
+"""
+import os
+import sys
+
+import numpy as np
+
+S = "/tmp/claude-0/s/252973844253/scratchpad"
+
+
+def terms(name):
+    f = f"{S}/runs/suite/{name}/imputed.npz"
+    if not os.path.exists(f):
+        return None
+    z = np.load(f, allow_pickle=False)
+    draws, target, observed = z["draws_norm"], z["target_norm"][0], z["observed"][0]
+    miss = ~observed
+    n = draws.shape[0]
+    d = draws[:, miss]
+    y = target[miss]
+    a = np.abs(d - y[None]).mean()
+    b = np.mean([np.abs(d[i] - d[j]).mean() for i in range(n) for j in range(n) if i != j])
+    return a, b, n
+
+
+def crps_at(a, b, n):
+    return a - (n - 1) / (2 * n) * b if np.isfinite(n) else a - b / 2
+
+
+if __name__ == "__main__":
+    for seed in (0, 1, 2):
+        for fill in ("zeros", "noise"):
+            one, grp = terms(f"{fill}_s{seed}"), terms(f"{fill}_s{seed}_grouped")
+            if one is None:
+                continue
+            a, b, n = one
+            line = f"{fill}_s{seed}: one-shot A={a:.4f} B={b:.4f} | CRPS n=4 {crps_at(a, b, 4):.4f}, n=12 {crps_at(a, b, 12):.4f}, n=inf {crps_at(a, b, np.inf):.4f}"
+            if grp is not None:
+                ag, bg, _ = grp
+                line += f" || grouped A={ag:.4f} B={bg:.4f} | n=4 {crps_at(ag, bg, 4):.4f}, n=inf {crps_at(ag, bg, np.inf):.4f}"
+                line += f" || same draws (4 v 4): {100 * (crps_at(ag, bg, 4) / crps_at(a, b, 4) - 1):+.1f}%  same compute (grouped 4 v one-shot 12): {100 * (crps_at(ag, bg, 4) / crps_at(a, b, 12) - 1):+.1f}%  n=inf: {100 * (crps_at(ag, bg, np.inf) / crps_at(a, b, np.inf) - 1):+.1f}%"
+            print(line)

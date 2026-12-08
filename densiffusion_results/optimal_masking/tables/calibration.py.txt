@@ -1,0 +1,30 @@
+"""Rank of the truth among the draws at the missing cells (suite-runner outputs)."""
+import os
+import sys
+
+import numpy as np
+
+S = "/tmp/claude-0/s/252973844253/scratchpad"
+
+
+def ranks(name):
+    f = f"{S}/runs/suite/{name}/imputed.npz"
+    if not os.path.exists(f):
+        return None
+    z = np.load(f, allow_pickle=False)
+    draws, target, observed = z["draws_norm"], z["target_norm"][0], z["observed"][0]
+    miss = ~observed
+    rank = (draws < target[None]).sum(axis=0)[miss]
+    n = draws.shape[0]
+    hist = np.bincount(rank, minlength=n + 1) / rank.size
+    return hist, n
+
+
+if __name__ == "__main__":
+    names = sys.argv[1:] or [f"{fill}_s{seed}{g}" for seed in (0, 1, 2) for fill in ("zeros", "noise") for g in ("", "_grouped")]
+    for name in names:
+        r = ranks(name)
+        if r is None:
+            continue
+        hist, n = r
+        print(f"{name:18s} rank histogram (nominal {1 / (n + 1):.2f} each): " + " ".join(f"{h:.3f}" for h in hist) + f" | inside [min, max]: {1 - hist[0] - hist[-1]:.3f} (nominal {(n - 1) / (n + 1):.2f})")

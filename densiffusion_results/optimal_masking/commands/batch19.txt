@@ -1,0 +1,1 @@
+big_noise_s1 --policy even_mix --fill noise --seed 1 --hidden 64 --layers 4 --heads 8 --groups 3 --group-mode runs --group-below 30 --save-model /tmp/claude-0/s/252973844253/scratchpad/models/big_noise_s1.pt

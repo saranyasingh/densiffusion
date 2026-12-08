@@ -1,0 +1,180 @@
+/tmp/claude-0/s/252973844253/scratchpad/venv/lib/python3.12/site-packages/numpy/lib/_function_base_impl.py:4609: RuntimeWarning: invalid value encountered in subtract
+  diff_b_a = b - a
+{
+ "true_kappa": {
+  "P1 one block of 16 at the tail": 394.91,
+  "P2 two blocks of 8": 32.15,
+  "P3 eight blocks of 2": 3.0,
+  "P4 sixteen single cells": 1.0
+ },
+ "estimates": [
+  {
+   "series_length": 20000,
+   "observed_fraction": 0.5,
+   "fewest_pairs_at_any_lag": 2956,
+   "covariance_error_norm_median": 10.8294,
+   "patterns": {
+    "P1 one block of 16 at the tail": {
+     "kappa_hat_median": Infinity,
+     "kappa_hat_10_90": [
+      NaN,
+      NaN
+     ],
+     "interval_median": [
+      0.0,
+      Infinity
+     ],
+     "interval_contains_truth": 1.0
+    },
+    "P2 two blocks of 8": {
+     "kappa_hat_median": Infinity,
+     "kappa_hat_10_90": [
+      NaN,
+      NaN
+     ],
+     "interval_median": [
+      0.0,
+      Infinity
+     ],
+     "interval_contains_truth": 1.0
+    },
+    "P3 eight blocks of 2": {
+     "kappa_hat_median": Infinity,
+     "kappa_hat_10_90": [
+      NaN,
+      NaN
+     ],
+     "interval_median": [
+      0.0,
+      Infinity
+     ],
+     "interval_contains_truth": 1.0
+    },
+    "P4 sixteen single cells": {
+     "kappa_hat_median": Infinity,
+     "kappa_hat_10_90": [
+      NaN,
+      NaN
+     ],
+     "interval_median": [
+      0.0,
+      Infinity
+     ],
+     "interval_contains_truth": 1.0
+    }
+   }
+  },
+  {
+   "series_length": 200000,
+   "observed_fraction": 0.501,
+   "fewest_pairs_at_any_lag": 30967,
+   "covariance_error_norm_median": 2.2389,
+   "patterns": {
+    "P1 one block of 16 at the tail": {
+     "kappa_hat_median": Infinity,
+     "kappa_hat_10_90": [
+      1600.48,
+      NaN
+     ],
+     "interval_median": [
+      0.0,
+      Infinity
+     ],
+     "interval_contains_truth": 1.0
+    },
+    "P2 two blocks of 8": {
+     "kappa_hat_median": Infinity,
+     "kappa_hat_10_90": [
+      NaN,
+      NaN
+     ],
+     "interval_median": [
+      0.0,
+      Infinity
+     ],
+     "interval_contains_truth": 1.0
+    },
+    "P3 eight blocks of 2": {
+     "kappa_hat_median": Infinity,
+     "kappa_hat_10_90": [
+      246.88,
+      NaN
+     ],
+     "interval_median": [
+      0.0,
+      Infinity
+     ],
+     "interval_contains_truth": 1.0
+    },
+    "P4 sixteen single cells": {
+     "kappa_hat_median": Infinity,
+     "kappa_hat_10_90": [
+      6.88,
+      NaN
+     ],
+     "interval_median": [
+      0.0,
+      Infinity
+     ],
+     "interval_contains_truth": 1.0
+    }
+   }
+  },
+  {
+   "series_length": 2000000,
+   "observed_fraction": 0.5,
+   "fewest_pairs_at_any_lag": 309848,
+   "covariance_error_norm_median": 0.5793,
+   "patterns": {
+    "P1 one block of 16 at the tail": {
+     "kappa_hat_median": 424.82,
+     "kappa_hat_10_90": [
+      392.63,
+      474.66
+     ],
+     "interval_median": [
+      0.0,
+      Infinity
+     ],
+     "interval_contains_truth": 1.0
+    },
+    "P2 two blocks of 8": {
+     "kappa_hat_median": 34.26,
+     "kappa_hat_10_90": [
+      30.95,
+      39.21
+     ],
+     "interval_median": [
+      0.0,
+      Infinity
+     ],
+     "interval_contains_truth": 1.0
+    },
+    "P3 eight blocks of 2": {
+     "kappa_hat_median": 3.81,
+     "kappa_hat_10_90": [
+      3.54,
+      4.31
+     ],
+     "interval_median": [
+      0.0,
+      Infinity
+     ],
+     "interval_contains_truth": 1.0
+    },
+    "P4 sixteen single cells": {
+     "kappa_hat_median": 1.47,
+     "kappa_hat_10_90": [
+      1.31,
+      1.8
+     ],
+     "interval_median": [
+      0.0,
+      Infinity
+     ],
+     "interval_contains_truth": 1.0
+    }
+   }
+  }
+ ]
+}

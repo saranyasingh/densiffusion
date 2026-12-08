@@ -1,0 +1,8 @@
+even_mix_zeros --policy even_mix --fill zeros
+even_mix_noise --policy even_mix --fill noise
+historical_zeros --policy historical --fill zeros
+design_iw_zeros --menu plus --policy design --iw --fill zeros
+even_mix_linear --policy even_mix --fill linear
+uniform_zeros --policy uniform --fill zeros
+design_iw_noise --menu plus --policy design --iw --fill noise
+even_mix_iw_zeros --policy even_mix --iw --fill zeros

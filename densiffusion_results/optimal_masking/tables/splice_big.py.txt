@@ -1,0 +1,264 @@
+"""Write section 2.6 (larger model, longer training) of docs/optimal_masking.md from runs/b6."""
+import glob
+import json
+import os
+import sys
+import textwrap
+from pathlib import Path
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from fair_crps import crps_at  # noqa: E402
+
+S = "/tmp/claude-0/s/252973844253/scratchpad"
+K, STEPS = 3, 50
+runs = {
+    os.path.basename(f)[:-5]: json.load(open(f))
+    for f in sorted(glob.glob(S + "/runs/b[1-9]/*.json") + glob.glob(S + "/runs/b1[0-9]/*.json"))
+}
+
+
+def wrap(text, indent=""):
+    return textwrap.fill(" ".join(text.split()), width=78, subsequent_indent=indent, break_on_hyphens=False, break_long_words=False)
+
+
+def row(label, name):
+    r = runs.get(name)
+    if r is None or "test_grouped" not in r:
+        return None
+    one, grp = r["test"], r["test_grouped"]
+    a, b = (one["abs_error"], one["pair_distance"]), (grp["abs_error"], grp["pair_distance"])
+    below = r["args"]["group_below"]
+    cost = K if below is None else ((STEPS - below) + K * below) / STEPS
+    return {
+        "label": label,
+        "seed": r["args"]["seed"],
+        "draws": r["args"]["n_samples"],
+        "one": one["crps"],
+        "grouped": grp["crps"],
+        "change": 100 * (grp["crps"] / one["crps"] - 1),
+        "median": 100 * (grp["mae"] / one["mae"] - 1),
+        "cost16": 100 * (crps_at(*b, 16) / crps_at(*a, cost * 16) - 1),
+        "one8": crps_at(*a, 8),
+        "grouped8": crps_at(*b, 8),
+        "fill": r["args"]["fill"],
+        "big": r["args"]["hidden"] == 64,
+    }
+
+
+rows = [row("Small, 6,000 steps, noise fill, groups below step 30", "long_noise_s1")]
+for seed in range(5):
+    rows.append(row("Full size, noise fill, groups below step 30", f"big_noise_s{seed}"))
+for seed in range(5):
+    rows.append(row("Full size, current inputs, groups at every step", f"big_zeros_s{seed}"))
+rows = [r for r in rows if r is not None]
+table = [
+    "| Model | Seed | Draws | One-shot | Grouped | Change | Median fill | Equal cost, 16 draws |",
+    "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+]
+for r in rows:
+    table.append(
+        f"| {r['label']} | {r['seed']} | {r['draws']} | {r['one']:.4f} | {r['grouped']:.4f} | {r['change']:+.1f}% | "
+        f"{r['median']:+.1f}% | {r['cost16']:+.1f}% |"
+    )
+big = [r for r in rows if r["big"]]
+big_noise = {r["seed"]: r for r in big if r["fill"] == "noise"}
+big_zeros = {r["seed"]: r for r in big if r["fill"] == "zeros"}
+long = rows[0]
+small_one = {seed: runs[f"ab_noise_s{seed}"]["test"]["crps"] for seed in range(5) if f"ab_noise_s{seed}" in runs}
+late_small = runs["lg30_noise_s1"]
+small_gain = 100 * (1 - late_small["test_grouped"]["crps"] / late_small["test"]["crps"])
+
+
+def listing(values, fmt="{:.4f}"):
+    values = [fmt.format(v) for v in values]
+    return values[0] if len(values) == 1 else ", ".join(values[:-1]) + " and " + values[-1]
+
+
+changes = [-r["change"] for r in big]
+cost16 = [-r["cost16"] for r in big]
+bullets = [
+    (
+        f"- Longer training. The small model of seed 1 scores {small_one[1]:.4f} in one shot after 2,000 steps and "
+        f"{long['one']:.4f} after 6,000. Grouping below step 30 then lowers CRPS by {-long['change']:.1f}%, against "
+        f"{small_gain:.1f}% after 2,000 steps. The largest gain in section 2.4 belonged to a model that was far "
+        "from converged; about 5% is left once it is trained longer. One seed."
+    ),
+    (
+        f"- Full size. Grouped sampling lowers CRPS in {len(big)} of {len(big)} models, by {min(changes):.1f}% to "
+        f"{max(changes):.1f}%, and the error of the per-cell median by {min(-r['median'] for r in big):.1f}% to "
+        f"{max(-r['median'] for r in big):.1f}%. The smallest change is above the 2% of the team rule."
+        if min(changes) >= 2
+        else f"- Full size. Grouped sampling changes CRPS by {listing([r['change'] for r in big], '{:+.1f}%')}."
+    ),
+    (
+        f"- At equal cost and 16 draws the gain is {min(cost16):.1f}% to {max(cost16):.1f}%, and at least 2% in "
+        f"{sum(c >= 2 for c in cost16)} of {len(big)} models."
+    ),
+]
+both = sorted(set(big_noise) & set(big_zeros))
+if both:
+    rel = [100 * (big_noise[s]["one8"] / big_zeros[s]["one8"] - 1) for s in both]
+    relg = [100 * (big_noise[s]["grouped8"] / big_zeros[s]["grouped8"] - 1) for s in both]
+    bullets.append(
+        f"- The noise fill does not help the full-size model consistently. In one shot and at 8 draws (formula of "
+        f"section 2.5 for the 4-draw runs), the current-input models of seeds {listing(both, '{}')} score "
+        f"{listing([big_zeros[s]['one8'] for s in both])} and the noise-fill models "
+        f"{listing([big_noise[s]['one8'] for s in both])}: {listing(rel, '{:+.1f}%')}. With grouped sampling the "
+        f"difference is {listing(relg, '{:+.1f}%')}. The large gains of the noise fill in section 2.4 come from "
+        "models whose zero-fill training came out badly. Where it comes out well the fill matters little, as for "
+        "seed 2 of the runner (section 5.6)."
+    )
+text = "\n\n".join(
+    [
+        "### 2.6 A larger model and longer training",
+        wrap(
+            """Whether the gain belongs to small or unfinished models. Lab setup, eight channels; CRPS of the same
+            checkpoint with one-shot and with grouped sampling at the same number of draws. "Equal cost" gives
+            one-shot sampling as many times the draws as the grouped sampler runs passes (section 2.5)."""
+        ),
+        "\n".join(table),
+        wrap(
+            """("Full size" is the suite's architecture: hidden size 64, four layers, eight heads, 414,000
+            parameters against 104,000, trained for 2,000 steps.)"""
+        ),
+        "\n".join(wrap(b, "  ") for b in bullets),
+    ]
+) + "\n\n"
+# ---- second data set ---------------------------------------------------------------
+traffic = []
+for seed in range(5):
+    traffic.append(row("Noise fill, groups below step 30", f"traffic_noise_s{seed}"))
+for seed in range(5):
+    traffic.append(row("Current inputs, groups at every step", f"traffic_zeros_s{seed}"))
+traffic = [r for r in traffic if r is not None]
+if traffic:
+    first = runs[next(n for n in runs if n.startswith("traffic_"))]
+    table2 = [
+        "| Model | Seed | One-shot | Grouped | Change | Median fill | Equal cost, 16 draws |",
+        "| --- | ---: | ---: | ---: | ---: | ---: | ---: |",
+    ]
+    for r in traffic:
+        table2.append(
+            f"| {r['label']} | {r['seed']} | {r['one']:.4f} | {r['grouped']:.4f} | {r['change']:+.1f}% | "
+            f"{r['median']:+.1f}% | {r['cost16']:+.1f}% |"
+        )
+    ch = [r["change"] for r in traffic]
+    c16 = [r["cost16"] for r in traffic]
+    win = sum(v <= -2 for v in ch)
+    worse = [v for v in ch if v >= 2]
+    if win == 0:
+        first_bullet = (
+            f"- On the test split (first table) no model gains 2%: the change in CRPS is "
+            f"{listing(ch, '{:+.1f}%')}. At equal cost and 16 draws it is {listing(c16, '{:+.1f}%')}."
+        )
+    else:
+        first_bullet = (
+            f"- Grouped sampling changes CRPS by {listing(ch, '{:+.1f}%')}: at least 2% better in {win} of "
+            f"{len(traffic)} models. At equal cost and 16 draws: {listing(c16, '{:+.1f}%')}."
+        )
+    bullets2 = [first_bullet]
+    tn = {r["seed"]: r for r in traffic if r["fill"] == "noise"}
+    tz = {r["seed"]: r for r in traffic if r["fill"] == "zeros"}
+    again = [(seed, runs.get(f"traffic_noise_s{seed}_all")) for seed in sorted(tn)]
+    again = [(seed, r) for seed, r in again if r is not None and "test_grouped" in r]
+    if again:
+        bullets2.append(
+            f"- The test split is too small to say more ({first['windows']['test']} windows). "
+            "Sampling the noise-fill models again with other random numbers gives "
+            + listing([r["test"]["crps"] for _, r in again])
+            + " in one shot, against "
+            + listing([tn[seed]["one"] for seed, _ in again])
+            + " above: sampling noise alone is about "
+            + f"{max(abs(100 * (r['test']['crps'] / tn[seed]['one'] - 1)) for seed, r in again):.0f}%. "
+            + "Grouping at every step changes CRPS by "
+            + listing([100 * (r["test_grouped"]["crps"] / r["test"]["crps"] - 1) for _, r in again], "{:+.1f}%")
+            + " in those runs."
+        )
+    whole = []
+    for fill, label, cost in (
+        ("noise", "Noise fill, groups below step 30", 2.2),
+        ("zeros", "Current inputs, groups at every step", 3),
+    ):
+        for seed in range(5):
+            r = runs.get(f"ws_traffic_{fill}_s{seed}")
+            if r is not None and "all_change" in r:
+                whole.append((label, seed, cost, r))
+    table3 = None
+    if whole:
+        table3 = [
+            "| Model | Seed | One-shot | Grouped | Change | Median fill | Equal cost, 16 draws |",
+            "| --- | ---: | ---: | ---: | ---: | ---: | ---: |",
+        ]
+        equal = []
+        for label, seed, cost, r in whole:
+            one, grp, c = r["all"], r["all_grouped"], r["all_change"]
+            a, b = (one["abs_error"], one["pair_distance"]), (grp["abs_error"], grp["pair_distance"])
+            equal.append(100 * (crps_at(*b, 16) / crps_at(*a, cost * 16) - 1))
+            table3.append(
+                f"| {label} | {seed} | {one['crps']:.4f} | {grp['crps']:.4f} | "
+                f"{100 * c['change']:+.1f}% ± {100 * c['standard_error']:.1f} | "
+                f"{100 * (grp['mae'] / one['mae'] - 1):+.1f}% | {equal[-1]:+.1f}% |"
+            )
+        changes = [r["all_change"] for _, _, _, r in whole]
+        gains = [c for c in changes if c["z"] < -2]
+        losses = [c for c in changes if c["z"] > 2]
+        flat = len(changes) - len(gains) - len(losses)
+        verdict = f"{flat} of the {len(changes)} models do not differ from zero by two standard errors"
+        if gains:
+            verdict += (
+                f", and {len(gains)} gain{'s' if len(gains) == 1 else ''} "
+                + listing([f"{-100 * c['change']:.1f}% ± {100 * c['standard_error']:.1f}" for c in gains], "{}")
+            )
+        if losses:
+            verdict += (
+                f", and {len(losses)} lose{'s' if len(losses) == 1 else ''} "
+                + listing([f"{100 * c['change']:.1f}% ± {100 * c['standard_error']:.1f}" for c in losses], "{}")
+            )
+        bullets2.append(
+            f"- Over the whole series (second table: {changes[0]['n_windows']} windows, all missing cells in the "
+            f"middle day of each window, {whole[0][3]['all']['n_cells']:,} cells; the error is the paired standard "
+            f"error of section 2.8, in points) {verdict}. At equal cost and 16 draws no model is ahead of one-shot "
+            f"sampling: {listing(equal, '{:+.1f}%')}."
+            if all(e > 0 for e in equal)
+            else f"- Over the whole series (second table) {verdict}. At equal cost and 16 draws: "
+            f"{listing(equal, '{:+.1f}%')}."
+        )
+    both_t = sorted(set(tn) & set(tz))
+    if both_t:
+        rel_t = [100 * (tn[s]["one"] / tz[s]["one"] - 1) for s in both_t]
+        bullets2.append(
+            f"- The noise fill makes no difference either: {listing(rel_t, '{:+.1f}%')} against the current inputs "
+            f"in one shot (seeds {listing(both_t, '{}')}). The zero-fill models did not come out badly here."
+        )
+    lab_ratio = [runs[f"ab_noise_s{seed}"]["test"]["crps"] / runs[f"ab_noise_s{seed}"]["test"]["linear_mae"] for seed in range(5)]
+    tr_ratio = [r["one"] / first["test"]["linear_mae"] for r in traffic]
+    bullets2.append(
+        "- What separates the two data sets is not established. One difference that can be read off: the traffic "
+        f"models are less accurate. Their one-shot CRPS is {100 * min(tr_ratio):.0f}% to {100 * max(tr_ratio):.0f}% of "
+        f"the straight-line error, against {100 * min(lab_ratio):.0f}% to {100 * max(lab_ratio):.0f}% for the "
+        "noise-fill models on electricity. The gain of sections 2.4 to 2.6 is therefore established for the "
+        "electricity benchmark and not as a property of the method on any data."
+    )
+    text += "\n\n".join(
+        [
+            "### 2.7 A second data set",
+            wrap(
+                f"""LSTNet traffic: hourly road occupancy, 17,544 hours (`scripts/prepare_traffic.py`). The channels
+                are the first eight of the 20 sensors with the largest variance, chosen the way
+                `scripts/prepare_electricity.py` chooses clients. The mask, the small model and every setting are
+                those of section 5.1. The test split has {first['test']['n_cells']:,} scored cells, and the
+                straight-line fill has absolute error {first['test']['linear_mae']:.3f} there."""
+            ),
+            "Test split, eight draws:",
+            "\n".join(table2),
+            *(["Whole series, four draws:", "\n".join(table3)] if table3 else []),
+            "\n".join(wrap(b, "  ") for b in bullets2),
+        ]
+    ) + "\n\n"
+
+p = Path("docs/optimal_masking.md")
+s = p.read_text()
+j = s.index("### 2.8 ") if "### 2.8 " in s else s.index('## 3. What "optimal masking" means')
+i = s.index("### 2.6 ") if "### 2.6 " in s else j
+p.write_text(s[:i] + text + s[j:])
+print(text)

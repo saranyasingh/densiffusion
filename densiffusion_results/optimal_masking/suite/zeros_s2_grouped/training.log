@@ -1,0 +1,31 @@
+2026-12-08 04:02:16,636 Historical ssl_eval hide frac 27.0% -> 25.0% (min conditioning floor 75.0%; 65409 conditioning cells; draws=8)
+2026-12-08 04:02:16,637 even_mix: per-window uniform draw over 5 arms (bernoulli, uniform, gap, historical, mix)
+2026-12-08 04:02:16,638 lstnet_electricity bandit-runner strategy=even_mix arm_set=family natural=False probe=pattern_base_densify reward=n/a: T=26304 C=8; windows train/val/probe=765/162/162; probe target fraction=0.599; steps=2016 (warmup 201, burst 200); easiness_penalty=0.000
+2026-12-08 04:02:16,648 Checkpoint /tmp/claude-0/s/252973844253/scratchpad/runs/suite/zeros_s2_grouped/csdi.pt does not match this run: training code differs (code hash f2553530e6e25c29 -> c54ab072c4f5cd86) (loading anyway: --allow-stale-checkpoint)
+2026-12-08 04:02:16,648 Loading checkpoint /tmp/claude-0/s/252973844253/scratchpad/runs/suite/zeros_s2_grouped/csdi.pt
+2026-12-08 04:02:16,654 Imputing full series with 4 CSDI draws
+2026-12-08 04:25:35,248 Imputation CRPS:
+{
+  "base_all_csdi_crps": 0.21503102637641336,
+  "base_all_linear_crps": 0.7648661890044374,
+  "base_all_n_cells": 123221,
+  "base_test_csdi_crps": 0.2430960955587899,
+  "base_test_linear_crps": 0.7600449398996975,
+  "base_test_n_cells": 18390,
+  "ssl_all_csdi_crps": 0.20922349360577433,
+  "ssl_all_linear_crps": 0.5122176618791442,
+  "ssl_all_n_cells": 21802,
+  "ssl_test_csdi_crps": 0.23150473585727466,
+  "ssl_test_linear_crps": 0.481274715555198,
+  "ssl_test_n_cells": 2308,
+  "policy": "skip_fully_missing_windows_linear_fallback",
+  "n_windows": 366,
+  "n_windows_skipped_fully_missing": 0,
+  "windows_skipped_fraction": 0.0,
+  "n_hidden_cells": 123221,
+  "n_hidden_cells_csdi": 123221,
+  "n_hidden_cells_linear_fallback": 0,
+  "hidden_cells_linear_fallback_fraction": 0.0,
+  "skipped_window_starts_sample": [],
+  "skipped_window_starts_truncated": false
+}

@@ -1,0 +1,4 @@
+selh_noise_s0 --policy even_mix --fill noise --seed 0 --load-model /tmp/claude-0/s/252973844253/scratchpad/models/even_mix_noise_s0.pt --groups 3 --group-mode runs --proxy-only --ssl-sampled --ssl-arm historical --group-below 30
+selh_traffic_noise_s0 --data /tmp/claude-0/s/252973844253/scratchpad/data_traffic/traffic.npz --policy even_mix --fill noise --seed 0 --load-model /tmp/claude-0/s/252973844253/scratchpad/models/traffic_noise_s0.pt --groups 3 --group-mode runs --proxy-only --ssl-sampled --ssl-arm historical --group-below 30
+selh_noise_s2 --policy even_mix --fill noise --seed 2 --load-model /tmp/claude-0/s/252973844253/scratchpad/models/even_mix_noise_s2.pt --groups 3 --group-mode runs --proxy-only --ssl-sampled --ssl-arm historical --group-below 30
+selh_zeros_s3 --policy even_mix --fill zeros --seed 3 --load-model /tmp/claude-0/s/252973844253/scratchpad/models/even_mix_zeros_s3.pt --groups 3 --group-mode runs --proxy-only --ssl-sampled --ssl-arm historical

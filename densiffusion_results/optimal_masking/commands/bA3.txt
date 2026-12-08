@@ -1,0 +1,6 @@
+sssd_zeros_s0 --arch sssd --hidden 32 --layers 2 --heads 4 --policy even_mix --fill zeros --seed 0 --groups 3 --group-mode runs --save-model /tmp/claude-0/s/252973844253/scratchpad/models/sssd_zeros_s0.pt
+sssd_zeros_s1 --arch sssd --hidden 32 --layers 2 --heads 4 --policy even_mix --fill zeros --seed 1 --groups 3 --group-mode runs --save-model /tmp/claude-0/s/252973844253/scratchpad/models/sssd_zeros_s1.pt
+sssd_zeros_s2 --arch sssd --hidden 32 --layers 2 --heads 4 --policy even_mix --fill zeros --seed 2 --groups 3 --group-mode runs --save-model /tmp/claude-0/s/252973844253/scratchpad/models/sssd_zeros_s2.pt
+sssd_noise_s0 --arch sssd --hidden 32 --layers 2 --heads 4 --policy even_mix --fill noise --seed 0 --groups 3 --group-mode runs --save-model /tmp/claude-0/s/252973844253/scratchpad/models/sssd_noise_s0.pt
+sssd_noise_s1 --arch sssd --hidden 32 --layers 2 --heads 4 --policy even_mix --fill noise --seed 1 --groups 3 --group-mode runs --save-model /tmp/claude-0/s/252973844253/scratchpad/models/sssd_noise_s1.pt
+sssd_noise_s2 --arch sssd --hidden 32 --layers 2 --heads 4 --policy even_mix --fill noise --seed 2 --groups 3 --group-mode runs --save-model /tmp/claude-0/s/252973844253/scratchpad/models/sssd_noise_s2.pt
