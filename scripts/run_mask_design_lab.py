@@ -806,7 +806,7 @@ def main() -> None:
         help="skip sampling; report the proxy scores only",
     )
     parser.add_argument(
-        "--group-mode", choices=("cells", "runs", "spans"), default="cells"
+        "--group-mode", choices=("cells", "runs", "spans", "steps"), default="cells"
     )
     parser.add_argument("--save-model", type=Path, default=None)
     parser.add_argument("--load-model", type=Path, default=None)

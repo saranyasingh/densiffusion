@@ -78,8 +78,18 @@ def test_span_labels_never_split_a_time_step():
     assert all(len(np.unique(one[row])) == 1 for row in range(len(hidden)))
 
 
+def test_step_labels_keep_a_time_step_together_and_part_a_gap():
+    _, hidden = _problem(batch=40)
+    labels = group_labels(hidden, 3, np.random.default_rng(5), mode="steps")
+    assert labels.shape == hidden.shape
+    assert labels.min() >= 0 and labels.max() < 3
+    assert (labels == labels[:, :, :1]).all()  # one group per time step
+    # The block of five steps is not kept in one piece.
+    assert any(len(np.unique(labels[row, 4:9])) > 1 for row in range(len(hidden)))
+
+
 @pytest.mark.parametrize("fill", ["zeros", "noise"])
-@pytest.mark.parametrize("mode", ["runs", "spans", "cells"])
+@pytest.mark.parametrize("mode", ["runs", "spans", "steps", "cells"])
 def test_grouped_sampler_shows_one_group_and_training_style_inputs(fill, mode):
     values, hidden = _problem()
     model = Recorder()
