@@ -28,10 +28,10 @@ number of draws, against sampling all missing cells at once:
 **How much to expect.** The gain is largest for models that came out badly.
 The lab model with the largest gain (16.4%) is 21% better in one shot when it
 is trained three times as long, and grouped sampling then adds 5.5%. With the
-suite's architecture at full size (hidden size 64, four layers) it adds 7.9%
-and 4.0% on two seeds (section 2.4). For a well-trained model, 4% to 8% at
-the same number of draws is the realistic expectation. At equal cost and 16
-draws these three models gain 1.8% to 6.2%.
+suite's architecture at full size (hidden size 64, four layers) grouped
+sampling lowers CRPS in 4 of 4 models, by 4.0% to 13.3%, and by 1.8% to 11.4%
+at equal cost and 16 draws (section 2.6). For a model that came out well,
+about 4% to 8% at the same number of draws is the realistic expectation.
 
 **What it costs (section 2.5).** Three sampling passes for a draw. For
 noise-fill models, grouping only at the low-noise steps
@@ -68,9 +68,12 @@ and that splitting the test task into groups does.
 
 **A correction that is not new.** This repository puts an exact zero at the
 never-recorded cells during training; the original CSDI code puts noise
-there. Restoring that (`--unavailable-fill noise`) lowered the error of even
-mix in 5 of 5 lab seeds, by 9% to 48%, and in 2 of 3 runner seeds (-7%, -35%
-and +4%; sections 2.2 and 5.6).
+there. Restoring that (`--unavailable-fill noise`) lowers the mean error and
+removes the bad seeds: with the small models it is better in 5 of 5 lab
+seeds, by 9% to 48%, and in 2 of 3 runner seeds (-7%, -35% and +4%). It is
+not a consistent gain for a model that came out well: with the full-size
+architecture it is 6% worse on one seed and 18% better on the other
+(sections 2.2, 2.6 and 5.6).
 
 **What did not help:** the chain policy, importance weights computed from
 the mask geometry, the arm mixture with the largest coverage of the real
@@ -80,17 +83,17 @@ vacuous at this data length).
 **What to change:**
 
 1. Sample with `--sampling-groups 3`. It works on existing checkpoints.
-2. Train with `--unavailable-fill noise` (better in 7 of 8 paired seeds).
-   For those models `--sampling-groups 3 --sampling-group-below 30` is the
-   cheaper sampler.
+2. Consider training with `--unavailable-fill noise`: better in 8 of 10
+   paired seeds, 4% and 6% worse in the other two. For those models
+   `--sampling-groups 3 --sampling-group-below 30` is the cheaper sampler.
 3. Benchmark with `--block-length 13 --observe-length 12`, or report the
    score separately for learnable and unlearnable cells.
 4. Keep even mix as the training policy.
 5. Compute rewards and validation scores by sampling.
 
 **Not checked:** the forecast metric (no GPU and no Chronos-2 weights here),
-the full-size model, and more than one data set. Section 5.7 lists the
-limits, and section 6 what is and is not new.
+the suite's own full runs (20 channels, 200 epochs), and more than one data
+set. Section 5.7 lists the limits, and section 6 what is and is not new.
 
 ## 1. The benchmark cannot separate mask policies
 
@@ -384,19 +387,8 @@ not kept. The noise-fill models all use whole gaps.)
   (paired t = 3.5, p = 0.024).
 - **Both against the current pipeline:** 13% to 50% lower in every seed;
   the mean CRPS falls by 42%.
-- Longer training. The seed-1 model has the largest gain. Trained three
-  times as long (6,000 steps) it scores 0.2277 in one shot, against 0.2876
-  after 2,000 steps, and 0.2151 with grouping below step 30 (section 2.5):
-  the gain falls from 16.3% to 5.5%, and to 3.8% at the same cost and 16
-  draws. Most of the large gains belong to models that came out badly; about
-  5% is left on one that came out well. One seed.
-- The suite's architecture at full size (hidden size 64, four layers, eight
-  heads, 414,000 parameters; noise fill, 2,000 steps, the same eight
-  channels). One-shot sampling scores 0.2025 and 0.1916 for seeds 0 and 1,
-  and grouping below step 30 scores 0.1865 and 0.1838: 7.9% and 4.0% lower.
-  The per-cell median has 7.1% and 3.9% less error. At the same cost and 16
-  draws the change is -6.2% and -1.8%. The larger model is better in one
-  shot than the small one (0.2215 and 0.2876), and a gain remains.
+- Section 2.6 repeats the comparison for a model trained three times as
+  long and for the suite's architecture at full size.
 - Sampling noise is about 1%. Sampling the same model again with other
   random numbers gave 0.2346, 0.2382 and 0.2325 for the noise-fill model of
   seed 3, and 0.4178 and 0.4263 for the zero-fill one.
@@ -499,6 +491,43 @@ the number of passes is in the heading:
 - The divergence of Proposition 5(a) per cell of unit size is 0.064 at step
   30, 0.53 at step 20 and 5.0 at step 10. The gain is kept where the grouping
   starts before that divergence is large.
+
+### 2.6 A larger model and longer training
+
+Whether the gain belongs to small or unfinished models. Lab setup, eight
+channels; CRPS of the same checkpoint with one-shot and with grouped sampling
+at the same number of draws. "Equal cost" gives one-shot sampling as many
+times the draws as the grouped sampler runs passes (section 2.5).
+
+| Model | Seed | Draws | One-shot | Grouped | Change | Median fill | Equal cost, 16 draws |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Small, 6,000 steps, noise fill, groups below step 30 | 1 | 8 | 0.2277 | 0.2151 | -5.5% | -4.4% | -3.8% |
+| Full size, noise fill, groups below step 30 | 0 | 8 | 0.2025 | 0.1865 | -7.9% | -7.1% | -6.2% |
+| Full size, noise fill, groups below step 30 | 1 | 8 | 0.1916 | 0.1838 | -4.0% | -3.9% | -1.8% |
+| Full size, current inputs, groups at every step | 0 | 4 | 0.2042 | 0.1938 | -5.1% | -5.0% | -2.9% |
+| Full size, current inputs, groups at every step | 1 | 4 | 0.2493 | 0.2163 | -13.3% | -13.2% | -11.4% |
+
+("Full size" is the suite's architecture: hidden size 64, four layers, eight
+heads, 414,000 parameters against 104,000, trained for 2,000 steps.)
+
+- Longer training. The small model of seed 1 scores 0.2876 in one shot after
+  2,000 steps and 0.2277 after 6,000. Grouping below step 30 then lowers CRPS
+  by 5.5%, against 16.3% after 2,000 steps. The largest gain in section 2.4
+  belonged to a model that was far from converged; about 5% is left once it is
+  trained longer. One seed.
+- Full size. Grouped sampling lowers CRPS in 4 of 4 models, by 4.0% to 13.3%,
+  and the error of the per-cell median by 3.9% to 13.2%. The smallest change
+  is above the 2% of the team rule.
+- At equal cost and 16 draws the gain is 1.8% to 11.4%, and at least 2% in 3
+  of 4 models.
+- The noise fill does not help the full-size model consistently. In one shot
+  and at 8 draws (formula of section 2.5 for the 4-draw runs), the
+  current-input models of seeds 0 and 1 score 0.1907 and 0.2328 and the
+  noise-fill models 0.2025 and 0.1916: +6.2% and -17.7%. With grouped sampling
+  the difference is +3.2% and -8.7%. The large gains of the noise fill in
+  section 2.4 come from models whose zero-fill training came out badly. Where
+  it comes out well the fill matters little, as for seed 2 of the runner
+  (section 5.6).
 
 ## 3. What "optimal masking" means when the training data are sparse
 
@@ -951,8 +980,8 @@ the noise-fill checkpoint.
 ### 5.7 Limits
 
 - One data set and eight channels. Most runs use a 104,000-parameter model
-  and 2,000 training steps; two use the suite's architecture at full size
-  and one trains three times as long (section 2.4). The suite's own runs
+  and 2,000 training steps; a few use the suite's architecture at full size
+  and one trains three times as long (section 2.6). The suite's own runs
   have 20 channels and 200 epochs, and the sizes of the effects will differ
   there. The check is a paired run of the suite with `--sampling-groups 3`
   (no retraining needed) and with `--unavailable-fill noise`.
