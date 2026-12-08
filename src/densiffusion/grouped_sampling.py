@@ -31,13 +31,18 @@ def group_labels(
     groups: int,
     rng: np.random.Generator,
     *,
-    mode: Literal["runs", "cells"] = "runs",
+    mode: Literal["runs", "spans", "cells"] = "runs",
 ) -> np.ndarray:
     """Group index of every cell of a ``(batch, time, channels)`` hidden mask.
 
     ``cells`` draws a group for each cell. ``runs`` gives every run of hidden
     steps in a channel the group of its start time, so a gap is filled in one
-    piece and a block hidden in all channels stays together.
+    piece and a block hidden in all channels stays together. Two channels
+    whose gaps start at different times can still land in two groups while
+    both are hidden. ``spans`` rules that out: every stretch of time steps in
+    which some channel is hidden is one unit, so all cells hidden at one time
+    step are filled in the same pass. It has fewer units to split, and a
+    single one where the gaps leave no time step fully observed.
     """
     positive_int("groups", groups)
     hidden = np.asarray(hidden, dtype=bool)
@@ -45,8 +50,10 @@ def group_labels(
         raise ValueError("hidden must be (batch, time, channels)")
     if mode == "cells":
         return rng.integers(0, groups, size=hidden.shape)
-    if mode != "runs":
-        raise ValueError("mode must be 'runs' or 'cells'")
+    if mode not in ("runs", "spans"):
+        raise ValueError("mode must be 'runs', 'spans' or 'cells'")
+    if mode == "spans":
+        hidden = np.broadcast_to(hidden.any(axis=2, keepdims=True), hidden.shape)
     batch, length, channels = hidden.shape
     before = np.concatenate(
         (np.zeros((batch, 1, channels), dtype=bool), hidden[:, :-1]), axis=1
@@ -221,7 +228,7 @@ class GroupedDDPMSampler:
         config: TrainingConfig,
         *,
         groups: int = 3,
-        mode: Literal["runs", "cells"] = "runs",
+        mode: Literal["runs", "spans", "cells"] = "runs",
         unavailable_fill: Literal["zeros", "noise"] | None = None,
         prediction_type: Literal["noise", "clean"] = "noise",
         group_below: int | None = None,
@@ -229,8 +236,8 @@ class GroupedDDPMSampler:
         positive_int("groups", groups)
         if group_below is not None:
             positive_int("group_below", group_below)
-        if mode not in ("runs", "cells"):
-            raise ValueError("mode must be 'runs' or 'cells'")
+        if mode not in ("runs", "spans", "cells"):
+            raise ValueError("mode must be 'runs', 'spans' or 'cells'")
         fill = config.unavailable_fill if unavailable_fill is None else unavailable_fill
         if fill not in ("zeros", "noise"):
             raise ValueError("unavailable_fill must be 'zeros' or 'noise'")

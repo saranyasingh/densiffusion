@@ -53,8 +53,33 @@ def test_group_labels_keep_every_gap_in_one_group():
         group_labels(hidden[0], 4, np.random.default_rng(1))
 
 
+def test_span_labels_never_split_a_time_step():
+    _, hidden = _problem(batch=40)
+    hidden[:, 2:9, 0] = True  # a gap of one channel that runs into the block
+    rng = np.random.default_rng(3)
+    runs = group_labels(hidden, 3, rng, mode="runs")
+    # The gap starts two steps before the block, so "runs" may part them.
+    assert any(len(np.unique(runs[row, 4:9])) > 1 for row in range(len(hidden)))
+    spans = group_labels(hidden, 3, np.random.default_rng(3), mode="spans")
+    assert spans.shape == hidden.shape
+    assert spans.min() >= 0 and spans.max() < 3
+    for row in range(len(hidden)):
+        for step in range(hidden.shape[1]):
+            assert len(np.unique(spans[row, step][hidden[row, step]])) <= 1
+        assert len(np.unique(spans[row, 2:9])) == 1  # one stretch, one group
+        assert len(np.unique(spans[row, 20:26, 1])) == 1
+    # Stretches with a fully observed step between them are separate units.
+    assert any(spans[row, 4, 0] != spans[row, 20, 1] for row in range(len(hidden)))
+    # A mask with no fully observed step is a single unit.
+    crowded = hidden.copy()
+    crowded[:, ::2, 0] = True
+    crowded[:, 1::2, 1] = True
+    one = group_labels(crowded, 3, np.random.default_rng(3), mode="spans")
+    assert all(len(np.unique(one[row])) == 1 for row in range(len(hidden)))
+
+
 @pytest.mark.parametrize("fill", ["zeros", "noise"])
-@pytest.mark.parametrize("mode", ["runs", "cells"])
+@pytest.mark.parametrize("mode", ["runs", "spans", "cells"])
 def test_grouped_sampler_shows_one_group_and_training_style_inputs(fill, mode):
     values, hidden = _problem()
     model = Recorder()
