@@ -31,13 +31,15 @@ Same data and evaluation as ``run_csdi_chronos2_selfsup.py``. Pass
   ``results.json`` (no Thompson updates). Use ``--replay-schedule PATH``.
 - ``--mask-strategy fixed``: one Bernoulli ``rate`` for the whole run.
 - ``--mask-strategy uniform``: CSDI baseline — per-window rate ~ U(0, 1).
-- ``--mask-strategy kappa_gate``: same arm menu as bandit, but for every
-  training window, score every arm's candidate mask with a proxy conditioning
-  number ``kappa`` (Ye & Chen, arXiv:2510.02216) fitted from the sparse
-  training data, and keep the hardest arm with ``kappa <= --kappa-threshold``
-  (falling back to the easiest arm if every candidate is already too hard).
-  No reward, no probe, no Thompson updates — a data-driven curriculum
-  heuristic, not a learned bandit. See ``densiffusion.kappa_gate``.
+- ``--mask-strategy kappa_gate``: same arm menu as bandit, but every training
+  window's arm is chosen once, up front, by scoring each candidate mask with a
+  proxy conditioning number ``kappa`` (Ye & Chen, arXiv:2510.02216) fitted from
+  the sparse training data and keeping the hardest arm with
+  ``kappa <= --kappa-threshold`` (falling back to the easiest arm if every
+  candidate is already too hard); every later occurrence of that window just
+  redraws a fresh mask from its cached arm. No reward, no probe, no Thompson
+  updates — a data-driven curriculum heuristic, not a learned bandit. See
+  ``densiffusion.kappa_gate``.
 
 Probes: densify base holes with dense GT for synthetic / patterned electricity
 presets (``electricity_mixed``, ``electricity_channel``, ``longgap``,
@@ -71,6 +73,7 @@ import platform
 import subprocess
 import sys
 import time
+from collections import Counter
 from dataclasses import replace
 from pathlib import Path
 
@@ -100,7 +103,12 @@ from densiffusion.bandit_masking import (
     ssl_probe_loss,
     train_with_bandit,
 )
-from densiffusion.kappa_gate import DEFAULT_KERNEL, fit_kappa_kernel, sample_kappa_gated
+from densiffusion.kappa_gate import (
+    DEFAULT_KERNEL,
+    fit_gate_choices,
+    fit_kappa_kernel,
+    sample_kappa_gated_cached,
+)
 from densiffusion.chronos_probe import (
     ChronosProbe,
     chronos_probe_mae,
@@ -538,26 +546,40 @@ def run(args) -> dict:
             kernel=args.kappa_kernel,
             min_pairs=args.kappa_min_pairs,
         )
+        # The gate choice depends only on the fitted kernel and each window's
+        # own availability, never on model state, so it is scored exactly once
+        # per window here and cached -- not re-scored on every occurrence of
+        # every window across the whole run (hours of wasted solves/eigh).
+        kappa_arm_choice, kappa_records = fit_gate_choices(
+            masks,
+            kappa_arms,
+            kappa_kernel,
+            np.arange(len(train_windows)),
+            np.random.default_rng([args.seed, 21]),
+            threshold=float(args.kappa_threshold),
+            lengths=lengths,
+        )
+        kappa_family_counts = Counter(record["family"] for record in kappa_records)
         LOGGER.info(
-            "kappa_gate: per-window hardest-below-threshold draw over %d arms "
-            "(%s); kernel=%s lengthscale=%.3f threshold=%.3g",
+            "kappa_gate: per-window hardest-below-threshold arm cached once "
+            "over %d windows, %d arms (%s); kernel=%s lengthscale=%.3f "
+            "threshold=%.3g; chosen-arm counts=%s",
+            len(train_windows),
             len(kappa_arms),
             ", ".join(arm.family for arm in kappa_arms),
             kappa_kernel.kernel_name,
             kappa_kernel.lengthscale,
             args.kappa_threshold,
+            dict(kappa_family_counts),
         )
 
         def train_mask_sampler(
             indices,
             rng,
             _arms=kappa_arms,
-            _kernel=kappa_kernel,
-            _threshold=float(args.kappa_threshold),
+            _choice=kappa_arm_choice,
         ):
-            return sample_kappa_gated(
-                masks, _arms, _kernel, indices, rng, threshold=_threshold, lengths=lengths
-            )
+            return sample_kappa_gated_cached(masks, _arms, _choice, indices, rng, lengths)
 
     elif args.mask_strategy == "fixed":
         fixed_theta = {"rate": float(args.fixed_rate)}
@@ -848,10 +870,26 @@ def run(args) -> dict:
             }
             for arm in even_mix_arms
         ]
+    elif args.mask_strategy == "kappa_gate":
+        results["ssl_masks"]["arms"] = [
+            {
+                "family": arm.family,
+                "rate": arm.rate,
+                "historical_prob": arm.historical_prob,
+            }
+            for arm in kappa_arms
+        ]
     if fixed_theta is not None:
         results["ssl_masks"]["fixed_theta"] = fixed_theta
     if args.mask_strategy == "even_mix":
         results["ssl_masks"]["per_window"] = True
+    if args.mask_strategy == "kappa_gate":
+        results["ssl_masks"]["per_window"] = True
+        results["ssl_masks"]["kappa_kernel"] = kappa_kernel.kernel_name
+        results["ssl_masks"]["kappa_lengthscale"] = float(kappa_kernel.lengthscale)
+        results["ssl_masks"]["kappa_threshold"] = float(args.kappa_threshold)
+        results["ssl_masks"]["kappa_family_counts"] = dict(kappa_family_counts)
+        results["ssl_masks"]["kappa_records"] = kappa_records
     if controller is not None:
         results["ssl_masks"].update(
             best_theta=controller.best_theta(), history=controller.history

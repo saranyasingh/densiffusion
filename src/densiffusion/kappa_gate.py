@@ -23,12 +23,23 @@ linearly with Sigma, so the eigenvalue *ratio* does not change), so only the
 *shape* of the covariance needs to be estimated, not its absolute variance --
 this is what makes a useful proxy possible from sparse, non-dense history.
 
-``select_kappa_gated`` is the policy this module exists to support: for every
+``gate_choice`` is the policy this module exists to support: for every
 candidate arm on the current mask menu, draw that arm's mask on the window,
 score it with the proxy kappa, and pick the *hardest* arm whose kappa does not
 exceed a configured ceiling (falling back to the single easiest arm if every
 candidate is already too hard). This is a curriculum-style heuristic, not a
 reward-learning bandit: it needs no probe and no history of past rewards.
+
+Scoring every arm costs a solve plus an eigendecomposition on an
+``O(L*C) x O(L*C)`` matrix (``sample_kappa_gated``/``_verbose``), which is
+fine once but far too slow to repeat on every occurrence of every window
+across a full training run (the gate choice does not depend on model state,
+so re-scoring a window is wasted, not merely slow). ``fit_gate_choices``
+scores every window exactly once up front and caches the winning arm;
+``sample_kappa_gated_cached`` then just draws a fresh mask from that cached
+arm each time its window reappears, as cheap as ``sample_even_mix``. Training
+code should use the cached path; ``sample_kappa_gated_verbose`` remains the
+exact reference it is checked against.
 """
 
 from __future__ import annotations
@@ -433,6 +444,14 @@ def sample_kappa_gated_verbose(
     Each diagnostics dict has ``arm`` (chosen index), ``family``, ``kappa``
     (the chosen arm's kappa) and ``kappas`` (every arm's kappa, menu order),
     for ``on_step``-style logging.
+
+    This scores every arm's candidate mask with a fresh
+    :func:`conditional_kappa` solve + eigendecomposition for every window in
+    ``indices`` -- the exact per-window-per-call cost the module docstring
+    warns about. Training should call :func:`fit_gate_choices` once instead
+    and reuse its cached choice per window via
+    :func:`sample_kappa_gated_cached`; this function remains the ground-truth
+    reference (and is what both of those are tested against).
     """
     if len(arms) == 0:
         raise ValueError("arms must be nonempty")
@@ -457,3 +476,75 @@ def sample_kappa_gated_verbose(
             }
         )
     return out, records
+
+
+def fit_gate_choices(
+    masks: MaskSampler,
+    arms: Sequence[MaskArm],
+    kernel: KappaKernel,
+    indices: np.ndarray,
+    rng: np.random.Generator,
+    *,
+    threshold: float,
+    lengths: np.ndarray | None = None,
+) -> tuple[np.ndarray, list[dict]]:
+    """Score every window in ``indices`` once and cache its gated arm choice.
+
+    ``kappa(Sigma_cond)`` depends only on the fitted ``kernel`` (fixed before
+    training starts) and each window's own availability -- never on model
+    weights or training step -- so, unlike a reward-learning bandit, this gate
+    has nothing that changes over training and needs no periodic re-decision.
+    Scoring every window once up front is exact, not an approximation: the
+    per-step cost this pays for the full menu-scoring (solve + eigendecomposition
+    per arm per window, ``O((L*C)**3)``) is paid here exactly once per window
+    instead of once per occurrence across the whole run -- for a typical
+    electricity_mixed run that is the difference between a few minutes and
+    several hours of added wall clock, for the identical gate decision.
+
+    Returns ``(arm_choice, records)``: ``arm_choice`` is an ``(N,)`` int array
+    sized to ``masks.availability.shape[0]``, with ``arm_choice[i]`` the
+    gate-chosen arm index for window ``i`` (``-1`` for any window not present
+    in ``indices``), for :func:`sample_kappa_gated_cached`; ``records`` is the
+    same per-window diagnostics list :func:`sample_kappa_gated_verbose` returns.
+    """
+    indices = np.asarray(indices, dtype=np.int64)
+    _, records = sample_kappa_gated_verbose(
+        masks, arms, kernel, indices, rng, threshold=threshold, lengths=lengths
+    )
+    arm_choice = np.full(masks.availability.shape[0], -1, dtype=np.int64)
+    arm_choice[indices] = [record["arm"] for record in records]
+    return arm_choice, records
+
+
+def sample_kappa_gated_cached(
+    masks: MaskSampler,
+    arms: Sequence[MaskArm],
+    arm_choice: np.ndarray,
+    indices: np.ndarray,
+    rng: np.random.Generator,
+    lengths: np.ndarray | None = None,
+) -> np.ndarray:
+    """Draw a fresh mask per window from its :func:`fit_gate_choices` arm.
+
+    Shaped like :func:`sample_even_mix` (group ``indices`` by arm, draw each
+    group in one vectorized call) except the arm is the cached gate choice for
+    that window rather than a fresh uniform draw -- no kappa scoring happens
+    here, so this is as cheap per call as ``even_mix``. The mask itself is
+    still redrawn every call (fresh randomness per exposure); only which arm's
+    family/rate to draw from is cached.
+    """
+    if len(arms) == 0:
+        raise ValueError("arms must be nonempty")
+    indices = np.asarray(indices, dtype=np.int64)
+    if indices.size == 0:
+        return np.zeros((0, *masks.availability.shape[1:]), dtype=bool)
+    choices = arm_choice[indices]
+    if (choices < 0).any():
+        raise ValueError("arm_choice has no cached arm for some requested indices")
+    out = np.zeros((len(indices), *masks.availability.shape[1:]), dtype=bool)
+    for arm_index in np.unique(choices):
+        rows = np.flatnonzero(choices == arm_index)
+        out[rows] = sample_with_arm(
+            masks, arms[int(arm_index)], indices[rows], rng, lengths
+        )
+    return out

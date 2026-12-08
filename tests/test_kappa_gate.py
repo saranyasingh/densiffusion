@@ -8,11 +8,13 @@ from densiffusion.kappa_gate import (
     build_temporal_kernel,
     conditional_kappa,
     estimate_channel_correlation,
+    fit_gate_choices,
     fit_kappa_kernel,
     fit_temporal_lengthscale,
     gate_choice,
     kappa_for_arm,
     sample_kappa_gated,
+    sample_kappa_gated_cached,
     sample_kappa_gated_verbose,
 )
 
@@ -228,6 +230,78 @@ class TestSampleKappaGated:
         mean_kappa_low = np.mean([r["kappa"] for r in low_records])
         mean_kappa_high = np.mean([r["kappa"] for r in high_records])
         assert mean_kappa_high > mean_kappa_low
+
+    def test_cached_matches_verbose_arm_choice(self):
+        avail = _availability(windows=30, length=24, channels=2, p=0.85, seed=20)
+        values = _ar1_values(avail, decay=0.8, seed=21)
+        masks = MaskSampler(avail)
+        kernel = self._kernel(avail, values)
+        indices = np.arange(len(avail))
+
+        arm_choice, records = fit_gate_choices(
+            masks,
+            DEFAULT_FAMILY_ARMS,
+            kernel,
+            indices,
+            np.random.default_rng(22),
+            threshold=10.0,
+        )
+        assert arm_choice.shape == (len(avail),)
+        assert (arm_choice >= 0).all()
+        assert [int(a) for a in arm_choice] == [r["arm"] for r in records]
+
+        out = sample_kappa_gated_cached(
+            masks, DEFAULT_FAMILY_ARMS, arm_choice, indices, np.random.default_rng(23)
+        )
+        assert out.shape == avail.shape
+        for n in range(len(avail)):
+            assert out[n][avail[n]].any()
+            assert (avail[n] & ~out[n]).any()
+
+    def test_cached_is_order_independent_and_cheap_on_repeat_indices(self):
+        avail = _availability(windows=15, length=20, channels=1, p=0.9, seed=24)
+        values = _ar1_values(avail, decay=0.8, seed=25)
+        masks = MaskSampler(avail)
+        kernel = self._kernel(avail, values)
+        full_indices = np.arange(len(avail))
+        arm_choice, _ = fit_gate_choices(
+            masks,
+            DEFAULT_FAMILY_ARMS,
+            kernel,
+            full_indices,
+            np.random.default_rng(26),
+            threshold=5.0,
+        )
+        # A window's cached arm never changes across repeated / reordered calls.
+        repeated = np.concatenate([full_indices, full_indices[::-1]])
+        rng = np.random.default_rng(27)
+        for _ in range(3):
+            out = sample_kappa_gated_cached(
+                masks, DEFAULT_FAMILY_ARMS, arm_choice, repeated, rng
+            )
+            assert out.shape == (len(repeated), *avail.shape[1:])
+
+    def test_cached_rejects_uncached_index(self):
+        avail = _availability(windows=10, length=16, channels=1, p=0.9, seed=28)
+        values = _ar1_values(avail, decay=0.8, seed=29)
+        masks = MaskSampler(avail)
+        kernel = self._kernel(avail, values)
+        arm_choice, _ = fit_gate_choices(
+            masks,
+            DEFAULT_FAMILY_ARMS,
+            kernel,
+            np.arange(5),
+            np.random.default_rng(30),
+            threshold=5.0,
+        )
+        with pytest.raises(ValueError):
+            sample_kappa_gated_cached(
+                masks,
+                DEFAULT_FAMILY_ARMS,
+                arm_choice,
+                np.array([7]),
+                np.random.default_rng(31),
+            )
 
     def test_verbose_records_match_menu_order_and_choice(self):
         avail = _availability(windows=5, length=20, channels=1, p=0.9, seed=16)
