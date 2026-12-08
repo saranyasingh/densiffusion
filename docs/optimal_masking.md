@@ -27,9 +27,11 @@ number of draws, against sampling all missing cells at once:
 
 **How much to expect.** The gain is largest for models that came out badly.
 The lab model with the largest gain (16.4%) is 21% better in one shot when it
-is trained three times as long, and grouped sampling then adds 5.5% (section
-2.4). For a well-trained model the lower end of the ranges above is the
-realistic expectation.
+is trained three times as long, and grouped sampling then adds 5.5%. With the
+suite's architecture at full size (hidden size 64, four layers) it adds 7.9%
+and 4.0% on two seeds (section 2.4). For a well-trained model, 4% to 8% at
+the same number of draws is the realistic expectation. At equal cost and 16
+draws these three models gain 1.8% to 6.2%.
 
 **What it costs (section 2.5).** Three sampling passes for a draw. For
 noise-fill models, grouping only at the low-noise steps
@@ -388,6 +390,13 @@ not kept. The noise-fill models all use whole gaps.)
   the gain falls from 16.3% to 5.5%, and to 3.8% at the same cost and 16
   draws. Most of the large gains belong to models that came out badly; about
   5% is left on one that came out well. One seed.
+- The suite's architecture at full size (hidden size 64, four layers, eight
+  heads, 414,000 parameters; noise fill, 2,000 steps, the same eight
+  channels). One-shot sampling scores 0.2025 and 0.1916 for seeds 0 and 1,
+  and grouping below step 30 scores 0.1865 and 0.1838: 7.9% and 4.0% lower.
+  The per-cell median has 7.1% and 3.9% less error. At the same cost and 16
+  draws the change is -6.2% and -1.8%. The larger model is better in one
+  shot than the small one (0.2215 and 0.2876), and a gain remains.
 - Sampling noise is about 1%. Sampling the same model again with other
   random numbers gave 0.2346, 0.2382 and 0.2325 for the noise-fill model of
   seed 3, and 0.4178 and 0.4263 for the zero-fill one.
@@ -941,11 +950,12 @@ the noise-fill checkpoint.
 
 ### 5.7 Limits
 
-- One data set, eight channels, a 104,000-parameter model and 2,000 training
-  steps. The suite's model is larger and trains longer, and the sizes of the
-  effects will differ there. The check is a paired run of the suite with
-  `--sampling-groups 3` (no retraining needed) and with
-  `--unavailable-fill noise`.
+- One data set and eight channels. Most runs use a 104,000-parameter model
+  and 2,000 training steps; two use the suite's architecture at full size
+  and one trains three times as long (section 2.4). The suite's own runs
+  have 20 channels and 200 epochs, and the sizes of the effects will differ
+  there. The check is a paired run of the suite with `--sampling-groups 3`
+  (no retraining needed) and with `--unavailable-fill noise`.
 - Five paired lab seeds for the noise fill and for grouped sampling, three
   for the chain, one for the other mask policies; three runner seeds for the
   current checkpoints and three for the noise-fill ones. A difference of a
