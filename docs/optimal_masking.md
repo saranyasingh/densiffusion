@@ -10,8 +10,9 @@ the sparse data. The dense series is used for scoring and nowhere else.
 
 **What is new: grouped sampling (section 2.3).** It fills the missing cells
 in three groups and shows the network the other missing cells the way
-training showed natural gaps. Nothing is retrained. Same checkpoint, same
-number of draws, against sampling all missing cells at once:
+training showed natural gaps. Nothing is retrained. On the electricity
+benchmark, with the same checkpoint and the same number of draws, against
+sampling all missing cells at once:
 
 - Small lab model, even mix trained with CSDI's own fill: CRPS lower in 5 of
   5 seeds, by 4.5% to 16.4%. That meets the team rule (at least 2% in every
@@ -29,9 +30,16 @@ number of draws, against sampling all missing cells at once:
 The lab model with the largest gain (16.4%) is 21% better in one shot when it
 is trained three times as long, and grouped sampling then adds 5.5%. With the
 suite's architecture at full size (hidden size 64, four layers) grouped
-sampling lowers CRPS in 4 of 4 models, by 4.0% to 13.3%, and by 1.8% to 11.4%
+sampling lowers CRPS in 6 of 6 models, by 3.5% to 13.3%, and by 1.2% to 11.4%
 at equal cost and 16 draws (section 2.6). For a model that came out well,
 about 4% to 8% at the same number of draws is the realistic expectation.
+
+**Where it does not help (section 2.7).** On a second data set, LSTNet
+traffic, grouped sampling changes CRPS by +4.1%, -0.1%, +6.8% and -1.1% in
+four small models: no gain, and a loss in two. The noise fill makes no
+difference there either. The gain is established for the electricity
+benchmark and not as a general property of the method. Why the two data sets
+differ is not established.
 
 **What it costs (section 2.5).** Three sampling passes for a draw. For
 noise-fill models, grouping only at the low-noise steps
@@ -82,7 +90,9 @@ vacuous at this data length).
 
 **What to change:**
 
-1. Sample with `--sampling-groups 3`. It works on existing checkpoints.
+1. On the electricity benchmark, sample with `--sampling-groups 3`. It works
+   on existing checkpoints. On other data compare the two samplers first: it
+   did not help on traffic.
 2. Consider training with `--unavailable-fill noise`: better in 8 of 10
    paired seeds, 4% and 6% worse in the other two. For those models
    `--sampling-groups 3 --sampling-group-below 30` is the cheaper sampler.
@@ -91,9 +101,9 @@ vacuous at this data length).
 4. Keep even mix as the training policy.
 5. Compute rewards and validation scores by sampling.
 
-**Not checked:** the forecast metric (no GPU and no Chronos-2 weights here),
-the suite's own full runs (20 channels, 200 epochs), and more than one data
-set. Section 5.7 lists the limits, and section 6 what is and is not new.
+**Not checked:** the forecast metric (no GPU and no Chronos-2 weights here)
+and the suite's own full runs (20 channels, 200 epochs). Section 5.7 lists
+the limits, and section 6 what is and is not new.
 
 ## 1. The benchmark cannot separate mask policies
 
@@ -504,6 +514,8 @@ times the draws as the grouped sampler runs passes (section 2.5).
 | Small, 6,000 steps, noise fill, groups below step 30 | 1 | 8 | 0.2277 | 0.2151 | -5.5% | -4.4% | -3.8% |
 | Full size, noise fill, groups below step 30 | 0 | 8 | 0.2025 | 0.1865 | -7.9% | -7.1% | -6.2% |
 | Full size, noise fill, groups below step 30 | 1 | 8 | 0.1916 | 0.1838 | -4.0% | -3.9% | -1.8% |
+| Full size, noise fill, groups below step 30 | 2 | 8 | 0.1820 | 0.1756 | -3.5% | -3.6% | -1.2% |
+| Full size, noise fill, groups below step 30 | 3 | 8 | 0.2000 | 0.1866 | -6.7% | -5.8% | -5.1% |
 | Full size, current inputs, groups at every step | 0 | 4 | 0.2042 | 0.1938 | -5.1% | -5.0% | -2.9% |
 | Full size, current inputs, groups at every step | 1 | 4 | 0.2493 | 0.2163 | -13.3% | -13.2% | -11.4% |
 
@@ -515,11 +527,11 @@ heads, 414,000 parameters against 104,000, trained for 2,000 steps.)
   by 5.5%, against 16.3% after 2,000 steps. The largest gain in section 2.4
   belonged to a model that was far from converged; about 5% is left once it is
   trained longer. One seed.
-- Full size. Grouped sampling lowers CRPS in 4 of 4 models, by 4.0% to 13.3%,
-  and the error of the per-cell median by 3.9% to 13.2%. The smallest change
+- Full size. Grouped sampling lowers CRPS in 6 of 6 models, by 3.5% to 13.3%,
+  and the error of the per-cell median by 3.6% to 13.2%. The smallest change
   is above the 2% of the team rule.
-- At equal cost and 16 draws the gain is 1.8% to 11.4%, and at least 2% in 3
-  of 4 models.
+- At equal cost and 16 draws the gain is 1.2% to 11.4%, and at least 2% in 4
+  of 6 models.
 - The noise fill does not help the full-size model consistently. In one shot
   and at 8 draws (formula of section 2.5 for the 4-draw runs), the
   current-input models of seeds 0 and 1 score 0.1907 and 0.2328 and the
@@ -528,6 +540,35 @@ heads, 414,000 parameters against 104,000, trained for 2,000 steps.)
   section 2.4 come from models whose zero-fill training came out badly. Where
   it comes out well the fill matters little, as for seed 2 of the runner
   (section 5.6).
+
+### 2.7 A second data set
+
+LSTNet traffic: hourly road occupancy, 17,544 hours
+(`scripts/prepare_traffic.py`). The channels are the first eight of the 20
+sensors with the largest variance, chosen the way
+`scripts/prepare_electricity.py` chooses clients. The mask, the small model
+and every setting are those of section 5.1. 3,969 scored cells; the
+straight-line fill has absolute error 0.762.
+
+| Model | Seed | One-shot | Grouped | Change | Median fill | Equal cost, 16 draws |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Noise fill, groups below step 30 | 0 | 0.3215 | 0.3346 | +4.1% | +3.3% | +7.2% |
+| Noise fill, groups below step 30 | 1 | 0.3417 | 0.3415 | -0.1% | +0.8% | +2.6% |
+| Current inputs, groups at every step | 0 | 0.3203 | 0.3420 | +6.8% | +5.6% | +11.1% |
+| Current inputs, groups at every step | 1 | 0.3487 | 0.3449 | -1.1% | -1.4% | +2.1% |
+
+- Grouped sampling does not help on this data set. The change in CRPS is
+  +4.1%, -0.1%, +6.8% and -1.1%: no model gains 2%, and 2 lose 4.1% to 6.8%.
+  At equal cost and 16 draws the change is +7.2%, +2.6%, +11.1% and +2.1%.
+- The noise fill makes no difference either: +0.4% and -2.0% against the
+  current inputs in one shot (seeds 0 and 1). The zero-fill models did not
+  come out badly here.
+- What separates the two data sets is not established. One difference that can
+  be read off: the traffic models are less accurate. Their one-shot CRPS is
+  42% to 46% of the straight-line error, against 30% to 39% for the noise-fill
+  models on electricity. The gain of sections 2.4 to 2.6 is therefore
+  established for the electricity benchmark and not as a property of the
+  method on any data.
 
 ## 3. What "optimal masking" means when the training data are sparse
 
@@ -767,6 +808,8 @@ scoring grouped sampling as well adds about eight minutes.
 
 This is a small model on one data set. It is enough to see effects of tens of
 percent and not enough to rank policies that differ by a few percent.
+Sections 2.6 and 2.7 add a larger model and a second data set for the
+sampler.
 
 ### 5.2 Mask policies with the noise fill
 
@@ -979,12 +1022,13 @@ the noise-fill checkpoint.
 
 ### 5.7 Limits
 
-- One data set and eight channels. Most runs use a 104,000-parameter model
-  and 2,000 training steps; a few use the suite's architecture at full size
-  and one trains three times as long (section 2.6). The suite's own runs
-  have 20 channels and 200 epochs, and the sizes of the effects will differ
-  there. The check is a paired run of the suite with `--sampling-groups 3`
-  (no retraining needed) and with `--unavailable-fill noise`.
+- Two data sets, eight channels each, and the gain appears on one of them
+  (section 2.7). Most runs use a 104,000-parameter model and 2,000 training
+  steps; a few use the suite's architecture at full size and one trains
+  three times as long (section 2.6). The suite's own runs have 20 channels
+  and 200 epochs, and the sizes of the effects will differ there. The check
+  is a paired run of the suite with `--sampling-groups 3` (no retraining
+  needed) and with `--unavailable-fill noise`.
 - Five paired lab seeds for the noise fill and for grouped sampling, three
   for the chain, one for the other mask policies; three runner seeds for the
   current checkpoints and three for the noise-fill ones. A difference of a
@@ -1059,6 +1103,10 @@ is the current benchmark, the default 13 is the drifting block):
 
     uv run python scripts/run_mask_design_lab.py --data data/electricity.npz \
         --n-channels 20 --block-length 12 --design-only
+
+The second data set of section 2.7 (pass it to the lab with `--data`):
+
+    uv run python scripts/prepare_traffic.py --output data/traffic.npz
 
 One lab run (about a quarter of an hour on one core; add
 `--groups 3 --group-mode runs` to score grouped sampling as well, with

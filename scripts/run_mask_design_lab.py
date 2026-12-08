@@ -494,12 +494,16 @@ def impute_scores(lab: Lab, model, config, split: str, args, groups: int = 1) ->
     return scores
 
 
-def ssl_impute_scores(lab: Lab, model, config, split: str, args, seed: int = 11):
+def ssl_impute_scores(
+    lab: Lab, model, config, split: str, args, seed: int = 11, groups: int = 1
+):
     """Sampled score that needs no dense data: hide observed cells, sample, compare.
 
     Even-mix masks hide observed cells of ``split``; the sampler then fills
     them together with the natural gaps, exactly as it will at test time, and
-    the draws are scored on the hidden observed cells only.
+    the draws are scored on the hidden observed cells only. ``groups`` selects
+    the sampler, so one-shot and grouped sampling can be compared on the same
+    hidden cells without the dense series.
     """
     availability, values = lab.avail[split], lab.z[split]
     rng = np.random.default_rng(seed)
@@ -510,12 +514,17 @@ def ssl_impute_scores(lab: Lab, model, config, split: str, args, seed: int = 11)
         targets[rows] = lab.sample_arm(split, int(arm), rows, rng)
     conditioning = availability & ~targets
     known = np.where(availability, values, 0.0)  # values at natural gaps never used
-    draws = sample_missing(model, config, conditioning, known, args, 1)
+    draws = sample_missing(model, config, conditioning, known, args, groups)
     median = np.median(draws, axis=1)
+    count = draws.shape[1]
+    order = 2 * np.arange(1, count + 1) - count - 1
+    pairs = np.sum(np.sort(draws, axis=1) * order[None, :, None, None], axis=1)
     return {
         "n_cells": int(targets.sum()),
         "crps": float(crps(draws, known, mask=targets)),
         "mae": float(np.abs(median - known)[targets].mean()),
+        "abs_error": float(np.abs(draws - known[:, None]).mean(axis=1)[targets].mean()),
+        "pair_distance": float(2 * pairs[targets].mean() / max(count * (count - 1), 1)),
     }
 
 
@@ -657,6 +666,10 @@ def main() -> None:
     results["proxy_test"] = proxy_scores(lab, model, config, "test", args.fill)
     if args.ssl_sampled:
         results["ssl_sampled_val"] = ssl_impute_scores(lab, model, config, "val", args)
+        if args.groups > 1:
+            results["ssl_sampled_val_grouped"] = ssl_impute_scores(
+                lab, model, config, "val", args, groups=args.groups
+            )
     started = time.time()
     summary = {}
     if not args.proxy_only:
