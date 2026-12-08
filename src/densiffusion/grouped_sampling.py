@@ -210,6 +210,9 @@ class GroupedDDPMSampler:
     ``(diffusion_steps - group_below) + groups * group_below`` denoiser calls
     instead of ``groups * diffusion_steps``. With ``None`` every group runs
     its own full pass.
+
+    After a call, ``last_labels`` holds the group of every cell of that call
+    (``group_labels``), for scores that ask which cells were drawn together.
     """
 
     def __init__(
@@ -238,6 +241,7 @@ class GroupedDDPMSampler:
         self.unavailable_fill = fill
         self.prediction_type = prediction_type
         self.group_below = group_below
+        self.last_labels: np.ndarray | None = None
 
     @torch.no_grad()
     def sample(
@@ -259,6 +263,7 @@ class GroupedDDPMSampler:
             observed, factor=1, dt=dt, mask=mask, times=times
         )
         labels = group_labels(hidden, self.groups, rng, mode=self.mode)
+        self.last_labels = labels
         alpha_bar = generator = None
         if self.unavailable_fill == "noise":
             parameter = next(self.model.parameters())

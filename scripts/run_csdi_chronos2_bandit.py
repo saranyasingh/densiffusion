@@ -1881,6 +1881,8 @@ def parse_args(argv=None):
     args = selfsup.parse_args(rest)
     if ours.burst_batches < 1 or ours.probe_windows < 1:
         parser.error("--burst-batches and --probe-windows must be positive")
+    if ours.sampling_groups < 1:
+        parser.error("--sampling-groups must be positive (1 is one-shot sampling)")
     if not 0.0 < ours.discount <= 1.0:
         parser.error("--discount must be in (0, 1]")
     if not 0.0 <= ours.floor <= 1.0 or not 0.0 <= ours.warmup_fraction < 1.0:

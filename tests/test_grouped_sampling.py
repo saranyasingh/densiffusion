@@ -143,6 +143,26 @@ def test_grouped_sampler_never_shows_a_hidden_value():
     assert all(float(noisy.abs().max()) < 1e3 for noisy, _, _ in model.calls)
 
 
+def test_grouped_sampler_keeps_the_labels_of_its_last_call():
+    values, hidden = _problem()
+    config = TrainingConfig(
+        batch_size=4, diffusion_steps=2, beta_start=0.05, beta_end=0.3
+    )
+    sampler = GroupedDDPMSampler(Recorder(), config, groups=3)
+    assert sampler.last_labels is None
+    sampler.sample(
+        np.where(hidden, 0.0, values),
+        factor=1,
+        n_samples=2,
+        dt=1.0,
+        rng=np.random.default_rng(5),
+        mask=hidden,
+    )
+    # The labels are the first thing drawn from the generator of the call.
+    expected = group_labels(hidden, 3, np.random.default_rng(5))
+    np.testing.assert_array_equal(sampler.last_labels, expected)
+
+
 def test_group_below_groups_only_the_low_noise_steps():
     values, hidden = _problem()
     model = Recorder()

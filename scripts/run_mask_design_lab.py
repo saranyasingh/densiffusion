@@ -42,9 +42,11 @@ from densiffusion.fx import (
 )
 from densiffusion.grouped_sampling import (
     GroupedDDPMSampler,
+    group_labels,
     paired_score_change,
     window_score_totals,
 )
+from densiffusion.joint_scores import compare_scores, score_draws, shuffle_groups
 from densiffusion.mask_design import (
     fit_mask_design,
     positivity_audit,
@@ -173,6 +175,9 @@ class Lab:
             values[None, :train_stop], observed=observed[None, :train_stop]
         )
         self.truth = (values - normalizer.mean) / normalizer.std
+        # Back to the units of the data, for the scores of --joint.
+        self.scale = np.asarray(normalizer.std, dtype=np.float64)
+        self.shift = np.asarray(normalizer.mean, dtype=np.float64)
         self.observed = observed
         length, day = args.window, args.period
         val_start = -(-train_stop // day) * day
@@ -473,15 +478,18 @@ def proxy_scores(lab: Lab, model, config, split: str, fill: str, seed: int = 7) 
     return out
 
 
-def sample_missing(model, config, availability, truth, args, groups: int) -> np.ndarray:
-    """Draw the missing cells at once, or ``groups`` groups of them at a time."""
+def sample_missing(model, config, availability, truth, args, groups: int):
+    """Draw the missing cells at once, or ``groups`` groups of them at a time.
+
+    Returns the draws and, for grouped sampling, the group of every cell.
+    """
     kwargs = dict(factor=1, n_samples=args.n_samples, dt=1.0, mask=~availability)
     observed = np.where(availability, truth, 0.0)
     rng = np.random.default_rng(
         args.seed + 99 if args.sample_seed is None else args.sample_seed
     )
     if groups <= 1:
-        return DDPMSampler(model, config).sample(observed, rng=rng, **kwargs)
+        return DDPMSampler(model, config).sample(observed, rng=rng, **kwargs), None
     whole = TrainingConfig(
         diffusion_steps=config.diffusion_steps,
         beta_start=config.beta_start,
@@ -497,7 +505,8 @@ def sample_missing(model, config, availability, truth, args, groups: int) -> np.
         mode=args.group_mode,
         group_below=args.group_below,
     )
-    return sampler.sample(observed, rng=rng, **kwargs)
+    draws = sampler.sample(observed, rng=rng, **kwargs)
+    return draws, sampler.last_labels
 
 
 def window_crps(draws: np.ndarray, truth: np.ndarray, cells: np.ndarray) -> list:
@@ -510,16 +519,30 @@ def paired_change(first: dict, second: dict) -> dict:
     return paired_score_change(first["window_crps"], second["window_crps"])
 
 
-def impute_scores(lab: Lab, model, config, split: str, args, groups: int = 1) -> dict:
-    """Sample the missing cells of ``split`` and score them against the dense truth."""
+def impute_scores(
+    lab: Lab, model, config, split: str, args, groups: int = 1, keep: dict | None = None
+) -> dict:
+    """Sample the missing cells of ``split`` and score them against the dense truth.
+
+    ``keep``, if given, receives the draws, the group labels, the truth and the
+    scored cells, for ``joint_report``.
+    """
     availability, truth = lab.avail[split], lab.z[split]
     if args.eval_max_windows and len(availability) > args.eval_max_windows:
         availability, truth = (
             availability[: args.eval_max_windows],
             truth[: args.eval_max_windows],
         )
-    draws = sample_missing(model, config, availability, truth, args, groups)
+    draws, labels = sample_missing(model, config, availability, truth, args, groups)
     cells = ~availability & lab.centre[None, :, None]
+    if keep is not None:
+        keep.update(
+            draws=draws,
+            labels=labels,
+            truth=truth,
+            cells=cells,
+            availability=availability,
+        )
     line = linear_fill(np.where(availability, truth, 0.0), ~availability)
     median = np.median(draws, axis=1)
     learnable = windows(
@@ -586,7 +609,7 @@ def ssl_impute_scores(
         targets[rows] = lab.sample_arm(split, int(arm), rows, rng)
     conditioning = availability & ~targets
     known = np.where(availability, values, 0.0)  # values at natural gaps never used
-    draws = sample_missing(model, config, conditioning, known, args, groups)
+    draws, _ = sample_missing(model, config, conditioning, known, args, groups)
     median = np.median(draws, axis=1)
     count = draws.shape[1]
     order = 2 * np.arange(1, count + 1) - count - 1
@@ -599,6 +622,57 @@ def ssl_impute_scores(
         "pair_distance": float(2 * pairs[targets].mean() / max(count * (count - 1), 1)),
         "window_crps": window_crps(draws, known, targets),
     }
+
+
+def joint_report(lab: Lab, one_shot: dict, grouped: dict, args) -> dict:
+    """The CSDI paper's metrics and the joint checks, for both samplers.
+
+    Both are scored on the same cells: the missing cells in the middle of each
+    window, against the dense truth. The paper's metrics are in the units of
+    the data, the joint checks in normalised values. A pair of cells is "cross"
+    when grouped sampling drew the two in different groups. Each sampler is
+    also scored after ``shuffle_groups``, which keeps every cell's draws and
+    every group whole and removes the link between groups: for one-shot draws
+    the change says what that link is worth, for grouped draws it must be zero
+    up to chance, because the groups are independent already.
+    """
+    cells, truth = one_shot["cells"], one_shot["truth"]
+    labels = grouped["labels"]
+    rng = np.random.default_rng(args.seed + 4242)
+    hidden = ~one_shot["availability"]
+    # Random cells in place of the gaps: every pair of cells of a gap becomes cross.
+    scattered = group_labels(hidden, args.groups, rng, mode="cells")
+
+    def score(draws, groups=labels):
+        return score_draws(
+            draws, truth, cells, groups, scale=lab.scale, shift=lab.shift
+        )
+
+    scored = {
+        "one_shot": score(one_shot["draws"]),
+        "grouped": score(grouped["draws"]),
+        "one_shot_shuffled": score(shuffle_groups(one_shot["draws"], labels, rng)),
+        "grouped_shuffled": score(shuffle_groups(grouped["draws"], labels, rng)),
+        "one_shot_scattered": score(
+            shuffle_groups(one_shot["draws"], scattered, rng), scattered
+        ),
+    }
+    scored["changes"] = {
+        "grouped_vs_one_shot": compare_scores(scored["one_shot"], scored["grouped"]),
+        "shuffled_vs_one_shot": compare_scores(
+            scored["one_shot"], scored["one_shot_shuffled"]
+        ),
+        "shuffled_vs_grouped": compare_scores(
+            scored["grouped"], scored["grouped_shuffled"]
+        ),
+        "scattered_vs_one_shot": compare_scores(
+            score(one_shot["draws"], scattered), scored["one_shot_scattered"]
+        ),
+    }
+    scored["groups_of_scored_cells"] = np.bincount(
+        labels[cells], minlength=args.groups
+    ).tolist()
+    return scored
 
 
 def main() -> None:
@@ -701,7 +775,17 @@ def main() -> None:
         default=None,
         help="group only at diffusion steps below this index (default: all steps)",
     )
+    parser.add_argument(
+        "--joint",
+        action="store_true",
+        help="with --groups: also score both samplers with the metrics of the "
+        "CSDI paper (CRPS, CRPS-sum, MAE, RMSE, MSE) and with joint checks",
+    )
     args = parser.parse_args()
+    if args.joint and (args.groups <= 1 or args.proxy_only):
+        parser.error(
+            "--joint compares the two samplers: give --groups, no --proxy-only"
+        )
 
     torch.set_num_threads(args.threads)
     torch.manual_seed(args.seed)
@@ -776,14 +860,17 @@ def main() -> None:
     summary = {}
     if not args.proxy_only:
         split = "all" if args.whole_series else "test"
-        results[split] = impute_scores(lab, model, config, split, args)
+        kept_one, kept_grouped = ({}, {}) if args.joint else (None, None)
+        results[split] = impute_scores(lab, model, config, split, args, keep=kept_one)
         if args.groups > 1:
             results[f"{split}_grouped"] = impute_scores(
-                lab, model, config, split, args, args.groups
+                lab, model, config, split, args, args.groups, keep=kept_grouped
             )
             results[f"{split}_change"] = paired_change(
                 results[split], results[f"{split}_grouped"]
             )
+        if args.joint:
+            results[f"{split}_joint"] = joint_report(lab, kept_one, kept_grouped, args)
         summary = {k: results[split][k] for k in ("crps", "mae", "linear_mae")}
     results["eval_seconds"] = time.time() - started
     text = json.dumps(results, indent=1)
