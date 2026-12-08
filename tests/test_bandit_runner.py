@@ -143,3 +143,47 @@ def test_iscore_probe_is_built_on_the_training_clock(tmp_path):
     probe = runner.build_iscore_probe(args, val_sparse=val, n_channels=3, offset=18412)
     assert probe.offset == 18412
     assert probe.grid == args.stride
+
+
+def test_curriculum_flags_parse_and_validate(tmp_path):
+    args = _args(
+        tmp_path,
+        "--mask-strategy", "even_mix",
+        "--menu-families", "bernoulli", "uniform",
+        "--curriculum-late-families", "historical", "mix",
+        "--curriculum-switch", "0.5",
+    )
+    assert [a.family for a in runner.even_mix_menu(args)] == ["bernoulli", "uniform"]
+    late = runner.curriculum_late_menu(args)
+    assert [a.family for a in late] == ["historical", "mix"]
+    off = _args(tmp_path, "--mask-strategy", "even_mix")
+    assert off.curriculum_late_families is None and off.reseed_before_model is False
+    for bad in (
+        ("--mask-strategy", "bandit", "--curriculum-late-families", "mix"),
+        ("--mask-strategy", "even_mix", "--curriculum-late-families", "mix",
+         "--curriculum-switch", "1.0"),
+        ("--mask-strategy", "even_mix", "--curriculum-late-families", "block"),
+    ):
+        with pytest.raises(SystemExit):
+            _args(tmp_path, *bad)
+
+
+def test_reseed_before_model_gives_probed_and_unprobed_runs_the_same_weights(
+    tmp_path,
+):
+    import torch
+
+    def weights(reseed: bool, draws_before: int):
+        extra = ("--reseed-before-model",) if reseed else ()
+        args = _args(tmp_path, "--mask-strategy", "even_mix", *extra)
+        torch.manual_seed(args.seed)
+        # Stand-in for building the Chronos probe, which draws from torch's
+        # global generator in probed runs only.
+        torch.rand(draws_before)
+        model = runner.build_seeded_imputer(4, args)
+        return [p.detach().clone() for p in model.parameters()]
+
+    same_a, same_b = weights(True, 0), weights(True, 1000)
+    assert all(torch.equal(a, b) for a, b in zip(same_a, same_b, strict=True))
+    old_a, old_b = weights(False, 0), weights(False, 1000)
+    assert not all(torch.equal(a, b) for a, b in zip(old_a, old_b, strict=True))

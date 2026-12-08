@@ -349,6 +349,51 @@ uv run --with modal modal run --detach --env Densiffusion \
 The analysis script covers `bandit_forecast` vs even mix only, so these runs
 are analyzed by hand.
 
+### Curriculum test
+
+The fixed-family check (`family_check_v2_l4`, seeds 0-2, commit `6d7edaf`)
+found two things.
+
+**Arms did not start from the same weights.** Building the Chronos probe
+(bandit runs, and any run with `--probe-log-every`) draws from torch's global
+generator after `torch.manual_seed` and before CSDI is built. Training is
+otherwise exactly reproducible: plain even mix, seed 0, gave base CRPS
+1.0142697708385897 at both `fdbadb9` and `6d7edaf`. The probe-logged even-mix
+job with the same seed differs from epoch 1 on and ends at 1.154. So the
+20-seed bandit-vs-even-mix pairs were never paired at initialization, which
+adds per-seed noise of this size. `--reseed-before-model` reseeds torch just
+before building CSDI; it is off by default so earlier runs reproduce.
+
+**The family that helps changes during training.** Probe loss vs probe-logged
+even mix, mean of 3 seeds: bernoulli -15.8% at step 500, historical +84% at
+step 2000, and at the end historical -3.8% and mix -2.8%. A bandit rewarded
+per burst learns early that historical is bad.
+
+Arms (all reseeded, in `CURRICULUM_ARMS`):
+
+- `csdi_even_mix_reseed`: the control (even mix, probe logged).
+- `csdi_even_mix_reseed_unprobed`: the same without the probe; for any seed it
+  must match `csdi_even_mix_reseed` exactly, which checks the fix.
+- `family_historical_reseed`, `family_mix_reseed`: the two best single families.
+- `csdi_curriculum`: even mix over bernoulli and uniform for the first half of
+  the optimizer steps, then over historical and mix
+  (`--curriculum-late-families`, `--curriculum-switch 0.5`).
+- `bandit_adaptive`: `bandit_level` with discount 0.8 and exploration floor 0.2,
+  so early verdicts fade and late-paying families are still tried.
+
+Use seeds not seen when choosing the curriculum (3-7):
+
+```bash
+modal run --detach --env Densiffusion \
+    scripts/modal_forecast_suite.py::main --run-name curriculum_test_l4 \
+    --arms csdi_even_mix_reseed,family_historical_reseed,family_mix_reseed,csdi_curriculum,bandit_adaptive \
+    --seeds 3-7 --extra csdi_even_mix_reseed_unprobed_seed3 --no-analyze
+```
+
+26 jobs, about 6 h and $25 on L4. Read the unprobed check first: if
+`csdi_even_mix_reseed_unprobed_seed3` and `csdi_even_mix_reseed_seed3` differ,
+the arms are still not paired and the rest cannot be read.
+
 ### How the Modal side works
 
 - **Image** (`debian_slim`, Python 3.12): torch, numpy, scipy, pandas,

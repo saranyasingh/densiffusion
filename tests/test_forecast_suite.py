@@ -531,3 +531,27 @@ def test_level_bandit_differs_from_the_forecast_bandit_in_reward_and_pooling():
     for name in ("--reward-mode", "--prior-mode", "--burst-batches",
                  "--forecast-probe-origins", "--forecast-probe-draws"):
         assert flag(new, name) == flag(old, name)
+
+
+def test_curriculum_test_arms_all_reseed_and_the_adaptive_bandit_only_retunes():
+    for name, arm in suite.CURRICULUM_ARMS.items():
+        assert "--reseed-before-model" in arm.flags, name
+        assert ("reseed_before_model", True) in arm.expect, name
+    level = suite.REWARD_ARMS["bandit_level"].flags
+    adaptive = suite.CURRICULUM_ARMS["bandit_adaptive"].flags
+    def opts(flags):
+        out, key = {}, None
+        for f in flags:
+            if f.startswith("--"):
+                key = f
+                out[key] = True
+            else:
+                out[key] = f
+        return out
+    diff = {
+        k for k in set(opts(level)) | set(opts(adaptive))
+        if opts(level).get(k) != opts(adaptive).get(k)
+    }
+    assert diff == {"--discount", "--floor", "--reseed-before-model"}
+    cur = suite.CURRICULUM_ARMS["csdi_curriculum"].flags
+    assert "--curriculum-late-families" in cur and "--menu-families" in cur

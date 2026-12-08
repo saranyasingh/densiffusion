@@ -237,6 +237,41 @@ def sample_even_mix(
     return out
 
 
+class CurriculumSampler:
+    """Even mix over ``early`` arms until ``switch_step``, then over ``late`` arms.
+
+    Each call draws one training batch, so the call count is the optimizer
+    step. Arms are drawn per window, as in :func:`sample_even_mix`.
+    """
+
+    def __init__(
+        self,
+        masks: MaskSampler,
+        early: Sequence[MaskArm],
+        late: Sequence[MaskArm],
+        switch_step: int,
+        lengths: np.ndarray | None = None,
+    ) -> None:
+        if len(early) == 0 or len(late) == 0:
+            raise ValueError("early and late arms must be nonempty")
+        if switch_step < 0:
+            raise ValueError("switch_step must be nonnegative")
+        self.masks = masks
+        self.early = tuple(early)
+        self.late = tuple(late)
+        self.switch_step = int(switch_step)
+        self.lengths = lengths
+        self.step = 0
+
+    def arms_now(self) -> tuple[MaskArm, ...]:
+        return self.early if self.step < self.switch_step else self.late
+
+    def __call__(self, indices: np.ndarray, rng: np.random.Generator) -> np.ndarray:
+        arms = self.arms_now()
+        self.step += 1
+        return sample_even_mix(self.masks, arms, indices, rng, self.lengths)
+
+
 def family_arm_index(arms: Sequence[MaskArm], family: str) -> int | None:
     """First index of an arm with the given family, if present."""
     for index, arm in enumerate(arms):

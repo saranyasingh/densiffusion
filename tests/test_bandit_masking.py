@@ -10,6 +10,7 @@ from densiffusion.bandit_masking import (  # noqa: E402
     DEFAULT_FAMILY_ARMS,
     DEFAULT_PRISTI_ARMS,
     BanditMaskController,
+    CurriculumSampler,
     DiscountedGPThompson,
     DiscreteMaskBandit,
     DiscreteRateBandit,
@@ -1238,3 +1239,41 @@ def test_failing_monitor_is_recorded_not_fatal():
     assert log and all(r["error"] == "RuntimeError: probe down" for r in log)
     with pytest.raises(ValueError, match="monitor_log"):
         _train_plain(broken, None, epochs=1)
+
+
+def test_curriculum_sampler_switches_menus_at_the_switch_step():
+    available = np.ones((40, 24, 2), dtype=bool)
+    masks = MaskSampler(available)
+    arms = arm_menu("family")
+    early = only_families(arms, ["bernoulli", "uniform"])
+    late = only_families(arms, ["historical", "mix"])
+    sampler = CurriculumSampler(masks, early, late, switch_step=3)
+    rng = np.random.default_rng(0)
+    seen = []
+    for _ in range(6):
+        seen.append({arm.family for arm in sampler.arms_now()})
+        targets = sampler(np.arange(8), rng)
+        assert targets.shape == (8, 24, 2)
+    assert seen[:3] == [{"bernoulli", "uniform"}] * 3
+    assert seen[3:] == [{"historical", "mix"}] * 3
+    assert sampler.step == 6
+
+
+def test_curriculum_sampler_matches_even_mix_within_a_phase():
+    available = np.ones((40, 24, 2), dtype=bool)
+    masks = MaskSampler(available)
+    arms = arm_menu("family")
+    early = only_families(arms, ["bernoulli", "uniform"])
+    late = only_families(arms, ["historical", "mix"])
+    sampler = CurriculumSampler(masks, early, late, switch_step=1)
+    indices = np.arange(10)
+    first = sampler(indices, np.random.default_rng(5))
+    second = sampler(indices, np.random.default_rng(6))
+    np.testing.assert_array_equal(
+        first, sample_even_mix(masks, early, indices, np.random.default_rng(5))
+    )
+    np.testing.assert_array_equal(
+        second, sample_even_mix(masks, late, indices, np.random.default_rng(6))
+    )
+    with pytest.raises(ValueError):
+        CurriculumSampler(masks, (), late, switch_step=1)

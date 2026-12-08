@@ -242,8 +242,135 @@ REWARD_ARMS: dict[str, Arm] = {
         ),
     ),
 }
+
+# Curriculum test (docs/forecast_suite.md, "Curriculum test"). Every arm here
+# reseeds torch just before building CSDI, so all of them start from the same
+# weights for a given seed; earlier arms did not, because building the Chronos
+# probe draws from the global generator first (probed and unprobed even mix
+# with seed 0 differed by 12% in base CRPS for that reason alone).
+RESEED_FLAGS: tuple[str, ...] = ("--reseed-before-model",)
+# Fixed curriculum: random-shape families first, structured ones after. In the
+# fixed-family check (seeds 0-2) bernoulli/uniform led the probe early and
+# historical/mix led from ~70% of training on; switching at half is my pick.
+CURRICULUM_EARLY: tuple[str, ...] = ("bernoulli", "uniform")
+CURRICULUM_LATE: tuple[str, ...] = ("historical", "mix")
+CURRICULUM_SWITCH = 0.5
+# Adaptive bandit: the fixed bandit's reward, a shorter memory so early
+# verdicts fade (0.8 per burst: weight 0.33 after 5 bursts), and more forced
+# exploration, so families that pay off late are still tried late.
+ADAPTIVE_BANDIT_DISCOUNT = 0.8
+ADAPTIVE_BANDIT_FLOOR = 0.2
+_DISCOUNT_AT = FIXED_BANDIT_FLAGS.index("--discount")
+ADAPTIVE_BANDIT_FLAGS: tuple[str, ...] = (
+    *FIXED_BANDIT_FLAGS[:_DISCOUNT_AT],
+    "--discount",
+    str(ADAPTIVE_BANDIT_DISCOUNT),
+    *FIXED_BANDIT_FLAGS[_DISCOUNT_AT + 2 :],
+    "--floor",
+    str(ADAPTIVE_BANDIT_FLOOR),
+)
+
+
+def _reseed_family(family: str) -> Arm:
+    return Arm(
+        name=f"family_{family}_reseed",
+        label=f"CSDI, {family} family only (reseeded)",
+        flags=(
+            "--mask-strategy",
+            "even_mix",
+            "--menu-families",
+            family,
+            *PROBE_LOG_FLAGS,
+            *RESEED_FLAGS,
+        ),
+        expect=(
+            ("mask_strategy", "even_mix"),
+            ("menu_families", [family]),
+            ("reseed_before_model", True),
+        ),
+    )
+
+
+CURRICULUM_ARMS: dict[str, Arm] = {
+    # The control for this test: even mix, probe logged, reseeded.
+    "csdi_even_mix_reseed": Arm(
+        name="csdi_even_mix_reseed",
+        label="CSDI even-mix (reseeded, probe logged)",
+        flags=("--mask-strategy", "even_mix", *PROBE_LOG_FLAGS, *RESEED_FLAGS),
+        expect=(
+            ("mask_strategy", "even_mix"),
+            ("menu_families", None),
+            ("curriculum_late_families", None),
+            ("reseed_before_model", True),
+        ),
+    ),
+    # Same, without the probe: must match csdi_even_mix_reseed exactly for a
+    # seed, which checks the reseed fix (run it as one --extra job).
+    "csdi_even_mix_reseed_unprobed": Arm(
+        name="csdi_even_mix_reseed_unprobed",
+        label="CSDI even-mix (reseeded, no probe)",
+        flags=("--mask-strategy", "even_mix", *RESEED_FLAGS),
+        expect=(
+            ("mask_strategy", "even_mix"),
+            ("probe_log_every", 0),
+            ("reseed_before_model", True),
+        ),
+    ),
+    "family_historical_reseed": _reseed_family("historical"),
+    "family_mix_reseed": _reseed_family("mix"),
+    "csdi_curriculum": Arm(
+        name="csdi_curriculum",
+        label="CSDI curriculum (bernoulli/uniform, then historical/mix)",
+        flags=(
+            "--mask-strategy",
+            "even_mix",
+            "--menu-families",
+            *CURRICULUM_EARLY,
+            "--curriculum-late-families",
+            *CURRICULUM_LATE,
+            "--curriculum-switch",
+            str(CURRICULUM_SWITCH),
+            *PROBE_LOG_FLAGS,
+            *RESEED_FLAGS,
+        ),
+        expect=(
+            ("mask_strategy", "even_mix"),
+            ("menu_families", list(CURRICULUM_EARLY)),
+            ("curriculum_late_families", list(CURRICULUM_LATE)),
+            ("curriculum_switch", CURRICULUM_SWITCH),
+            ("reseed_before_model", True),
+        ),
+    ),
+    "bandit_adaptive": Arm(
+        name="bandit_adaptive",
+        label="Bandit (trend-adjusted reward, short memory, more exploration)",
+        flags=(
+            "--mask-strategy",
+            "bandit",
+            "--reward-mode",
+            "forecast_loss",
+            *ADAPTIVE_BANDIT_FLAGS,
+            *RESEED_FLAGS,
+        ),
+        expect=(
+            ("mask_strategy", "bandit"),
+            ("reward_mode", "forecast_loss"),
+            ("reward_transform", "level"),
+            ("pool_after_warmup", True),
+            ("discount", ADAPTIVE_BANDIT_DISCOUNT),
+            ("floor", ADAPTIVE_BANDIT_FLOOR),
+            ("reseed_before_model", True),
+        ),
+    ),
+}
 # Every arm a job or results folder may name.
-ALL_ARMS: dict[str, Arm] = {**ARMS, **FAMILY_ARMS, **CHECK_ARMS, **REWARD_ARMS}
+ALL_ARMS: dict[str, Arm] = {
+    **ARMS,
+    **FAMILY_ARMS,
+    **CHECK_ARMS,
+    **REWARD_ARMS,
+    **CURRICULUM_ARMS,
+}
 
 
 @dataclass(frozen=True)

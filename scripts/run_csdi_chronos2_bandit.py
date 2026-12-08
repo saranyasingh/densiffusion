@@ -79,6 +79,7 @@ from densiffusion.bandit_masking import (
     PRIOR_MODES,
     REWARD_TRANSFORMS,
     BanditMaskController,
+    CurriculumSampler,
     DiscreteRateBandit,
     ForecastProbe,
     MaskSampler,
@@ -454,6 +455,7 @@ def run(args) -> dict:
     controller = None
     fixed_theta = None
     even_mix_arms = None
+    curriculum_info = None
     replay_schedule = None
     replay_source = None
     train_mask_sampler = masks.uniform
@@ -543,8 +545,28 @@ def run(args) -> dict:
             ", ".join(arm.family for arm in even_mix_arms),
         )
 
-        def train_mask_sampler(indices, rng, _arms=even_mix_arms):
-            return sample_even_mix(masks, _arms, indices, rng, lengths)
+        if args.curriculum_late_families:
+            # Curriculum: the even-mix menu above until the switch step, then
+            # even mix over --curriculum-late-families.
+            late_arms = curriculum_late_menu(args)
+            steps_per_epoch = math.ceil(len(train_windows) / args.batch_size)
+            total_steps = args.epochs * steps_per_epoch
+            switch_step = int(round(args.curriculum_switch * total_steps))
+            train_mask_sampler = CurriculumSampler(
+                masks, even_mix_arms, late_arms, switch_step, lengths
+            )
+            curriculum_info = {
+                "early_families": [arm.family for arm in even_mix_arms],
+                "late_families": [arm.family for arm in late_arms],
+                "switch_fraction": float(args.curriculum_switch),
+                "switch_step": switch_step,
+                "total_steps": int(total_steps),
+            }
+            LOGGER.info("curriculum: %s", curriculum_info)
+        else:
+
+            def train_mask_sampler(indices, rng, _arms=even_mix_arms):
+                return sample_even_mix(masks, _arms, indices, rng, lengths)
 
     elif args.mask_strategy == "fixed":
         fixed_theta = {"rate": float(args.fixed_rate)}
@@ -614,7 +636,7 @@ def run(args) -> dict:
         validation_interval=args.validation_interval,
         device=args.device,
     )
-    model = selfsup.build_imputer(n_channels, args)
+    model = build_seeded_imputer(n_channels, args)
     checkpoint = args.output / (
         "pristi.pt" if getattr(args, "imputer", "csdi") == "pristi" else "csdi.pt"
     )
@@ -865,6 +887,9 @@ def run(args) -> dict:
             }
             for arm in even_mix_arms
         ]
+    if curriculum_info is not None:
+        results["ssl_masks"]["curriculum"] = curriculum_info
+    results["ssl_masks"]["reseed_before_model"] = bool(args.reseed_before_model)
     if fixed_theta is not None:
         results["ssl_masks"]["fixed_theta"] = fixed_theta
     if args.mask_strategy == "even_mix":
@@ -1561,6 +1586,29 @@ def even_mix_menu(args) -> tuple:
     return menu
 
 
+def curriculum_late_menu(args) -> tuple:
+    """Arms for the second phase of an even-mix curriculum."""
+    menu = arm_menu(
+        args.arm_set,
+        rates=tuple(args.discrete_rates),
+        include_uniform=args.include_uniform_arm,
+    )
+    return only_families(menu, args.curriculum_late_families)
+
+
+def build_seeded_imputer(n_channels: int, args):
+    """Build the imputer; with --reseed-before-model, from a fresh torch seed.
+
+    Building the Chronos or I-Score probe (bandit runs, --probe-log-every)
+    draws from torch's global generator before the model exists, so without
+    this a probed run starts from different weights than an unprobed one with
+    the same seed. Reseeding here gives every arm the same initial weights.
+    """
+    if args.reseed_before_model:
+        torch.manual_seed(args.seed)
+    return selfsup.build_imputer(n_channels, args)
+
+
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(
         description=__doc__.splitlines()[0], add_help=False
@@ -1765,6 +1813,32 @@ def parse_args(argv=None):
         help=(
             "With --mask-strategy even_mix, draw only from these families of the "
             "arm menu (one family = train on that family alone)"
+        ),
+    )
+    parser.add_argument(
+        "--curriculum-late-families",
+        nargs="+",
+        choices=MASK_FAMILIES,
+        default=None,
+        help=(
+            "With --mask-strategy even_mix: after --curriculum-switch of training, "
+            "draw only from these families (before it, from --menu-families or "
+            "the full menu). Off by default"
+        ),
+    )
+    parser.add_argument(
+        "--curriculum-switch",
+        type=float,
+        default=0.5,
+        help="Fraction of optimizer steps before the curriculum's second phase",
+    )
+    parser.add_argument(
+        "--reseed-before-model",
+        action="store_true",
+        help=(
+            "Reseed torch with --seed just before building the imputer, so probed "
+            "and unprobed runs with one seed start from the same weights. Off by "
+            "default so earlier runs reproduce"
         ),
     )
     parser.add_argument(
@@ -2022,6 +2096,19 @@ def parse_args(argv=None):
             even_mix_menu(args)
         except ValueError as exc:
             parser.error(f"--menu-families: {exc} (--arm-set {args.arm_set})")
+    if args.curriculum_late_families is not None:
+        if args.mask_strategy != "even_mix":
+            parser.error(
+                "--curriculum-late-families is only valid with --mask-strategy even_mix"
+            )
+        if not 0.0 < float(args.curriculum_switch) < 1.0:
+            parser.error("--curriculum-switch must be in (0, 1)")
+        try:
+            curriculum_late_menu(args)
+        except ValueError as exc:
+            parser.error(
+                f"--curriculum-late-families: {exc} (--arm-set {args.arm_set})"
+            )
     return args
 
 
