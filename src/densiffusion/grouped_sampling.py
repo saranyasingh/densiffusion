@@ -1,0 +1,258 @@
+"""Fill the missing cells a few groups at a time.
+
+A self-supervised denoiser is trained on tasks of one kind: predict a set of
+target cells from the conditioning cells, while the natural gaps hold zeros or
+scaled noise (``TrainingConfig.unavailable_fill``). Sampling every missing cell
+at once shows it something else: noise at every hidden cell.
+
+``GroupedDDPMSampler`` samples one group of missing cells per pass and shows
+the other missing cells the way training showed natural gaps, so every pass is
+a task of the kind the model was trained on. It needs no retraining and reads
+nothing but the observed values. See docs/optimal_masking.md, section 2.
+"""
+
+from __future__ import annotations
+
+from dataclasses import replace
+from typing import Literal
+
+import numpy as np
+import torch
+from torch import Tensor, nn
+
+from densiffusion.conditioning import prepare_observations
+from densiffusion.contracts import Array, Mask, positive_int
+from densiffusion.samplers import DDPMSampler
+from densiffusion.training import TrainingConfig
+
+
+def group_labels(
+    hidden: Mask,
+    groups: int,
+    rng: np.random.Generator,
+    *,
+    mode: Literal["runs", "cells"] = "runs",
+) -> np.ndarray:
+    """Group index of every cell of a ``(batch, time, channels)`` hidden mask.
+
+    ``cells`` draws a group for each cell. ``runs`` gives every run of hidden
+    steps in a channel the group of its start time, so a gap is filled in one
+    piece and a block hidden in all channels stays together.
+    """
+    positive_int("groups", groups)
+    hidden = np.asarray(hidden, dtype=bool)
+    if hidden.ndim != 3:
+        raise ValueError("hidden must be (batch, time, channels)")
+    if mode == "cells":
+        return rng.integers(0, groups, size=hidden.shape)
+    if mode != "runs":
+        raise ValueError("mode must be 'runs' or 'cells'")
+    batch, length, channels = hidden.shape
+    before = np.concatenate(
+        (np.zeros((batch, 1, channels), dtype=bool), hidden[:, :-1]), axis=1
+    )
+    time = np.arange(length)[None, :, None]
+    run_start = np.maximum.accumulate(np.where(hidden & ~before, time, -1), axis=1)
+    by_start = rng.integers(0, groups, size=(batch, length))
+    return by_start[np.arange(batch)[:, None, None], np.maximum(run_start, 0)]
+
+
+class _OneGroup(nn.Module):
+    """Show the denoiser one group of hidden cells; the rest look like training."""
+
+    def __init__(
+        self,
+        model: nn.Module,
+        active: np.ndarray,
+        alpha_bar: Tensor | None,
+        generator: torch.Generator | None,
+    ):
+        super().__init__()
+        self.model = model
+        self.alpha_bar = alpha_bar  # None: zeros at the other hidden cells
+        self.generator = generator
+        parameter = next(model.parameters())
+        self.register_buffer(
+            "active", torch.as_tensor(active, device=parameter.device), persistent=False
+        )
+
+    def forward(self, noisy, steps, *, observed, mask, dt):
+        fill = torch.zeros_like(noisy)
+        if self.alpha_bar is not None:
+            scale = (1 - self.alpha_bar[steps]).sqrt()[:, None, None]
+            noise = torch.randn(
+                noisy.shape, generator=self.generator, dtype=noisy.dtype
+            )
+            fill = scale * noise.to(noisy.device)
+        shown = torch.where(mask & ~self.active, fill, noisy)
+        return self.model(shown, steps, observed=observed, mask=mask, dt=dt)
+
+
+class _LateGroups(nn.Module):
+    """Group at the low-noise steps only, inside one reverse pass.
+
+    At a step below ``group_below`` the denoiser is called once per group, each
+    time with the other hidden cells shown as training showed natural gaps, and
+    every hidden cell takes the prediction of the call that showed its own
+    group. At the steps above it there is one call that shows every hidden cell.
+    """
+
+    def __init__(
+        self,
+        model: nn.Module,
+        labels: np.ndarray,
+        groups: int,
+        alpha_bar: Tensor | None,
+        generator: torch.Generator | None,
+        group_below: int,
+    ):
+        super().__init__()
+        self.model = model
+        self.groups = groups
+        self.alpha_bar = alpha_bar  # None: zeros at the other hidden cells
+        self.generator = generator
+        self.group_below = group_below
+        parameter = next(model.parameters())
+        self.register_buffer(
+            "labels", torch.as_tensor(labels, device=parameter.device), persistent=False
+        )
+
+    def forward(self, noisy, steps, *, observed, mask, dt):
+        grouped = (steps < self.group_below)[:, None, None]
+        if not grouped.any():
+            return self.model(noisy, steps, observed=observed, mask=mask, dt=dt)
+        out = torch.zeros_like(noisy)
+        for group in range(self.groups):
+            active = mask & (self.labels == group)
+            if not active.any():
+                continue
+            fill = torch.zeros_like(noisy)
+            if self.alpha_bar is not None:
+                scale = (1 - self.alpha_bar[steps]).sqrt()[:, None, None]
+                noise = torch.randn(
+                    noisy.shape, generator=self.generator, dtype=noisy.dtype
+                )
+                fill = scale * noise.to(noisy.device)
+            shown = torch.where(mask & ~active & grouped, fill, noisy)
+            prediction = self.model(shown, steps, observed=observed, mask=mask, dt=dt)
+            out = torch.where(active, prediction, out)
+        return out
+
+
+class GroupedDDPMSampler:
+    """DDPM imputation that fills ``groups`` groups of hidden cells in turn.
+
+    ``unavailable_fill`` must be the value the model was trained with: it is
+    what the hidden cells outside the current group hold. Draws of different
+    groups are independent given the observed values.
+
+    ``group_below`` restricts the grouping to diffusion steps below that index
+    (the low-noise end). The steps above it are run once for all hidden cells,
+    as in one-shot sampling, so a draw costs
+    ``(diffusion_steps - group_below) + groups * group_below`` denoiser calls
+    instead of ``groups * diffusion_steps``. With ``None`` every group runs
+    its own full pass.
+    """
+
+    def __init__(
+        self,
+        model: nn.Module,
+        config: TrainingConfig,
+        *,
+        groups: int = 3,
+        mode: Literal["runs", "cells"] = "runs",
+        unavailable_fill: Literal["zeros", "noise"] | None = None,
+        prediction_type: Literal["noise", "clean"] = "noise",
+        group_below: int | None = None,
+    ):
+        positive_int("groups", groups)
+        if group_below is not None:
+            positive_int("group_below", group_below)
+        if mode not in ("runs", "cells"):
+            raise ValueError("mode must be 'runs' or 'cells'")
+        fill = config.unavailable_fill if unavailable_fill is None else unavailable_fill
+        if fill not in ("zeros", "noise"):
+            raise ValueError("unavailable_fill must be 'zeros' or 'noise'")
+        self.model = model
+        self.config = config
+        self.groups = groups
+        self.mode = mode
+        self.unavailable_fill = fill
+        self.prediction_type = prediction_type
+        self.group_below = group_below
+
+    @torch.no_grad()
+    def sample(
+        self,
+        observed: Array,
+        *,
+        factor: int,
+        n_samples: int,
+        dt: float,
+        rng: np.random.Generator,
+        mask: Mask | None = None,
+        times: Array | None = None,
+    ) -> Array:
+        """Fill ``mask=True`` cells; same contract as ``DDPMSampler.sample``."""
+        positive_int("n_samples", n_samples)
+        if mask is None or factor != 1:
+            raise ValueError("Grouped sampling fills mask=True cells at factor=1")
+        observed, hidden, _ = prepare_observations(
+            observed, factor=1, dt=dt, mask=mask, times=times
+        )
+        labels = group_labels(hidden, self.groups, rng, mode=self.mode)
+        alpha_bar = generator = None
+        if self.unavailable_fill == "noise":
+            parameter = next(self.model.parameters())
+            beta = self.config.betas(dtype=parameter.dtype, device=parameter.device)
+            alpha_bar = (1 - beta).cumprod(0)
+            generator = torch.Generator().manual_seed(int(rng.integers(2**63)))
+        out = np.repeat(observed[:, None], n_samples, axis=1)
+        per_pass = max(1, self.config.batch_size // n_samples)
+        for start in range(0, len(observed), per_pass):
+            rows = slice(start, start + per_pass)
+            config = replace(self.config, batch_size=len(observed[rows]) * n_samples)
+            if self.group_below is not None:
+                shown = _LateGroups(
+                    self.model,
+                    np.repeat(labels[rows], n_samples, axis=0),
+                    self.groups,
+                    alpha_bar,
+                    generator,
+                    self.group_below,
+                )
+                out[rows] = DDPMSampler(
+                    shown, config, prediction_type=self.prediction_type
+                ).sample(
+                    observed[rows],
+                    factor=1,
+                    n_samples=n_samples,
+                    dt=dt,
+                    rng=rng,
+                    mask=hidden[rows],
+                    times=None if times is None else np.asarray(times)[rows],
+                )
+                continue
+            for group in range(self.groups):
+                active = hidden[rows] & (labels[rows] == group)
+                if not active.any():
+                    continue
+                shown = _OneGroup(
+                    self.model,
+                    np.repeat(active, n_samples, axis=0),
+                    alpha_bar,
+                    generator,
+                )
+                draws = DDPMSampler(
+                    shown, config, prediction_type=self.prediction_type
+                ).sample(
+                    observed[rows],
+                    factor=1,
+                    n_samples=n_samples,
+                    dt=dt,
+                    rng=rng,
+                    mask=hidden[rows],
+                    times=None if times is None else np.asarray(times)[rows],
+                )
+                out[rows] = np.where(active[:, None], draws, out[rows])
+        return out

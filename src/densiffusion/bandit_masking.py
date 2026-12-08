@@ -1785,6 +1785,7 @@ def train_with_bandit[T: nn.Module](
             objective,
             step=step,
             availability=torch.as_tensor(availability[indices], device=device),
+            unavailable_fill=config.unavailable_fill,
         )
         if not isinstance(loss, Tensor) or loss.ndim != 0:
             raise ValueError("Objective must return a scalar tensor")
@@ -2057,8 +2058,13 @@ def _loss(
     *,
     step=None,
     availability,
+    unavailable_fill="zeros",
 ):
-    """Denoising loss on SSL targets ``mask``; conditioning is available & ~mask."""
+    """Denoising loss on SSL targets ``mask``; conditioning is available & ~mask.
+
+    Cells with no value hold zeros or scaled noise in the noisy channel
+    (``TrainingConfig.unavailable_fill``); see docs/optimal_masking.md, section 2.
+    """
     steps = (
         torch.randint(len(alpha_bar), (len(target),), generator=rng, device="cpu")
         if step is None
@@ -2072,7 +2078,11 @@ def _loss(
     conditioning = availability & ~mask
     observed = torch.where(conditioning, target, torch.zeros_like(target))
     noised = alpha.sqrt() * target + (1 - alpha).sqrt() * noise
-    noisy = torch.where(mask, noised, observed)
+    if unavailable_fill == "noise":
+        unavailable = torch.where(conditioning, target, (1 - alpha).sqrt() * noise)
+        noisy = torch.where(mask, noised, unavailable)
+    else:
+        noisy = torch.where(mask, noised, observed)
     prediction = model(noisy, steps, observed=observed, mask=~conditioning, dt=dt)
     batch = DenoisingBatch(
         clean=target,

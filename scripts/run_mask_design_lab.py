@@ -1,0 +1,691 @@
+"""Small CPU lab: does a self-supervised mask policy change true imputation error?
+
+Trains a small CSDI on a sparse copy of a dense series and scores the fill of
+the truly missing cells. The dense values are used for scoring only: the mask
+policy, the importance weights and the proxy scores read the observation mask
+and observed values and nothing else.
+
+    uv run python scripts/run_mask_design_lab.py --data data/electricity.npz \
+        --policy design --iw --fill noise --out outputs/lab/design_seed0.json
+
+``--design-only`` prints the mask-space report and exits without training.
+See docs/optimal_masking.md.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import time
+from pathlib import Path
+
+import numpy as np
+import torch
+
+from densiffusion.architectures.csdi import CSDIDenoiser
+from densiffusion.bandit_masking import (
+    DEFAULT_FAMILY_ARMS,
+    MaskSampler,
+    sample_with_arm,
+)
+from densiffusion.fx import (
+    artificial_observation_mask,
+    fit_normalizer,
+    linear_fill,
+    load_multivariate_dataset,
+)
+from densiffusion.grouped_sampling import GroupedDDPMSampler
+from densiffusion.mask_design import (
+    fit_mask_design,
+    positivity_audit,
+    task_codes,
+    telescoping_tasks,
+)
+from densiffusion.metrics import crps
+from densiffusion.samplers import DDPMSampler
+from densiffusion.training import TrainingConfig
+
+EXTRA_ARMS = ("dilate", "carve")
+
+
+def windows(array: np.ndarray, starts: np.ndarray, length: int) -> np.ndarray:
+    return np.stack([array[s : s + length] for s in starts])
+
+
+def gap_lengths(observed: np.ndarray) -> np.ndarray:
+    """Lengths of the natural missing runs, per channel, from the mask alone."""
+    lengths = []
+    for channel in observed.T:
+        hidden = np.concatenate(([False], ~channel, [False]))
+        edges = np.flatnonzero(hidden[1:] != hidden[:-1])
+        lengths.extend((edges[1::2] - edges[::2]).tolist())
+    return np.asarray(lengths or [1], dtype=np.int64)
+
+
+def dilate(
+    availability: np.ndarray, rng: np.random.Generator, depth: int, band: int
+) -> np.ndarray:
+    """Grow the natural gaps inside one random time band by up to ``depth`` steps.
+
+    The targets sit next to a natural gap and everything outside the band keeps
+    its natural pattern, so the task looks like the real one: a slightly longer
+    gap with natural surroundings.
+    """
+    hidden = ~availability
+    out = np.zeros_like(availability)
+    length = availability.shape[1]
+    for i in range(len(availability)):
+        left, right = rng.integers(0, depth + 1, size=2)
+        if left == 0 and right == 0:
+            left = 1
+        grown = np.zeros_like(hidden[i])
+        for shift in range(1, left + 1):
+            grown[: length - shift] |= hidden[i, shift:]
+        for shift in range(1, right + 1):
+            grown[shift:] |= hidden[i, : length - shift]
+        start = int(rng.integers(0, max(1, length - band + 1)))
+        grown[:start] = False
+        grown[start + band :] = False
+        out[i] = grown & availability[i]
+    return out
+
+
+def carve(
+    availability: np.ndarray, rng: np.random.Generator, max_run: int
+) -> np.ndarray:
+    """Hide one short run of whole time steps (all channels) per window."""
+    n, length, _ = availability.shape
+    out = np.zeros_like(availability)
+    for i in range(n):
+        run = int(rng.integers(2, max_run + 1))
+        start = int(rng.integers(0, length - run + 1))
+        out[i, start : start + run] = True
+    return out & availability
+
+
+def repair(
+    targets: np.ndarray, availability: np.ndarray, rng: np.random.Generator
+) -> np.ndarray:
+    for window, avail in zip(targets, availability, strict=True):
+        if not window.any():
+            window.flat[rng.choice(np.flatnonzero(avail))] = True
+        if not (avail & ~window).any():
+            window.flat[rng.choice(np.flatnonzero(window))] = False
+    return targets
+
+
+def chain_step(
+    availability: np.ndarray, donors: np.ndarray, rng: np.random.Generator, depth: int
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """One random step of a telescoping chain for every window.
+
+    The chain thins a window ``depth`` times with the missing pattern of a
+    random training window (rolled in time, as the historical arm does); see
+    ``telescoping_tasks``. Returns ``(targets, visible, n_steps)``: the cells to
+    predict, the cells the step may use at all, and how many steps of the
+    window's chain have a target (the weight that keeps the sum over steps
+    unbiased when one step is drawn).
+    """
+    n, length, _ = availability.shape
+    pick = rng.integers(0, len(donors), size=(depth, n))
+    shift = rng.integers(0, length, size=(depth, n))
+    time = (np.arange(length)[None, None, :] - shift[:, :, None]) % length
+    hides = ~donors[pick[:, :, None], time]
+    targets, visible = telescoping_tasks(availability, hides)
+    usable = targets.any(axis=(2, 3))  # (depth + 1, n)
+    n_steps = usable.sum(axis=0)
+    step = np.array([rng.choice(np.flatnonzero(usable[:, i])) for i in range(n)])
+    rows = np.arange(n)
+    return targets[step, rows], visible[step, rows], n_steps
+
+
+class Lab:
+    def __init__(self, args: argparse.Namespace):
+        self.args = args
+        values, _, _ = load_multivariate_dataset(Path(args.data))
+        values = values[0, :, : args.n_channels]
+        steps, channels = values.shape
+        observed = artificial_observation_mask(
+            steps,
+            channels,
+            mode="mixed",
+            block_length=args.block_length,
+            observe_length=args.observe_length,
+            gap_rate=args.gap_rate,
+            channel_specific=args.channel_specific,
+            seed=args.mask_seed,
+        )
+        observed = np.broadcast_to(observed, (1, steps, channels))[0].copy()
+        train_stop = int(0.7 * steps)
+        normalizer = fit_normalizer(
+            values[None, :train_stop], observed=observed[None, :train_stop]
+        )
+        self.truth = (values - normalizer.mean) / normalizer.std
+        self.observed = observed
+        length, day = args.window, args.period
+        val_start = -(-train_stop // day) * day
+        test_start = -(-int(0.85 * steps) // day) * day
+        self.starts = {
+            "train": np.arange(0, train_stop - length + 1, args.stride),
+            "val": np.arange(val_start, test_start - length + 1, args.eval_stride),
+            "test": np.arange(test_start, steps - length + 1, args.eval_stride),
+        }
+        self.avail = {k: windows(observed, s, length) for k, s in self.starts.items()}
+        self.z = {k: windows(self.truth, s, length) for k, s in self.starts.items()}
+        keep = self.avail["train"].sum(axis=(1, 2)) >= 2
+        self.avail["train"], self.z["train"] = (
+            self.avail["train"][keep],
+            self.z["train"][keep],
+        )
+        self.lengths = gap_lengths(observed[:train_stop])
+        self.arms = list(DEFAULT_FAMILY_ARMS) + (
+            list(EXTRA_ARMS) if args.menu == "plus" else []
+        )
+        self.masks = {
+            k: MaskSampler(a, donors=self.avail["train"]) for k, a in self.avail.items()
+        }
+        # Score the middle of each evaluation window: context on both sides.
+        centre = np.zeros(length, dtype=bool)
+        centre[(length - day) // 2 : (length - day) // 2 + day] = True
+        self.centre = centre
+        self.audit = positivity_audit(observed, period=day)
+
+    def sample_arm(self, split: str, arm: int, indices: np.ndarray, rng) -> np.ndarray:
+        spec = self.arms[arm]
+        availability = self.avail[split][indices]
+        if spec == "dilate":
+            return repair(
+                dilate(availability, rng, self.args.dilate_depth, self.args.period),
+                availability,
+                rng,
+            )
+        if spec == "carve":
+            return repair(
+                carve(availability, rng, self.args.carve_run), availability, rng
+            )
+        return sample_with_arm(self.masks[split], spec, indices, rng, self.lengths)
+
+    def arm_names(self) -> list[str]:
+        return [a if isinstance(a, str) else a.family for a in self.arms]
+
+    def design(self, split: str, *, arm_probs=None, objective="coverage"):
+        return fit_mask_design(
+            lambda arm, idx, rng: self.sample_arm(split, arm, idx, rng),
+            len(self.arms),
+            self.avail[split],
+            arm_probs=arm_probs,
+            objective=objective,
+            draws=self.args.design_draws,
+            weight_cap=self.args.weight_cap,
+            seed=1000 + self.args.mask_seed,
+        )
+
+
+def policy_probs(lab: Lab, policy: str) -> tuple[np.ndarray, object]:
+    names = lab.arm_names()
+    if policy in ("even_mix", "chain"):  # chain draws its own tasks in ``train``
+        probs = np.full(len(names), 1.0 / len(names))
+    elif policy in ("design", "design_renyi2", "design_max"):
+        objective = {
+            "design": "coverage",
+            "design_renyi2": "renyi2",
+            "design_max": "max",
+        }[policy]
+        return lab.design("train", objective=objective).arm_probs, None
+    elif policy in names:
+        probs = np.eye(len(names))[names.index(policy)]
+    else:
+        raise SystemExit(f"unknown policy {policy!r}; arms are {names}")
+    return probs, None
+
+
+def other_cells(fill: str, alpha, noise, conditioning_np, target_np, dtype):
+    """Input for hidden cells that are not SSL targets (no value exists there)."""
+    if fill == "zeros":
+        return torch.zeros_like(noise)
+    if fill == "noise":  # CSDI: a noised zero, the channel mean after scaling
+        return (1 - alpha).sqrt() * noise
+    line = np.zeros_like(target_np)
+    time_axis = np.arange(target_np.shape[1])
+    for i in range(len(target_np)):
+        for channel in range(target_np.shape[2]):
+            known = conditioning_np[i, :, channel]
+            if known.any():  # a channel with nothing to condition on keeps the mean
+                line[i, :, channel] = np.interp(
+                    time_axis, time_axis[known], target_np[i, known, channel]
+                )
+    return (
+        alpha.sqrt() * torch.as_tensor(line, dtype=dtype) + (1 - alpha).sqrt() * noise
+    )
+
+
+def denoising_error(
+    model, alpha_bar, target, availability, targets, steps, noise, fill
+):
+    """Squared noise-prediction error at every cell, for SSL targets ``targets``."""
+    alpha = alpha_bar[steps, None, None]
+    conditioning = availability & ~targets
+    observed = torch.where(conditioning, target, torch.zeros_like(target))
+    noised = alpha.sqrt() * target + (1 - alpha).sqrt() * noise
+    other = other_cells(
+        fill, alpha, noise, conditioning.numpy(), target.numpy(), target.dtype
+    )
+    noisy = torch.where(targets, noised, torch.where(conditioning, target, other))
+    prediction = model(noisy, steps, observed=observed, mask=~conditioning, dt=1.0)
+    return (prediction - noise).square()
+
+
+def train(lab: Lab, model, config: TrainingConfig, probs, design, args) -> list[float]:
+    rng = np.random.default_rng(args.seed)
+    generator = torch.Generator().manual_seed(args.seed)
+    alpha_bar = (1 - config.betas(dtype=torch.float32, device="cpu")).cumprod(0)
+    optimizer = torch.optim.Adam(model.parameters(), lr=args.lr)
+    scheduler = torch.optim.lr_scheduler.MultiStepLR(
+        optimizer, [int(0.75 * args.steps), int(0.9 * args.steps)], gamma=0.1
+    )
+    availability, values = lab.avail["train"], lab.z["train"]
+    history, running = [], 0.0
+    model.train()
+    for step in range(args.steps):
+        indices = rng.integers(0, len(availability), size=args.batch_size)
+        avail = availability[indices]
+        example_weight = None
+        if args.policy == "chain":
+            targets, avail, n_steps = chain_step(
+                avail, availability, rng, args.chain_depth
+            )
+            example_weight = torch.as_tensor(n_steps, dtype=torch.float32)
+        else:
+            arms = rng.choice(len(probs), size=args.batch_size, p=probs)
+            targets = np.zeros((args.batch_size, *availability.shape[1:]), dtype=bool)
+            for arm in np.unique(arms):
+                rows = np.flatnonzero(arms == arm)
+                targets[rows] = lab.sample_arm("train", int(arm), indices[rows], rng)
+        target = torch.as_tensor(
+            np.where(avail, values[indices], 0.0), dtype=torch.float32
+        )
+        steps_t = torch.randint(len(alpha_bar), (args.batch_size,), generator=generator)
+        noise = torch.randn(target.shape, generator=generator)
+        mask = torch.as_tensor(targets)
+        error = denoising_error(
+            model,
+            alpha_bar,
+            target,
+            torch.as_tensor(avail),
+            mask,
+            steps_t,
+            noise,
+            args.fill,
+        )
+        if example_weight is not None:
+            weights = example_weight[:, None, None].expand_as(error)
+            loss = (error * weights)[mask].sum() / weights[mask].sum()
+        elif design is None:
+            loss = error[mask].mean()
+        else:
+            weights = torch.as_tensor(
+                design.cell_weights(avail & ~targets, targets), dtype=torch.float32
+            )
+            loss = (error * weights)[mask].sum() / weights[mask].sum()
+        optimizer.zero_grad()
+        loss.backward()
+        torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+        optimizer.step()
+        scheduler.step()
+        running += loss.item()
+        if (step + 1) % 100 == 0:
+            history.append(running / 100)
+            running = 0.0
+    return history
+
+
+@torch.no_grad()
+def proxy_scores(lab: Lab, model, config, split: str, fill: str, seed: int = 7) -> dict:
+    """Scores that need no dense data, next to the true task loss they stand in for.
+
+    ``ssl``: mean denoising error on held-out observed cells hidden by even-mix
+    masks. ``iw_ssl``: the same cells weighted by the mask-space density ratio
+    to the real task. ``ssl_sampler``: the same cells again, with scaled noise
+    at the natural gaps, which is what the sampler shows the model (equal to
+    ``ssl`` for a model trained with ``--fill noise``). ``true``: denoising
+    error on the truly missing cells with ideal inputs (needs the dense series;
+    reported for comparison only).
+    """
+    model.eval()
+    alpha_bar = (1 - config.betas(dtype=torch.float32, device="cpu")).cumprod(0)
+    availability = lab.avail[split]
+    n = len(availability)
+    even = np.full(len(lab.arms), 1.0 / len(lab.arms))
+    design = lab.design(split, arm_probs=even)
+    rng = np.random.default_rng(seed)
+    generator = torch.Generator().manual_seed(seed)
+    truth = torch.as_tensor(lab.z[split], dtype=torch.float32)
+    avail_t = torch.as_tensor(availability)
+    centre = torch.as_tensor(lab.centre)[None, :, None]
+    levels = [2, 10, 20, 30, 40]
+    by_level = {"ssl": [], "iw_ssl": [], "ssl_sampler": [], "true": []}
+    for level in levels:
+        steps_t = torch.full((n,), level, dtype=torch.long)
+        noise = torch.randn(truth.shape, generator=generator)
+        # Real task: every missing cell is a target, every observed cell conditions.
+        alpha = alpha_bar[steps_t, None, None]
+        observed = torch.where(avail_t, truth, torch.zeros_like(truth))
+        noisy = torch.where(
+            avail_t, truth, alpha.sqrt() * truth + (1 - alpha).sqrt() * noise
+        )
+        prediction = model(noisy, steps_t, observed=observed, mask=~avail_t, dt=1.0)
+        cells = ~avail_t & centre
+        by_level["true"].append(float((prediction - noise).square()[cells].mean()))
+        total = {"ssl": 0.0, "iw_ssl": 0.0, "ssl_sampler": 0.0}
+        weight = {"ssl": 0.0, "iw_ssl": 0.0, "ssl_sampler": 0.0}
+        for _ in range(2):
+            arms = rng.integers(0, len(lab.arms), size=n)
+            targets = np.zeros_like(availability)
+            for arm in np.unique(arms):
+                rows = np.flatnonzero(arms == arm)
+                targets[rows] = lab.sample_arm(split, int(arm), rows, rng)
+            mask = torch.as_tensor(targets)
+            masked_truth = torch.where(avail_t, truth, torch.zeros_like(truth))
+            error = denoising_error(
+                model, alpha_bar, masked_truth, avail_t, mask, steps_t, noise, fill
+            )
+            weights = torch.as_tensor(
+                design.cell_weights(availability & ~targets, targets),
+                dtype=torch.float32,
+            )
+            total["ssl"] += float(error[mask].sum())
+            weight["ssl"] += float(mask.sum())
+            total["iw_ssl"] += float((error * weights)[mask].sum())
+            weight["iw_ssl"] += float(weights[mask].sum())
+            as_sampled = denoising_error(
+                model, alpha_bar, masked_truth, avail_t, mask, steps_t, noise, "noise"
+            )
+            total["ssl_sampler"] += float(as_sampled[mask].sum())
+            weight["ssl_sampler"] += float(mask.sum())
+        for key in total:
+            by_level[key].append(total[key] / weight[key])
+    out = {key: float(np.mean(values)) for key, values in by_level.items()}
+    # In data units the error of the model's clean-value guess is the noise error
+    # times (1 - alpha_bar) / alpha_bar; the high-noise levels carry the coarse shape.
+    scale = ((1 - alpha_bar) / alpha_bar)[levels].tolist()
+    for key, values in by_level.items():
+        out[f"{key}_by_level"] = dict(zip(map(str, levels), values, strict=True))
+        out[f"{key}_x0"] = float(
+            np.mean([v * w for v, w in zip(values[2:], scale[2:], strict=True)])
+        )
+    return out
+
+
+def sample_missing(model, config, availability, truth, args, groups: int) -> np.ndarray:
+    """Draw the missing cells at once, or ``groups`` groups of them at a time."""
+    kwargs = dict(factor=1, n_samples=args.n_samples, dt=1.0, mask=~availability)
+    observed = np.where(availability, truth, 0.0)
+    rng = np.random.default_rng(
+        args.seed + 99 if args.sample_seed is None else args.sample_seed
+    )
+    if groups <= 1:
+        return DDPMSampler(model, config).sample(observed, rng=rng, **kwargs)
+    whole = TrainingConfig(
+        diffusion_steps=config.diffusion_steps,
+        beta_start=config.beta_start,
+        beta_end=config.beta_end,
+        schedule=config.schedule,
+        batch_size=len(availability) * args.n_samples,
+        unavailable_fill="zeros" if args.fill == "zeros" else "noise",
+    )
+    sampler = GroupedDDPMSampler(
+        model,
+        whole,
+        groups=groups,
+        mode=args.group_mode,
+        group_below=args.group_below,
+    )
+    return sampler.sample(observed, rng=rng, **kwargs)
+
+
+def impute_scores(lab: Lab, model, config, split: str, args, groups: int = 1) -> dict:
+    """Sample the missing cells of ``split`` and score them against the dense truth."""
+    availability, truth = lab.avail[split], lab.z[split]
+    if args.eval_max_windows and len(availability) > args.eval_max_windows:
+        availability, truth = (
+            availability[: args.eval_max_windows],
+            truth[: args.eval_max_windows],
+        )
+    draws = sample_missing(model, config, availability, truth, args, groups)
+    cells = ~availability & lab.centre[None, :, None]
+    line = linear_fill(np.where(availability, truth, 0.0), ~availability)
+    median = np.median(draws, axis=1)
+    learnable = windows(
+        lab.audit["learnable"], lab.starts[split][: len(availability)], args.window
+    )
+    # The ensemble CRPS of n draws has expectation
+    # abs_error - (n - 1) / (2 n) * pair_distance, so the two terms give the
+    # score any other number of draws would have.
+    count = draws.shape[1]
+    order = 2 * np.arange(1, count + 1) - count - 1
+    pairs = np.sum(np.sort(draws, axis=1) * order[None, :, None, None], axis=1)
+    scores = {
+        "n_cells": int(cells.sum()),
+        "crps": float(crps(draws, truth, mask=cells)),
+        "mae": float(np.abs(median - truth)[cells].mean()),
+        "rmse_mean": float(np.sqrt(((draws.mean(axis=1) - truth) ** 2)[cells].mean())),
+        "linear_mae": float(np.abs(line - truth)[cells].mean()),
+        "spread": float(draws.std(axis=1)[cells].mean()),
+        "abs_error": float(np.abs(draws - truth[:, None]).mean(axis=1)[cells].mean()),
+        "pair_distance": float(2 * pairs[cells].mean() / max(count * (count - 1), 1)),
+    }
+    for name, part in (
+        ("learnable", cells & learnable),
+        ("unlearnable", cells & ~learnable),
+    ):
+        if part.any():
+            scores[f"{name}_n_cells"] = int(part.sum())
+            scores[f"{name}_crps"] = float(crps(draws, truth, mask=part))
+            scores[f"{name}_mae"] = float(np.abs(median - truth)[part].mean())
+            scores[f"{name}_linear_mae"] = float(np.abs(line - truth)[part].mean())
+    codes = task_codes(availability)
+    scores["by_geometry"] = {
+        str(int(code)): [
+            int((cells & (codes == code)).sum()),
+            float(np.abs(median - truth)[cells & (codes == code)].mean()),
+        ]
+        for code in np.unique(codes[cells])
+    }
+    return scores
+
+
+def ssl_impute_scores(lab: Lab, model, config, split: str, args, seed: int = 11):
+    """Sampled score that needs no dense data: hide observed cells, sample, compare.
+
+    Even-mix masks hide observed cells of ``split``; the sampler then fills
+    them together with the natural gaps, exactly as it will at test time, and
+    the draws are scored on the hidden observed cells only.
+    """
+    availability, values = lab.avail[split], lab.z[split]
+    rng = np.random.default_rng(seed)
+    arms = rng.integers(0, len(lab.arms), size=len(availability))
+    targets = np.zeros_like(availability)
+    for arm in np.unique(arms):
+        rows = np.flatnonzero(arms == arm)
+        targets[rows] = lab.sample_arm(split, int(arm), rows, rng)
+    conditioning = availability & ~targets
+    known = np.where(availability, values, 0.0)  # values at natural gaps never used
+    draws = sample_missing(model, config, conditioning, known, args, 1)
+    median = np.median(draws, axis=1)
+    return {
+        "n_cells": int(targets.sum()),
+        "crps": float(crps(draws, known, mask=targets)),
+        "mae": float(np.abs(median - known)[targets].mean()),
+    }
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--data", required=True)
+    parser.add_argument("--out", type=Path, default=None)
+    parser.add_argument("--n-channels", type=int, default=8)
+    parser.add_argument("--observe-length", type=int, default=12)
+    parser.add_argument("--block-length", type=int, default=13)
+    parser.add_argument("--gap-rate", type=float, default=0.1)
+    parser.add_argument("--channel-specific", type=float, default=0.35)
+    parser.add_argument("--period", type=int, default=24)
+    parser.add_argument("--window", type=int, default=73)
+    parser.add_argument("--stride", type=int, default=24)
+    parser.add_argument("--eval-stride", type=int, default=72)
+    parser.add_argument("--eval-max-windows", type=int, default=0)
+    parser.add_argument("--policy", default="even_mix")
+    parser.add_argument("--menu", choices=("family", "plus"), default="family")
+    parser.add_argument(
+        "--iw", action="store_true", help="weight targets by the mask-space ratio"
+    )
+    parser.add_argument("--fill", choices=("zeros", "noise", "linear"), default="zeros")
+    parser.add_argument("--dilate-depth", type=int, default=4)
+    parser.add_argument("--carve-run", type=int, default=10)
+    parser.add_argument("--design-draws", type=int, default=4)
+    parser.add_argument("--weight-cap", type=float, default=10.0)
+    parser.add_argument("--steps", type=int, default=2000)
+    parser.add_argument("--batch-size", type=int, default=16)
+    parser.add_argument("--lr", type=float, default=1e-3)
+    parser.add_argument("--hidden", type=int, default=32)
+    parser.add_argument("--layers", type=int, default=2)
+    parser.add_argument("--heads", type=int, default=4)
+    parser.add_argument("--n-samples", type=int, default=8)
+    parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--mask-seed", type=int, default=0)
+    parser.add_argument("--threads", type=int, default=1)
+    parser.add_argument("--design-only", action="store_true")
+    parser.add_argument(
+        "--chain-depth",
+        type=int,
+        default=3,
+        help="thinning steps of the telescoping chain (--policy chain)",
+    )
+    parser.add_argument(
+        "--sample-seed",
+        type=int,
+        default=None,
+        help="seed of the sampling noise at evaluation (default: seed + 99)",
+    )
+    parser.add_argument(
+        "--ssl-sampled",
+        action="store_true",
+        help="also sample held-out observed cells of the validation split",
+    )
+    parser.add_argument(
+        "--proxy-only",
+        action="store_true",
+        help="skip sampling; report the proxy scores only",
+    )
+    parser.add_argument("--group-mode", choices=("cells", "runs"), default="cells")
+    parser.add_argument("--save-model", type=Path, default=None)
+    parser.add_argument("--load-model", type=Path, default=None)
+    parser.add_argument(
+        "--groups",
+        type=int,
+        default=0,
+        help="also score sampling the missing cells in this many groups",
+    )
+    parser.add_argument(
+        "--group-below",
+        type=int,
+        default=None,
+        help="group only at diffusion steps below this index (default: all steps)",
+    )
+    args = parser.parse_args()
+
+    torch.set_num_threads(args.threads)
+    torch.manual_seed(args.seed)
+    lab = Lab(args)
+    audit = {k: v for k, v in lab.audit.items() if k != "learnable"}
+    probs, _ = policy_probs(lab, args.policy)
+    design = lab.design("train", arm_probs=probs)
+    results = {
+        "args": {
+            k: (str(v) if isinstance(v, Path) else v) for k, v in vars(args).items()
+        },
+        "arms": lab.arm_names(),
+        "arm_probs": None if args.policy == "chain" else np.asarray(probs).tolist(),
+        "audit": audit,
+        "design": {
+            **design.report,
+            "even_mix": vars(
+                lab.design(
+                    "train", arm_probs=np.full(len(lab.arms), 1 / len(lab.arms))
+                ).shift_design
+            ),
+            "this_policy": (
+                None if args.policy == "chain" else vars(design.shift_design)
+            ),
+        },
+        "windows": {k: int(len(v)) for k, v in lab.avail.items()},
+    }
+    if args.design_only:
+        per_arm = {}
+        for i, name in enumerate(lab.arm_names()):
+            one = lab.design("train", arm_probs=np.eye(len(lab.arms))[i])
+            per_arm[name] = vars(one.shift_design)
+        results["per_arm"] = per_arm
+        print(json.dumps(results, indent=1))
+        return
+
+    config = TrainingConfig(
+        diffusion_steps=50,
+        beta_start=1e-4,
+        beta_end=0.5,
+        schedule="quadratic",
+        batch_size=256,
+    )
+    model = CSDIDenoiser(
+        args.n_channels,
+        hidden_channels=args.hidden,
+        residual_layers=args.layers,
+        attention_heads=args.heads,
+    )
+    started = time.time()
+    if args.load_model is not None:
+        model.load_state_dict(torch.load(args.load_model))
+        results["train_loss"] = [float("nan")]
+    else:
+        results["train_loss"] = train(
+            lab, model, config, probs, design if args.iw else None, args
+        )
+    if args.save_model is not None:
+        args.save_model.parent.mkdir(parents=True, exist_ok=True)
+        torch.save(model.state_dict(), args.save_model)
+    results["train_seconds"] = time.time() - started
+    results["proxy_val"] = proxy_scores(lab, model, config, "val", args.fill)
+    results["proxy_test"] = proxy_scores(lab, model, config, "test", args.fill)
+    if args.ssl_sampled:
+        results["ssl_sampled_val"] = ssl_impute_scores(lab, model, config, "val", args)
+    started = time.time()
+    summary = {}
+    if not args.proxy_only:
+        results["test"] = impute_scores(lab, model, config, "test", args)
+        if args.groups > 1:
+            results["test_grouped"] = impute_scores(
+                lab, model, config, "test", args, args.groups
+            )
+        summary = {k: results["test"][k] for k in ("crps", "mae", "linear_mae")}
+    results["eval_seconds"] = time.time() - started
+    text = json.dumps(results, indent=1)
+    if args.out is not None:
+        args.out.parent.mkdir(parents=True, exist_ok=True)
+        args.out.write_text(text)
+    print(
+        json.dumps(
+            {
+                "policy": args.policy,
+                "iw": args.iw,
+                "fill": args.fill,
+                "seed": args.seed,
+                **summary,
+                "proxy_val": {
+                    k: v for k, v in results["proxy_val"].items() if "by_level" not in k
+                },
+            }
+        )
+    )
+
+
+if __name__ == "__main__":
+    main()

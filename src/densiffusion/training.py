@@ -33,6 +33,11 @@ class TrainingConfig:
     lr_decay_factor: float = 0.1
     validation_steps: Literal["sampled", "all"] = "sampled"
     validation_interval: int = 1
+    # Noisy-plane input at cells with no value (natural gaps) during training.
+    # "zeros" is the historical behaviour; "noise" puts sqrt(1 - alpha_bar) * noise
+    # there, as CSDI does, so training inputs look like sampling inputs
+    # (docs/optimal_masking.md, section 2). Neither reads a hidden value.
+    unavailable_fill: Literal["zeros", "noise"] = "zeros"
 
     def __post_init__(self) -> None:
         for name in ("epochs", "batch_size", "diffusion_steps", "validation_interval"):
@@ -58,6 +63,8 @@ class TrainingConfig:
             raise ValueError("lr_decay_fractions must increase strictly within (0, 1)")
         if self.validation_steps not in ("sampled", "all"):
             raise ValueError("validation_steps must be 'sampled' or 'all'")
+        if self.unavailable_fill not in ("zeros", "noise"):
+            raise ValueError("unavailable_fill must be 'zeros' or 'noise'")
 
     def betas(self, *, dtype: torch.dtype, device: torch.device | str) -> Tensor:
         """The single schedule definition used by training and sampling."""
@@ -219,6 +226,7 @@ def train_densifier[T: nn.Module](
                                     objective,
                                     step=step,
                                     availability=available,
+                                    unavailable_fill=config.unavailable_fill,
                                 )
                                 for step in range(config.diffusion_steps)
                             )
@@ -234,6 +242,7 @@ def train_densifier[T: nn.Module](
                             dt,
                             objective,
                             availability=available,
+                            unavailable_fill=config.unavailable_fill,
                         )
                 if not isinstance(loss, Tensor) or loss.ndim != 0:
                     raise ValueError("Objective must return a scalar tensor")
@@ -317,12 +326,14 @@ def _loss(
     *,
     step=None,
     availability=None,
+    unavailable_fill="zeros",
 ):
     """Build a denoising batch and score ``objective``.
 
     ``mask`` is the loss/target set. With ``availability``, conditioning uses
-    only ``availability & ~mask``; unavailable entries are zeroed in both the
-    observed plane and the noisy channel (no dense-GT leakage).
+    only ``availability & ~mask``; unavailable entries are zeroed in the
+    observed plane and, in the noisy channel, hold zeros or scaled noise
+    (``unavailable_fill``). Neither choice reads a dense value.
     """
     steps = (
         torch.randint(len(alpha_bar), (len(target),), generator=rng, device="cpu")
@@ -345,10 +356,13 @@ def _loss(
         hidden = ~conditioning
         observed = torch.where(conditioning, target, torch.zeros_like(target))
         noised = alpha.sqrt() * target + (1 - alpha).sqrt() * noise
+        unavailable = (
+            (1 - alpha).sqrt() * noise
+            if unavailable_fill == "noise"
+            else torch.zeros_like(target)
+        )
         noisy = torch.where(
-            mask,
-            noised,
-            torch.where(conditioning, target, torch.zeros_like(target)),
+            mask, noised, torch.where(conditioning, target, unavailable)
         )
     prediction = model(noisy, steps, observed=observed, mask=hidden, dt=dt)
     batch = DenoisingBatch(

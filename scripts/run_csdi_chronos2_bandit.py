@@ -110,6 +110,7 @@ from densiffusion.fx import (
     load_multivariate_dataset,
     to_chronos_frame,
 )
+from densiffusion.grouped_sampling import GroupedDDPMSampler
 from densiffusion.metrics import crps
 from densiffusion.samplers import DDPMSampler
 from densiffusion.ssl_masks import gap_lengths
@@ -589,6 +590,7 @@ def run(args) -> dict:
         validation_steps=args.validation_steps,
         validation_interval=args.validation_interval,
         device=args.device,
+        unavailable_fill=args.unavailable_fill,
     )
     model = selfsup.build_imputer(n_channels, args)
     checkpoint = args.output / (
@@ -620,7 +622,16 @@ def run(args) -> dict:
         )
         write_checkpoint_meta(checkpoint, fingerprint)
 
-    sampler = DDPMSampler(model, replace(config, batch_size=args.sample_batch_size))
+    sample_config = replace(config, batch_size=args.sample_batch_size)
+    if args.sampling_groups > 1:
+        sampler = GroupedDDPMSampler(
+            model,
+            sample_config,
+            groups=args.sampling_groups,
+            group_below=args.sampling_group_below,
+        )
+    else:
+        sampler = DDPMSampler(model, sample_config)
     if args.impute_only:
         results = score_imputation(
             args,
@@ -843,6 +854,8 @@ CHECKPOINT_IGNORED_ARGS = frozenset(
         "device",
         "n_samples",
         "sample_batch_size",
+        "sampling_groups",
+        "sampling_group_below",
         "impute_stride",
         "impute_only",
         "allow_stale_checkpoint",
@@ -1500,6 +1513,35 @@ def even_mix_menu(args) -> tuple:
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(
         description=__doc__.splitlines()[0], add_help=False
+    )
+    parser.add_argument(
+        "--sampling-groups",
+        type=int,
+        default=1,
+        help=(
+            "Fill the missing cells in this many groups of gaps, showing the "
+            "other missing cells as training showed them "
+            "(docs/optimal_masking.md). 1 samples every missing cell at once."
+        ),
+    )
+    parser.add_argument(
+        "--sampling-group-below",
+        type=int,
+        default=None,
+        help=(
+            "With --sampling-groups: group only at diffusion steps below this "
+            "index and run the steps above it once for all missing cells, "
+            "which costs less. Default: group at every step."
+        ),
+    )
+    parser.add_argument(
+        "--unavailable-fill",
+        choices=("zeros", "noise"),
+        default="zeros",
+        help=(
+            "Noisy-plane input at cells with no value during training. 'noise' "
+            "matches what the sampler shows the model (docs/optimal_masking.md)."
+        ),
     )
     parser.add_argument(
         "--mask-strategy",
