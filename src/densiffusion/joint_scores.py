@@ -175,8 +175,10 @@ def joint_scores(draws: Array, target: Array, cells: Mask, labels: Array) -> dic
       predict, the draws under-state how much the two cells move together.
     - ``correlation_*``: mean correlation, over the draws, of the two cells.
 
-    ``totals`` holds the energy score and the cross and within variogram sums
-    of every window, for :func:`compare_scores`.
+    ``totals`` holds, for every window, the energy score and the cross and
+    within variogram sums (for :func:`compare_scores`), and for each kind of
+    pair the number of pairs and the summed ``same_side`` readings (for
+    :func:`same_side_gap`).
     """
     draws, target, cells = _checked(draws, target, cells)
     labels = np.asarray(labels)
@@ -186,6 +188,9 @@ def joint_scores(draws: Array, target: Array, cells: Mask, labels: Array) -> dic
     kinds = ("cross", "within", "same_time", "same_time_cross")
     measures = ("variogram", "same_side_predicted", "same_side_realised")
     totals = {name: [] for name in ("energy", "variogram_cross", "variogram_within")}
+    for kind in kinds:
+        for name in ("pairs", "same_side_predicted", "same_side_realised"):
+            totals[f"{name}_{kind}"] = []
     pairs = dict.fromkeys(kinds, 0)
     correlated = dict.fromkeys(kinds, 0)
     sums = {
@@ -241,8 +246,12 @@ def joint_scores(draws: Array, target: Array, cells: Mask, labels: Array) -> dic
         for kind in kinds:
             chosen = which[kind]
             pairs[kind] += int(chosen.sum())
+            totals[f"pairs_{kind}"].append(int(chosen.sum()))
             for name in measures:
-                sums[f"{name}_{kind}"] += float(values[name][chosen].sum())
+                total = float(values[name][chosen].sum())
+                sums[f"{name}_{kind}"] += total
+                if name != "variogram":
+                    totals[f"{name}_{kind}"].append(total)
             correlated[kind] += int((chosen & both_vary).sum())
             sums[f"correlation_{kind}"] += float(correlation[chosen & both_vary].sum())
         for kind in ("cross", "within"):
@@ -263,6 +272,55 @@ def joint_scores(draws: Array, target: Array, cells: Mask, labels: Array) -> dic
         )
     out["totals"] = totals
     return out
+
+
+def same_side_gap(scores: dict, kind: str, other: dict | None = None) -> dict:
+    """How far the truth's share of same-side pairs lies above the draws' share.
+
+    ``scores`` is a result of :func:`joint_scores` or :func:`score_draws` and
+    ``kind`` one of its kinds of pairs. ``gap`` is ``same_side_realised`` minus
+    ``same_side_predicted``. It is zero for draws that move together as the
+    truth does and positive for draws that are too independent of each other
+    (one half for the two cells of the module's example, drawn apart). An
+    error common to both cells raises it too, so it is read next to the same
+    gap of another sampler: with ``other``, the result is the gap of ``other``
+    minus that of ``scores``, on the same pairs.
+
+    The standard error treats windows as independent draws of the ratio of
+    two sums (the pairs of one window share cells and are not independent).
+    """
+
+    def sums(result: dict) -> tuple[np.ndarray, np.ndarray]:
+        totals = result["totals"]
+        count = np.asarray(totals[f"pairs_{kind}"], dtype=np.float64)
+        excess = np.asarray(
+            totals[f"same_side_realised_{kind}"], dtype=np.float64
+        ) - np.asarray(totals[f"same_side_predicted_{kind}"], dtype=np.float64)
+        return count, excess
+
+    count, excess = sums(scores)
+    if other is not None:
+        other_count, other_excess = sums(other)
+        if not np.array_equal(count, other_count):
+            raise ValueError("the two results are not on the same pairs")
+        excess = other_excess - excess
+    used = count > 0
+    windows = int(used.sum())
+    if windows == 0:
+        raise ValueError(f"no pair of kind {kind}")
+    gap = float(excess.sum() / count.sum())
+    residual = (excess - gap * count)[used]
+    error = (
+        float(np.sqrt(windows / (windows - 1) * np.sum(residual**2)) / count.sum())
+        if windows > 1
+        else float("nan")
+    )
+    return {
+        "gap": gap,
+        "standard_error": error,
+        "n_windows": windows,
+        "n_pairs": int(count.sum()),
+    }
 
 
 def shuffle_groups(draws: Array, labels: Array, rng: np.random.Generator) -> Array:

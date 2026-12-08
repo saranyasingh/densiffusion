@@ -624,6 +624,31 @@ def ssl_impute_scores(
     }
 
 
+def save_draws(path: Path, lab: Lab, one_shot: dict, grouped: dict) -> None:
+    """Write the draws of both samplers, so that they can be scored again.
+
+    The file holds the draws at the missing cells of every window (normalised
+    values, zero elsewhere), the group of every cell, the scored cells, and
+    the dense truth at the missing cells. The truth is there for scoring.
+    """
+    missing = ~one_shot["availability"]
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.parent / f".{path.stem}.tmp.npz"
+    tmp.unlink(missing_ok=True)
+    np.savez_compressed(
+        tmp,
+        one_shot=np.where(missing[:, None], one_shot["draws"], 0).astype(np.float32),
+        grouped=np.where(missing[:, None], grouped["draws"], 0).astype(np.float32),
+        labels=np.asarray(grouped["labels"]).astype(np.int8),
+        truth=np.where(missing, one_shot["truth"], 0).astype(np.float32),
+        cells=one_shot["cells"],
+        availability=one_shot["availability"],
+        scale=np.asarray(lab.scale, dtype=np.float64),
+        shift=np.asarray(lab.shift, dtype=np.float64),
+    )
+    tmp.replace(path)
+
+
 def joint_report(lab: Lab, one_shot: dict, grouped: dict, args) -> dict:
     """The CSDI paper's metrics and the joint checks, for both samplers.
 
@@ -781,11 +806,19 @@ def main() -> None:
         help="with --groups: also score both samplers with the metrics of the "
         "CSDI paper (CRPS, CRPS-sum, MAE, RMSE, MSE) and with joint checks",
     )
+    parser.add_argument(
+        "--save-draws",
+        type=Path,
+        default=None,
+        help="with --joint: write the draws of both samplers to this .npz",
+    )
     args = parser.parse_args()
     if args.joint and (args.groups <= 1 or args.proxy_only):
         parser.error(
             "--joint compares the two samplers: give --groups, no --proxy-only"
         )
+    if args.save_draws is not None and not args.joint:
+        parser.error("--save-draws needs --joint")
 
     torch.set_num_threads(args.threads)
     torch.manual_seed(args.seed)
@@ -871,6 +904,8 @@ def main() -> None:
             )
         if args.joint:
             results[f"{split}_joint"] = joint_report(lab, kept_one, kept_grouped, args)
+        if args.save_draws is not None:
+            save_draws(args.save_draws, lab, kept_one, kept_grouped)
         summary = {k: results[split][k] for k in ("crps", "mae", "linear_mae")}
     results["eval_seconds"] = time.time() - started
     text = json.dumps(results, indent=1)

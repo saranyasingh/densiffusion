@@ -9,6 +9,7 @@ from densiffusion.joint_scores import (  # noqa: E402
     joint_scores,
     paper_scores,
     quantile_crps,
+    same_side_gap,
     score_draws,
     shuffle_groups,
 )
@@ -195,6 +196,51 @@ def test_same_side_reads_one_half_when_nothing_is_related():
         assert abs(scores[f"correlation_{kind}"]) < 0.02
     assert scores["pairs_cross"] + scores["pairs_within"] == 40 * (24 * 23 // 2)
     assert scores["pairs_same_time"] == 40 * 6 * (4 * 3 // 2)
+
+
+def test_same_side_gap_is_the_excess_of_the_truth_over_the_draws():
+    together, apart, target, cells, labels = _two_cells()
+    good = score_draws(together, target, cells, labels)
+    bad = score_draws(apart, target, cells, labels)
+    # Unrelated draws say one half where the truth is on one side every time.
+    assert same_side_gap(good, "cross") == {
+        "gap": 0.0,
+        "standard_error": 0.0,
+        "n_windows": 2,
+        "n_pairs": 2,
+    }
+    assert same_side_gap(bad, "cross")["gap"] == pytest.approx(0.5)
+    assert same_side_gap(bad, "same_time_cross")["gap"] == pytest.approx(0.5)
+    between = same_side_gap(good, "cross", bad)
+    assert between["gap"] == pytest.approx(0.5) and between["n_pairs"] == 2
+    with pytest.raises(ValueError, match="no pair of kind within"):
+        same_side_gap(good, "within")
+
+    # The pooled gap and the error of a ratio of two sums over windows.
+    samples, target, cells, labels = _random_problem(seed=8, windows=30)
+    scores = joint_scores(samples, target, cells, labels)
+    for kind in ("cross", "within", "same_time", "same_time_cross"):
+        result = same_side_gap(scores, kind)
+        assert result["gap"] == pytest.approx(
+            scores[f"same_side_realised_{kind}"] - scores[f"same_side_predicted_{kind}"]
+        )
+        assert result["n_pairs"] == scores[f"pairs_{kind}"]
+        count = np.array(scores["totals"][f"pairs_{kind}"], dtype=float)
+        excess = np.array(scores["totals"][f"same_side_realised_{kind}"]) - np.array(
+            scores["totals"][f"same_side_predicted_{kind}"]
+        )
+        used = count > 0
+        spread = np.sum((excess - result["gap"] * count)[used] ** 2)
+        expected = np.sqrt(used.sum() / (used.sum() - 1) * spread) / count.sum()
+        assert result["standard_error"] == pytest.approx(expected)
+        # Nothing is related here, so the gap is within its error of zero.
+        assert abs(result["gap"]) < 4 * result["standard_error"]
+
+    # A sampler against itself has no difference; other pairs are refused.
+    assert same_side_gap(scores, "cross", scores)["gap"] == 0.0
+    other = joint_scores(samples, target, cells, np.roll(labels, 1, axis=1))
+    with pytest.raises(ValueError, match="not on the same pairs"):
+        same_side_gap(scores, "cross", other)
 
 
 def test_compare_scores_gives_the_change_of_each_score():
