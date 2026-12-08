@@ -15,7 +15,7 @@ reviewed it. Treat every claim as unchecked until you have checked it.
 | Item | State |
 | --- | --- |
 | Branch | `claude/optimal-masking`. It starts from `55adee5`, the tip of `earn/forecast-suite-v2`. `git log 55adee5..HEAD` lists the commits of this work. |
-| Pushed | **No.** `git push` is refused with HTTP 403: the session has no write access to the repository on GitHub. Until someone pushes it, the branch exists only in that session's container. |
+| Pushed | Yes. The branch is on GitHub as `claude/optimal-masking`. No pull request has been opened. |
 | Tests | The whole suite passes: 438 passed, 2 skipped. |
 | Lint | `ruff check .` reports 31 findings and `ruff format --check .` 16 files. All of them are in the base commit `55adee5` already, with the same list; this branch adds none, and no line it adds is among those the formatter would change. So the two lint steps of CI fail on this branch as they do on its base. They were left alone: they are in files and lines this work did not write. |
 | Defaults | Unchanged. Both new switches are off unless asked for (`--sampling-groups 1`, `--unavailable-fill zeros`). |
