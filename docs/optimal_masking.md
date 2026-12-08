@@ -48,13 +48,14 @@ checkpoint, and compare the scores on the hidden cells. No dense value is
 read. The comparison is exact for a thinned copy of the task and has a
 standard error (Proposition 6). The suite already computes the score, as
 `ssl_all_csdi_crps`. On electricity it falls by 5% to 33% with grouped
-sampling in 9 of 9 checkpoint comparisons, where the true score falls by 8%
-to 31%. On traffic it does not move for the three models whose true score
-does not move (-0.4% ± 1.3, +1.1% ± 1.2, -0.4% ± 1.2), and it reads -2.5% ±
-1.3 for the fourth. Two conditions matter. The hidden cells have to be drawn
-from the gap pattern: drawn from the training mix they gave the wrong sign
-for 2 of 7 models. And the check needs the whole series: on the validation
-split alone its error is 2.5 to 5.3 points.
+sampling in 9 of 9 checkpoint comparisons, each time by more than four
+standard errors, where the true score falls by 8% to 31%. On traffic it does
+not move for the three models whose true score does not move (-0.4% ± 1.3,
++1.1% ± 1.2, -0.4% ± 1.2), and it reads -2.5% ± 1.3 for the fourth. Two
+conditions matter. The hidden cells have to be drawn from the gap pattern:
+drawn from the training mix they gave the wrong sign for 2 of 7 models. And
+the check needs the whole series: on the validation split alone its error is
+2.5 to 5.3 points.
 
 **What it costs (section 2.5).** Three sampling passes for a draw. For
 noise-fill models, grouping only at the low-noise steps
@@ -107,10 +108,12 @@ vacuous at this data length).
 
 1. Choose the sampler per data set with the check of section 2.8: run the
    imputation from one checkpoint with `--sampling-groups 1` and with
-   `--sampling-groups 3`, and use grouped sampling if `ssl_all_csdi_crps` is
-   more than 2% lower. No retraining is needed. On the electricity benchmark
-   that is grouped sampling. On traffic the lab's version of the check keeps
-   one-shot sampling for all four models.
+   `--sampling-groups 3`, and use grouped sampling if it lowers
+   `ssl_all_csdi_crps` by more than two standard errors
+   (`scripts/compare_samplers.py` prints the change and its error from the
+   two runs). No retraining is needed. On the electricity benchmark that is
+   grouped sampling. On traffic the lab's version of the check keeps one-shot
+   sampling for all four models.
 2. Consider training with `--unavailable-fill noise`: better in 8 of 10
    paired seeds, 4% and 6% worse in the other two. For those models
    `--sampling-groups 3 --sampling-group-below 30` is the cheaper sampler.
@@ -660,24 +663,28 @@ needed.
 20% to 25% of the observed cells of the whole series with shifted copies of
 its own gaps (18,002 to 22,112 cells, depending on the seed) and scores them.
 The same checkpoint sampled twice, eight channels, four draws (section 5.6);
-the true change is that of `base_all_csdi_crps`, which reads the dense series:
+the true change is that of `base_all_csdi_crps`, which reads the dense series.
+`scripts/compare_samplers.py` computes both changes and their paired standard
+errors (in points, over blocks of 72 hours) from the `imputed.npz` files that
+the two runs save:
 
 | Checkpoint | Groups at | Held-out, one-shot | Held-out, grouped | Held-out change | True change |
 | --- | --- | ---: | ---: | ---: | ---: |
-| Current inputs, seed 0 | every step | 0.2777 | 0.2312 | -16.7% | -14.0% |
-| Current inputs, seed 1 | every step | 0.3649 | 0.2444 | -33.0% | -30.6% |
-| Current inputs, seed 2 | every step | 0.2281 | 0.2092 | -8.3% | -9.6% |
-| Noise fill, seed 0 | every step | 0.2295 | 0.2172 | -5.4% | -7.9% |
-| Noise fill, seed 1 | every step | 0.2364 | 0.2222 | -6.0% | -9.0% |
-| Noise fill, seed 2 | every step | 0.2282 | 0.2141 | -6.2% | -10.7% |
-| Noise fill, seed 0 | below step 30 | 0.2295 | 0.2164 | -5.7% | -7.9% |
-| Noise fill, seed 1 | below step 30 | 0.2364 | 0.2218 | -6.2% | -8.6% |
-| Noise fill, seed 2 | below step 30 | 0.2282 | 0.2145 | -6.0% | -8.9% |
+| Current inputs, seed 0 | every step | 0.2777 | 0.2312 | -16.7% ± 1.3 | -14.0% ± 1.1 |
+| Current inputs, seed 1 | every step | 0.3649 | 0.2444 | -33.0% ± 1.7 | -30.6% ± 1.7 |
+| Current inputs, seed 2 | every step | 0.2281 | 0.2092 | -8.3% ± 1.4 | -9.6% ± 1.1 |
+| Noise fill, seed 0 | every step | 0.2295 | 0.2172 | -5.4% ± 1.0 | -7.9% ± 0.9 |
+| Noise fill, seed 1 | every step | 0.2364 | 0.2222 | -6.0% ± 1.1 | -9.0% ± 0.9 |
+| Noise fill, seed 2 | every step | 0.2282 | 0.2141 | -6.2% ± 1.3 | -10.7% ± 1.3 |
+| Noise fill, seed 0 | below step 30 | 0.2295 | 0.2164 | -5.7% ± 1.0 | -7.9% ± 0.8 |
+| Noise fill, seed 1 | below step 30 | 0.2364 | 0.2218 | -6.2% ± 1.0 | -8.6% ± 0.8 |
+| Noise fill, seed 2 | below step 30 | 0.2282 | 0.2145 | -6.0% ± 1.3 | -8.9% ± 1.0 |
 
 The held-out change has the sign of the true change in 9 of 9 rows and gives
 the same decision at the 2% threshold in 9. It is within 4.5 points of the
 true change everywhere and understates the gain of the noise-fill checkpoints
-by 2.1 to 4.5 points.
+by 2.1 to 4.5 points. Every held-out change is 4.5 to 19.5 standard errors
+below zero.
 
 **The lab, on both data sets.** `--ssl-sampled` does the same on the
 validation split (the 15% of the series before the test split), with the
@@ -730,10 +737,11 @@ The electricity runs are dense-free only and take every other window:
 - **Use the whole series.** On the 54 validation windows the paired standard
   error of Proposition 6 (c) is 2.5 to 5.3 points (recorded for 6 of the
   models). That is enough for the current-input models and not for the
-  noise-fill models, whose held-out change of -8.1% to -3.1% is 0.8 to 3.3
-  standard errors from zero. The check needs no dense value, so nothing
-  confines it to the validation split. The suite's `ssl_all_csdi_crps` already
-  covers the whole series, and `--whole-series` does the same in the lab.
+  noise-fill models: where the error was recorded, their held-out change of
+  -8.1% to -3.1% is 0.8 to 3.3 standard errors from zero. The check needs no
+  dense value, so nothing confines it to the validation split. The suite's
+  `ssl_all_csdi_crps` already covers the whole series, and `--whole-series`
+  does the same in the lab.
 - **The check and the dense series agree on both data sets.** Electricity, the
   two noise-fill models with the smallest true gain: the held-out change is
   -5.1% ± 1.8 and -5.7% ± 2.1, which is 2.8 and 2.7 standard errors below
@@ -770,15 +778,15 @@ Inside and outside the stretch of the series that the network was trained on:
   stretch are the safer ones to read.
 - **The rule.** From one checkpoint, sample held-out observed cells of the
   whole series with both samplers, hidden with the gap pattern. Take grouped
-  sampling when it lowers the held-out score by more than two standard errors;
-  in the suite, which prints no standard error, by more than the 2% of the
-  team rule. Otherwise keep one-shot sampling, which is cheaper. On the runs
-  above the rule takes grouped sampling in 9 of 9 checkpoint comparisons of
-  the suite on electricity and in 2 of 2 lab models there, and keeps one-shot
-  sampling for 4 of the 4 traffic models. The dense series supports the choice
-  on electricity every time. On traffic it shows no change for 3 models and,
-  for the other, a gain that does not pay for three sampling passes (+0.6% at
-  equal cost and 16 draws, section 2.7).
+  sampling when it lowers the held-out score by more than two standard errors
+  (`scripts/compare_samplers.py` prints the change and the error for two runs
+  of the suite; the lab prints them itself). Otherwise keep one-shot sampling,
+  which is cheaper. On the runs above the rule takes grouped sampling in 9 of
+  9 checkpoint comparisons of the suite on electricity and in 2 of 2 lab
+  models there, and keeps one-shot sampling for 4 of the 4 traffic models. The
+  dense series supports the choice on electricity every time. On traffic it
+  shows no change for 3 models and, for the other, a gain that does not pay
+  for three sampling passes (+0.6% at equal cost and 16 draws, section 2.7).
 
 ## 3. What "optimal masking" means when the training data are sparse
 
@@ -1319,7 +1327,8 @@ that none exists.
 
 Statements and their checks:
 
-    uv run pytest tests/test_mask_design.py tests/test_grouped_sampling.py
+    uv run pytest tests/test_mask_design.py tests/test_grouped_sampling.py \
+        tests/test_compare_samplers.py
     uv run python scripts/gaussian_mask_efficiency.py --kernel laplace
     uv run python scripts/gaussian_mask_efficiency.py --kernel toeplitz --run 9 --gap 4 --masks 120
     uv run python scripts/kappa_proxy_check.py --scale 16
@@ -1352,13 +1361,19 @@ The suite runner with the fixes. Both switches are off by default, and
         --mask-strategy even_mix --block-length 13 --observe-length 12 \
         --sampling-groups 3 --allow-stale-checkpoint --output outputs/even_mix_grouped
 
-Which of the two samplers to use is decided without dense data (section 2.8):
-compare `ssl_all_csdi_crps` in the `results.json` of a run with
-`--sampling-groups 1` and of a run with `--sampling-groups 3` from the same
-checkpoint. The lab does both in one run and adds the standard error
-(`ssl_sampled_all_change` in the output, computed from observed values only;
-`--save-model` in the lab run above writes the checkpoint, and `--proxy-only`
-skips the sampled scores against the dense series):
+Which of the two samplers to use is decided without dense data (section 2.8).
+Run the suite from one checkpoint with `--sampling-groups 1` and with
+`--sampling-groups 3`. The held-out score is `ssl_all_csdi_crps` in each
+`results.json`, and this prints its change with the standard error from the
+two `imputed.npz` files (`--dense` adds the comparison against the dense
+series, for a benchmark):
+
+    uv run python scripts/compare_samplers.py outputs/one_shot outputs/grouped
+
+The lab does both samplers in one run (`ssl_sampled_all_change` in the output,
+computed from observed values only; `--save-model` in the lab run above writes
+the checkpoint, and `--proxy-only` skips the sampled scores against the dense
+series):
 
     uv run python scripts/run_mask_design_lab.py --data data/electricity.npz \
         --policy even_mix --fill noise --seed 0 \

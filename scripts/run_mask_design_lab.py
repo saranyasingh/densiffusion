@@ -34,7 +34,11 @@ from densiffusion.fx import (
     linear_fill,
     load_multivariate_dataset,
 )
-from densiffusion.grouped_sampling import GroupedDDPMSampler, paired_score_change
+from densiffusion.grouped_sampling import (
+    GroupedDDPMSampler,
+    paired_score_change,
+    window_score_totals,
+)
 from densiffusion.mask_design import (
     fit_mask_design,
     positivity_audit,
@@ -447,13 +451,7 @@ def sample_missing(model, config, availability, truth, args, groups: int) -> np.
 
 def window_crps(draws: np.ndarray, truth: np.ndarray, cells: np.ndarray) -> list:
     """Per-window CRPS totals over ``cells`` (the formula of ``metrics.crps``)."""
-    errors = np.sort(draws - truth[:, None], axis=1)
-    count = draws.shape[1]
-    weights = (2 * np.arange(1, count + 1) - count - 1) / count**2
-    scores = np.abs(errors).mean(axis=1) - np.sum(
-        errors * weights[None, :, None, None], axis=1
-    )
-    return np.where(cells, scores, 0.0).sum(axis=(1, 2)).tolist()
+    return window_score_totals(draws, truth, cells).tolist()
 
 
 def paired_change(first: dict, second: dict) -> dict:

@@ -57,6 +57,29 @@ def group_labels(
     return by_start[np.arange(batch)[:, None, None], np.maximum(run_start, 0)]
 
 
+def window_score_totals(draws: Array, target: Array, cells: Mask) -> np.ndarray:
+    """CRPS of an ensemble of draws, summed over ``cells`` in each window.
+
+    ``draws`` is ``(windows, draws, time, channels)`` and ``target`` and
+    ``cells`` are ``(windows, time, channels)``. The score of a cell is the one
+    :func:`densiffusion.metrics.crps` averages. ``target`` is read at the
+    cells of ``cells`` only, so scoring held-out observed cells never touches
+    a value that was not observed.
+    """
+    cells = np.asarray(cells, dtype=bool)
+    target = np.where(cells, np.asarray(target, dtype=np.float64), 0.0)
+    draws = np.asarray(draws, dtype=np.float64)
+    if draws.ndim != 4 or target.shape != (draws.shape[0], *draws.shape[2:]):
+        raise ValueError("draws must be (windows, draws, time, channels)")
+    errors = np.sort(draws - target[:, None], axis=1)
+    count = draws.shape[1]
+    weights = (2 * np.arange(1, count + 1) - count - 1) / count**2
+    scores = np.abs(errors).mean(axis=1) - np.sum(
+        errors * weights[None, :, None, None], axis=1
+    )
+    return np.where(cells, scores, 0.0).sum(axis=(1, 2))
+
+
 def paired_score_change(first: Array, second: Array) -> dict[str, float]:
     """Relative change of ``second`` against ``first``, with a standard error.
 
