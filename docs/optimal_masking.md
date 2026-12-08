@@ -8,11 +8,14 @@ the sparse data. The dense series is used for scoring and nowhere else.
 
 ## Summary
 
-**What is new: grouped sampling (section 2.3).** It fills the missing cells
-in three groups and shows the network the other missing cells the way
-training showed natural gaps. Nothing is retrained. On the electricity
-benchmark, with the same checkpoint and the same number of draws, against
-sampling all missing cells at once:
+**What is proposed: grouped sampling (section 2.3).** It fills the missing
+cells in three groups and shows the network the other missing cells the way
+training showed natural gaps. Nothing is retrained. The mechanism is known
+from multi-view image generation (CAT3D, which also uses the name; section
+6). Its use for an imputer trained on sparse data, the reason for it
+(Proposition 5) and the test for it (section 2.8) are what this note adds. On
+the electricity benchmark with CSDI, with the same checkpoint and the same
+number of draws, against sampling all missing cells at once:
 
 - Small lab model, even mix trained with CSDI's own fill: CRPS lower in 5 of
   5 seeds, by 4.5% to 16.4%. That meets the team rule (at least 2% in every
@@ -41,6 +44,22 @@ sampling changes CRPS by -0.6% ± 1.2, -0.5% ± 1.3, +0.3% ± 1.3 and -3.3% ±
 of one-shot sampling. The noise fill makes no difference there either. The
 gain is established for the electricity benchmark and not as a general
 property of the method. Why the two data sets differ is not established.
+Section 2.9 has one measurement on it: the traffic models read the other
+missing cells too, but the sampler's own state there does not hurt them.
+
+**Other architectures (section 2.9).** On the same electricity setup, grouped
+sampling lowers CRPS for PriSTI in 6 of 6 models, by 8.5% to 23.6%, and for
+SSSD in 4 of 4, by 10.7% to 17.4%. It does nothing for TimeAutoDiff: six
+models between -3.6% and +2.1%, none two standard errors from zero. A
+measurement says why. TimeAutoDiff's fill of a cell does not depend on what
+the other missing cells hold: at most 1.1% of a change there reaches it, so
+the two samplers are the same computation for it. CSDI, PriSTI and SSSD do
+read those cells, and their fills get worse the more wrong the content there
+is. In one-shot sampling that content is the sampler's own output: shown a
+noised draw of its own at those cells, CSDI loses 84% to 104% of what it loses
+in one shot. The check of section 2.8 is right for 5 of the 6 models it was
+run on: it keeps one-shot sampling for TimeAutoDiff and passes over one real
+gain.
 
 **How to choose without dense data (section 2.8).** Hide some observed cells
 in gaps shaped like the real ones, fill them with both samplers from the same
@@ -113,7 +132,10 @@ vacuous at this data length).
    (`scripts/compare_samplers.py` prints the change and its error from the
    two runs). No retraining is needed. On the electricity benchmark that is
    grouped sampling. On traffic the lab's version of the check keeps one-shot
-   sampling for all four models.
+   sampling for all four models. The check errs towards the cheaper sampler:
+   among the other architectures of section 2.9 it passes over a gain that
+   is real. A change that is negative and short of two standard errors
+   leaves the question open.
 2. Consider training with `--unavailable-fill noise`: better in 8 of 10
    paired seeds, 4% and 6% worse in the other two. For those models
    `--sampling-groups 3 --sampling-group-below 30` is the cheaper sampler.
@@ -361,21 +383,23 @@ each conditioned on the ones already filled, would restore that dependence by
 the chain rule. It was not implemented, because every pass after the first
 would condition on sampled values, in a window denser than any in training.
 
-**Grouping only where the mismatch is.** With the noise fill, Proposition
-5(a) puts what is left of the mismatch at the low-noise steps. `group_below=t`
-(`--sampling-group-below t` in the runner, `--group-below t` in the lab) runs
-the steps above `t` once for all missing cells, as one-shot sampling does,
-and groups only below `t`, inside one reverse pass: at a grouped step the
-denoiser is called once per group and every cell takes the prediction of the
-call that showed its own group. A draw then costs `(T - t) + K t` denoiser
-calls instead of `K T`: with `T = 50` and `K = 3`, 2.2 passes for `t = 30`
-and 1.8 for `t = 20`. If the network is right at the steps above `t`, where
-(a) says the one-shot input is closest to the training law, the state at step
-`t` has the right law for every group, and each group continues from there
-with its own conditional law. The per-cell laws are then exact under the
-assumption of (b), and the exact-denoiser test covers this variant too. It is
-meant for noise-fill models. A zero-fill model has the mismatch at every
-step.
+**Grouping only where the mismatch is.** With the noise fill, Proposition 5(a)
+puts what is left of the mismatch at the low-noise steps: there the state at
+the other missing cells carries content, and in training those cells carried
+none. `group_below=t` (`--sampling-group-below t` in the runner,
+`--group-below t` in the lab) runs the steps above `t` once for all missing
+cells, as one-shot sampling does, and groups only below `t`, inside one
+reverse pass: at a grouped step the denoiser is called once per group and
+every cell takes the prediction of the call that showed its own group. A draw
+then costs `(T - t) + K t` denoiser calls instead of `K T`: with `T = 50` and
+`K = 3`, 2.2 passes for `t = 30` and 1.8 for `t = 20`. If the network is right
+at the steps above `t`, where (a) says the one-shot input is closest to the
+training law, the state at step `t` has the right law for every group, and
+each group continues from there with its own conditional law. The per-cell
+laws are then exact under the assumption of (b), and the exact-denoiser test
+covers this variant too. It is meant for noise-fill models. A zero-fill model
+has the mismatch at every step. Section 2.9 measures what the content at the
+other missing cells does to a trained network.
 
 The usual way to reduce the shift of Ye & Chen is to move the training masks
 towards the test pattern, which is what the arms, the bandit and section 3
@@ -384,8 +408,9 @@ pieces that already lie inside the training distribution.
 
 Whether the pieces are filled better than the whole is an empirical matter,
 because the network is not exact. They are on the electricity benchmark
-(sections 2.4 to 2.6). They are not on a second data set (section 2.7).
-Section 2.8 gives a check that decides it from the sparse series alone.
+(sections 2.4 to 2.6), for three of the four architectures tried there
+(section 2.9). They are not on a second data set (section 2.7). Section 2.8
+gives a check that decides it from the sparse series alone.
 
 ### 2.4 Results
 
@@ -612,9 +637,11 @@ Whole series, four draws:
 - What separates the two data sets is not established. One difference that can
   be read off: the traffic models are less accurate. Their one-shot CRPS is
   42% to 46% of the straight-line error, against 30% to 39% for the noise-fill
-  models on electricity. The gain of sections 2.4 to 2.6 is therefore
-  established for the electricity benchmark and not as a property of the
-  method on any data.
+  models on electricity. Section 2.9 adds one measurement: the traffic models
+  read the other missing cells as the electricity models do, but the
+  sampler's own state at those cells does not make their fills worse. The
+  gain of sections 2.4 to 2.6 is therefore established for the electricity
+  benchmark and not as a property of the method on any data.
 
 ### 2.8 Choosing the sampler without dense data
 
@@ -742,7 +769,7 @@ The electricity runs are dense-free only and take every other window:
   dense value, so nothing confines it to the validation split. The suite's
   `ssl_all_csdi_crps` already covers the whole series, and `--whole-series`
   does the same in the lab.
-- **The check and the dense series agree on both data sets.** Electricity, the
+- **The check against the dense series, on both data sets.** Electricity, the
   two noise-fill models with the smallest true gain: the held-out change is
   -5.1% ± 1.8 and -5.7% ± 2.1, which is 2.8 and 2.7 standard errors below
   zero, against a true change of -4.8% and -5.4% on the test split. Traffic:
@@ -750,7 +777,7 @@ The electricity runs are dense-free only and take every other window:
   +0.3% ± 1.3) nor the held-out change (-0.4% ± 1.3, +1.1% ± 1.2 and -0.4% ±
   1.2) differs from zero. For the other the true change is -3.3% ± 1.3 and the
   held-out change -2.5% ± 1.3: a small gain, which the check sees at 1.9
-  standard errors.
+  standard errors and so does not act on.
 
 Inside and outside the stretch of the series that the network was trained on:
 
@@ -785,8 +812,289 @@ Inside and outside the stretch of the series that the network was trained on:
   9 checkpoint comparisons of the suite on electricity and in 2 of 2 lab
   models there, and keeps one-shot sampling for 4 of the 4 traffic models. The
   dense series supports the choice on electricity every time. On traffic it
-  shows no change for 3 models and, for the other, a gain that does not pay
-  for three sampling passes (+0.6% at equal cost and 16 draws, section 2.7).
+  shows no change for 3 models. For the other it shows a gain of 3.3% ± 1.3
+  at the same number of draws, which the rule passes over and which does not
+  pay for three sampling passes (+0.6% at equal cost and 16 draws, section
+  2.7). Section 2.9 applies the rule to three other architectures and finds
+  its limit: it passes over a gain that is real.
+
+### 2.9 Other architectures
+
+The repository has three more denoisers that train with the same loss and are
+sampled by the same sampler: PriSTI, SSSD and TimeAutoDiff (`--arch` in the
+lab). Each was trained on the electricity setup of section 5.1 (same mask,
+same splits, even mix), with the noise schedule this repository uses for it.
+The same checkpoint was then sampled both ways: three groups at every step,
+eight draws, test split.
+
+| Model | Size | Parameters | Diffusion steps | Training steps |
+| --- | --- | ---: | --- | ---: |
+| CSDI (sections 2.4 and 5) | hidden 32, two layers, four heads | 103,905 | 50, quadratic to 0.5 | 2,000 |
+| PriSTI | width 32, two layers, four heads | 104,257 | 50, quadratic to 0.2 | 2,000 |
+| SSSD | width 32, two blocks | 79,688 | 200, linear to 0.02 | 10,000 |
+| SSSD, wide | width 64, four blocks | 546,568 | 200, linear to 0.02 | 2,000 |
+| TimeAutoDiff | hidden 64, two layers | 406,088 | 100, linear to 0.1 | 2,000 |
+
+The small SSSD needed 10,000 steps. After 2,000 its median fill was worse than
+a straight line (absolute error 0.912 against 0.738), so that model is not in
+the table below; grouped sampling changed its CRPS by -3.7% ± 1.6. The first
+trials of SSSD and TimeAutoDiff used CSDI's schedule by mistake and are not
+shown either (SSSD diverged).
+
+| Model | Fill | Seed | Median error | One-shot | Grouped | Change | Equal cost, 16 draws |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| PriSTI | zero | 0 | 0.453 | 0.3424 | 0.2617 | -23.6% ± 3.1 | -21.8% |
+| PriSTI | zero | 1 | 0.426 | 0.3222 | 0.2727 | -15.4% ± 2.7 | -13.1% |
+| PriSTI | zero | 2 | 0.414 | 0.3119 | 0.2506 | -19.7% ± 3.6 | -17.5% |
+| PriSTI | noise | 0 | 0.346 | 0.2621 | 0.2337 | -10.8% ± 2.6 | -8.1% |
+| PriSTI | noise | 1 | 0.362 | 0.2725 | 0.2414 | -11.4% ± 2.6 | -9.0% |
+| PriSTI | noise | 2 | 0.336 | 0.2532 | 0.2317 | -8.5% ± 2.9 | -5.4% |
+| SSSD | zero | 0 | 0.507 | 0.3821 | 0.3361 | -12.1% ± 1.9 | -9.4% |
+| SSSD | zero | 1 | 0.517 | 0.3890 | 0.3386 | -13.0% ± 2.0 | -10.5% |
+| SSSD | noise | 0 | 0.414 | 0.3156 | 0.2818 | -10.7% ± 1.5 | -8.0% |
+| SSSD | noise | 1 | 0.476 | 0.3605 | 0.2978 | -17.4% ± 2.1 | -15.2% |
+| SSSD, wide | zero | 0 | 0.441 | 0.3337 | 0.3097 | -7.2% ± 2.3 | -4.1% |
+| TimeAutoDiff | zero | 0 | 0.518 | 0.3949 | 0.4032 | +2.1% ± 1.9 | +5.5% |
+| TimeAutoDiff | zero | 1 | 0.454 | 0.3418 | 0.3293 | -3.6% ± 2.0 | -0.5% |
+| TimeAutoDiff | zero | 2 | 0.445 | 0.3330 | 0.3214 | -3.5% ± 3.2 | -0.3% |
+| TimeAutoDiff | noise | 0 | 0.543 | 0.4207 | 0.4260 | +1.3% ± 1.7 | +4.1% |
+| TimeAutoDiff | noise | 1 | 0.429 | 0.3267 | 0.3181 | -2.6% ± 1.9 | +0.3% |
+| TimeAutoDiff | noise | 2 | 0.477 | 0.3630 | 0.3525 | -2.9% ± 2.5 | -0.2% |
+
+("Median error" is the absolute error of the per-cell median of the one-shot
+draws. A straight line through each gap has 0.738; the small CSDI of section
+2.4 has 0.29 to 0.38 with the noise fill and 0.33 to 0.59 with the zero fill.
+The error after ± is the paired standard error over the 54 test windows, in
+points. "Equal cost" gives one-shot sampling three times the draws, as in
+section 2.5.)
+
+- **PriSTI:** CRPS falls in 6 of 6 models: by 23.6%, 15.4% and 19.7% for the
+  zero-fill models, and by 10.8%, 11.4% and 8.5% for the noise-fill models.
+  Every change is larger than 2% and more than two standard errors below zero,
+  so the team rule is met. At equal cost and 16 draws grouped sampling is
+  ahead in 6 of 6, by 5.4% to 21.8%.
+- **SSSD:** CRPS falls in 4 of 4 models: by 12.1% and 13.0% for the zero-fill
+  models, and by 10.7% and 17.4% for the noise-fill models. Every change is
+  larger than 2% and more than two standard errors below zero, so the team
+  rule is met. At equal cost and 16 draws grouped sampling is ahead in 4 of 4,
+  by 8.0% to 15.2%.
+- **The wide SSSD** (one model, trained for 2,000 steps): -7.2% ± 2.3, and
+  -4.1% at equal cost and 16 draws.
+- **TimeAutoDiff:** no change that can be told from zero. The 6 models give
+  +2.1%, -3.6%, -3.5%, +1.3%, -2.6% and -2.9%. None is two standard errors
+  from zero; 4 of the 6 are lower, and the sum of their scores changes by
+  -1.4%. At equal cost and 16 draws grouped sampling is between 0.5% ahead and
+  5.5% behind. It does not pay for its passes here.
+- **The noise fill** (section 2.2) splits the models the same way. In one-shot
+  sampling it lowers CRPS, against the zero-fill model of the same seed, by
+  23.5%, 15.4% and 18.8% for PriSTI and by 17.4% and 7.3% for SSSD. For
+  TimeAutoDiff the change is +6.5%, -4.4% and +9.0%: no direction. What a cell
+  without a value shows in training matters to the first two and not to the
+  third.
+
+**What decides it: what the network does with the other missing cells.** The
+two samplers differ in one thing: what the other missing cells hold while a
+cell is filled. That can be varied directly. The missing cells of the test
+windows were filled group by group, three times with the same random numbers,
+and only the content of the other groups' cells was changed:
+
+- (a) the training fill. This is grouped sampling.
+- (b) their true values, noised to the current level: what an exact one-shot
+  sampler would hold there.
+- (c) the values of the next window, 72 hours later, noised the same way:
+  plausible for the hour of the day, and not true.
+
+(b) and (c) read the dense series, so this is a diagnostic and steers nothing.
+The table gives the mean absolute error of a draw, two draws per window.
+"One-shot" is the same error for one-shot sampling, from the eight-draw runs
+above (other random numbers); there the other missing cells hold the sampler's
+own state. "Share followed" is the share of the difference between the two
+days that turns up in the fill of a cell when the other cells go from (b) to
+(c), although the cell itself is shown neither day (a regression slope over
+the scored cells).
+
+| Model | Fill | Seed | One-shot | (a) fill | (b) true values | (c) another day | Share followed |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| CSDI | zero | 3 | 0.585 | 0.414 | 0.443 | 0.459 | 9.1% |
+| PriSTI | zero | 0 | 0.523 | 0.420 | 0.459 | 0.469 | 6.3% |
+| SSSD | zero | 0 | 0.608 | 0.543 | 0.565 | 0.572 | 5.8% |
+| TimeAutoDiff | zero | 0 | 0.630 | 0.637 | 0.637 | 0.637 | 1.1% |
+| CSDI | noise | 1 | 0.440 | 0.382 | 0.396 | 0.406 | 5.7% |
+| CSDI | noise | 3 | 0.364 | 0.337 | 0.326 | 0.341 | 7.5% |
+| PriSTI | noise | 0 | 0.416 | 0.378 | 0.384 | 0.395 | 6.1% |
+| PriSTI | noise | 1 | 0.428 | 0.387 | 0.397 | 0.408 | 6.0% |
+| SSSD | noise | 0 | 0.497 | 0.445 | 0.462 | 0.469 | 6.6% |
+| TimeAutoDiff | noise | 0 | 0.639 | 0.642 | 0.639 | 0.640 | 0.8% |
+| TimeAutoDiff | noise | 1 | 0.521 | 0.520 | 0.518 | 0.520 | 0.7% |
+
+- **TimeAutoDiff does not use the other missing cells.** Its error is the same
+  in every column to within 1.2%, and at most 1.1% of a change at the other
+  cells reaches the fill of a cell. If the prediction at a group's cells did
+  not depend on the other missing cells at all, the one-shot reverse process
+  would factorise over the groups and the two samplers would give every cell
+  the same law. This denoiser is within about 1% of that, which is why the
+  scores above do not differ. Which part of the architecture is responsible
+  was not isolated. Missing attention is not it: SSSD has none either, and it
+  gains.
+- **CSDI, PriSTI and SSSD use them, and not well.** A change at the other
+  cells reaches the fill (5.7% to 9.1% of it). Against the fill, the true
+  values change the error by -3.4% to +9.2%, another day's values by +1.1% to
+  +11.7%, and the sampler's own state, in one-shot sampling, by +8.0% to
+  +41.5%. The more wrong the content at the other missing cells, the worse the
+  fill of a cell. The true content helps in 1 of the 8 rows, by 3.4% at most;
+  in the others showing nothing is better.
+- **So grouped sampling gains by withholding content the network has not
+  learned to use.** In training only the self-supervised targets hold noised
+  values, about a fifth of a window, and the cells that were never recorded
+  hold the fill (section 2.1). What a network does with noised values at many
+  other cells was never trained. What grouped sampling gives up is the
+  information in those cells, and column (b) says what that is worth to these
+  networks: at most 3.4%, in this table.
+
+**The same question in single denoising steps.** On the test windows the noise
+prediction on the cells of a group was scored twice at the same noise level:
+with the other missing cells holding their true values noised to that level,
+as in (b), and with them holding the training fill, as in (a). The table gives
+the change of the squared error from the first input to the second (negative:
+the grouped input is answered better) at five noise levels, given as the share
+of the model's diffusion steps (4% is step 2 of 50; the noise grows to the
+right). The last column says how far the prediction itself moves between the
+two inputs: the mean squared difference as a share of the mean squared error,
+at the level where that share is largest.
+
+| Model | Fill | Seed | 4% | 20% | 40% | 60% | 80% | Prediction moves by |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| CSDI | zero | 3 | -2% | -8% | -10% | -26% | -43% | 21.1% |
+| CSDI | zero | 4 | -1% | -5% | -6% | -21% | -39% | 15.8% |
+| PriSTI | zero | 0 | -1% | -10% | -12% | -8% | -5% | 14.7% |
+| PriSTI | zero | 1 | -1% | -8% | -11% | -2% | -0% | 18.6% |
+| SSSD | zero | 0 | -1% | -1% | -8% | -15% | -17% | 9.9% |
+| TimeAutoDiff | zero | 0 | -0% | -0% | -0% | -0% | -2% | 2.3% |
+| TimeAutoDiff | zero | 1 | +0% | -0% | -0% | -0% | -1% | 2.4% |
+| CSDI | noise | 1 | -1% | -2% | -4% | -3% | -2% | 7.7% |
+| CSDI | noise | 3 | -1% | +1% | +7% | +6% | -1% | 7.6% |
+| PriSTI | noise | 0 | -1% | -5% | -2% | +4% | +4% | 13.7% |
+| PriSTI | noise | 1 | -1% | -5% | -5% | +9% | +8% | 14.8% |
+| SSSD | noise | 0 | -2% | -6% | -12% | -12% | -11% | 13.6% |
+| TimeAutoDiff | noise | 0 | +0% | +0% | +1% | +1% | +0% | 3.2% |
+| TimeAutoDiff | noise | 1 | +0% | +0% | +1% | +1% | +0% | 4.3% |
+
+- **Zero fill, CSDI, PriSTI and SSSD:** the grouped input is answered better
+  at every level, by up to 43%, 12% and 17%. This is Proposition 5(a) in a
+  measurement: the one-shot input has noised values where training showed
+  zeros, and these networks answer it worse even when every one of those
+  values is exactly right. SSSD shows the same with the noise fill, by up to
+  12%.
+- **Noise fill, CSDI and PriSTI:** no consistent difference, between -5% and
+  +9%. Yet grouped sampling lowers their CRPS by 4.5% to 16.4% (CSDI, section
+  2.4) and by 8.5% to 11.4% (PriSTI). For these models the loss of one-shot
+  sampling does not show in a single step from the right state. It builds up
+  over the pass, from the state the sampler itself puts at the other cells.
+- **TimeAutoDiff:** the same error for both inputs, to within 1.9% at every
+  level and with either fill. Its prediction moves by at most 4.3% of its
+  error, against 7.6% or more for every other model in the table.
+
+**The same at eight draws, in CRPS, for CSDI.** Two more samplers fill group
+by group and show the other missing cells (i) their true values, noised, as in
+(b), or (ii) a finished grouped draw of the same model, noised the same way:
+content of the kind a one-shot sampler holds there, with no information from
+the dense series.
+
+| Model | One-shot | Grouped | (i) True values, noised | (ii) Grouped draw, noised |
+| --- | ---: | ---: | ---: | ---: |
+| CSDI, noise fill, seed 1 | 0.2876 | 0.2404 | 0.2500 | 0.2801 |
+| CSDI, noise fill, seed 3 | 0.2346 | 0.2202 | 0.2105 | 0.2352 |
+| CSDI, zero fill, seed 3 | 0.4178 | 0.2802 | 0.3082 | not run |
+
+With the true values at the other cells the score is close to that of grouped
+sampling and far from that of one-shot sampling. (i) recovers 80% of the gain
+of grouped sampling for the noise-fill model of seed 1, more than all of it
+for that of seed 3 (the one case here where the true content helps, by 4.4%),
+and 80% for the zero-fill model. So noised values at the other missing cells
+do little harm when they are the right ones. One-shot sampling loses because
+they are not: they are the sampler's own. (ii) shows the other half without
+the dense series. With a noised draw of the model's own at the other cells,
+CRPS is 6.8% to 16.6% above grouped sampling for the two noise-fill models,
+which is 84% to 104% of the loss of one-shot sampling. The network takes its
+own output at the other missing cells for information, and that is enough to
+produce the loss. (ii) is not the sequential sampler that section 2.3 leaves
+out, which would show the earlier groups as clean values, but it points the
+same way: a pass that sees finished draws of the other groups does worse than
+one that sees nothing. This also fits what section 2.5 found for the
+noise-fill models: grouping only below step 30 keeps the gain, and above that
+step the state at the other cells is mostly noise, whatever the sampler has
+done.
+
+**The traffic models of section 2.7, where grouped sampling does not gain.**
+The test with (a), (b) and (c) on the small CSDI trained on traffic (3
+checkpoints, two draws; "another day" is again the window 72 hours later).
+Where the one-shot column has two numbers they are two eight-draw runs with
+different random numbers:
+
+| Model | One-shot | (a) fill | (b) true values | (c) another day | Share followed |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| CSDI on traffic, noise fill, seed 0 | 0.541, 0.551 | 0.558 | 0.544 | 0.561 | 4.3% |
+| CSDI on traffic, noise fill, seed 1 | 0.560, 0.551 | 0.540 | 0.524 | 0.542 | 5.3% |
+| CSDI on traffic, zero fill, seed 0 | 0.545 | 0.563 | 0.549 | 0.569 | 5.1% |
+
+This network reads the other missing cells too: 4.3% to 5.3% of a change there
+reaches the fill. But what it finds there does not hurt it in any way that can
+be seen. With the true values the error is -3.0% to -2.5% against the fill
+(they help in 3 of 3 rows here and in 1 of 8 on electricity), with another
+day's values +0.4% to +1.2%, and with the sampler's own state, in one-shot
+sampling, -3.2% to +3.8%, in no one direction. On electricity the same
+architecture is 8.0% to 41.5% worse in one shot than with the fill. So the two
+cases without a gain have different reasons. TimeAutoDiff does not read the
+other missing cells. CSDI on traffic reads them, and its own state there does
+no visible harm, so grouped sampling has nothing to remove and gives up what
+those cells are worth. Why the sampler's own state misleads this architecture
+on electricity and not on traffic was not found. The numbers are weak: the
+traffic test split has 36 windows, two one-shot runs of the same model differ
+by 1.7% to 1.9%, and column (a) has two draws. That grouped sampling does not
+gain on traffic rests on the whole-series scores of section 2.7, not on this
+table.
+
+**The check of section 2.8 on these models.** Seed-0 checkpoints, whole
+series, every other window, four draws, hidden cells drawn with the gap
+pattern. The held-out change reads no dense value. The true change is over the
+missing cells of the same windows and does:
+
+| Model | Windows | Held-out cells | Held-out change | True change | The rule takes | Right? |
+| --- | ---: | ---: | ---: | ---: | --- | --- |
+| PriSTI, zero fill | 183 | 26,459 | -29.2% ± 2.3 | -31.7% ± 1.8 | grouped | yes |
+| PriSTI, noise fill | 183 | 26,459 | -10.1% ± 2.3 | -16.0% ± 1.7 | grouped | yes |
+| SSSD, zero fill | 183 | 26,459 | -12.1% ± 1.8 | -12.0% ± 1.7 | grouped | yes |
+| SSSD, noise fill | 183 | 26,459 | -3.1% ± 2.3 | -12.3% ± 1.6 | one-shot | no: misses a gain |
+| TimeAutoDiff, zero fill | 183 | 26,459 | +0.6% ± 1.3 | +0.5% ± 1.6 | one-shot | yes |
+| TimeAutoDiff, noise fill | 183 | 26,459 | +0.8% ± 1.1 | -1.2% ± 1.3 | one-shot | yes |
+
+The rule takes grouped sampling for both PriSTI models and the zero-fill SSSD
+model, where the true change is -31.7% to -12.0%. It keeps one-shot sampling
+for both TimeAutoDiff models, where the true change is -1.2% to +0.5% and not
+different from zero. It also keeps one-shot sampling for the noise-fill SSSD
+model, and that is a miss: the true change there is -12.3%, and the held-out
+change is -3.1% ± 2.3, of the right sign and less than two standard errors. On
+the thinned task this model gains less than on the real one. Proposition 6
+does not promise otherwise: it makes the comparison exact for the thinned task
+only. The training stretch of section 2.8 is not the reason: the held-out
+change is -4.5% ± 2.9 on the windows inside it and -0.4% ± 3.6 on the rest,
+against a true change of -14.5% ± 2.1 and -8.1% ± 2.1. So the check is right
+for 5 of the 6 models here. Its errors are on the side of the cheaper sampler:
+it has not taken grouped sampling for a model that does not gain, here or in
+section 2.8, and it can pass over a gain that is real. A held-out change that
+is negative and short of two standard errors leaves the question open. It is
+not evidence that grouped sampling does not help.
+
+**Limits of this section.** One data set. Small models, 80,000 to 550,000
+parameters, trained for minutes on a CPU. One to three models for each
+architecture and fill. The lab only: the runner accepts `--imputer pristi`
+together with `--sampling-groups`, and that combination was not run. Grouping
+only at the low-noise steps was not tried on these models; the step 30 of
+section 2.5 belongs to CSDI's schedule. The measurements above say what the
+networks do with the other missing cells and not why TimeAutoDiff differs from
+the other three in this. It was trained as briefly as the others; whether a
+larger or longer-trained TimeAutoDiff starts to use those cells, and then
+gains, is not known.
 
 ## 3. What "optimal masking" means when the training data are sparse
 
@@ -1250,17 +1558,20 @@ the noise-fill checkpoint.
 ### 5.7 Limits
 
 - Two data sets, eight channels each, and the gain appears on one of them
-  (section 2.7). Most runs use a 104,000-parameter model and 2,000 training
-  steps; a few use the suite's architecture at full size and one trains
-  three times as long (section 2.6). The suite's own runs have 20 channels
-  and 200 epochs, and the sizes of the effects will differ there. The check
-  is a paired run of the suite with `--sampling-groups 3` (no retraining
+  (section 2.7). Four architectures on that one: three gain and TimeAutoDiff
+  does not (section 2.9). Most runs use a 104,000-parameter model and 2,000
+  training steps; a few use the suite's architecture at full size and one
+  trains three times as long (section 2.6). The suite's own runs have 20
+  channels and 200 epochs, and the sizes of the effects will differ there. The
+  check is a paired run of the suite with `--sampling-groups 3` (no retraining
   needed) and with `--unavailable-fill noise`. Section 2.8 says how to read
   the first without the dense series.
 - The held-out check of section 2.8 was validated on these two data sets and
   on one family of masks. Proposition 6 makes it exact for a thinned copy of
   the task. It does not prove that the sign of the change carries over to the
-  real task.
+  real task, and the size does not always carry over: for one SSSD model of
+  section 2.9 a true gain of 12.3% shows as 3.1% ± 2.3 on the thinned task,
+  and the rule passes it over.
 - Five paired lab seeds for the noise fill and for grouped sampling, three
   for the chain, one for the other mask policies; three runner seeds for the
   current checkpoints and three for the noise-fill ones. A difference of a
@@ -1275,10 +1586,13 @@ the noise-fill checkpoint.
   Scores per cell and the per-cell median do not see that. A use of single
   draws as whole series would.
 - Proposition 5(b) assumes a network that answers the split queries exactly
-  and can tell fill from noised values. The experiments show that the split
-  queries are answered better than the one-shot query. They do not show that
-  they are answered exactly, and they do not say why the zero-fill models
-  stay behind the noise-fill models under grouped sampling.
+  and can tell fill from noised values. The experiments show that grouped
+  sampling fills better than one-shot sampling for three of four architectures
+  on one data set, and section 2.9 that the difference lies in what the
+  network does with the content of the other missing cells. They do not show
+  that the split queries are answered exactly, they do not say which part of
+  an architecture makes it use that content, and they do not say why the
+  zero-fill models stay behind the noise-fill models under grouped sampling.
 - The numbers for the current benchmark in section 1.2 come from the small
   model. The shares of unlearnable cells are properties of the mask and do
   not depend on any model.
@@ -1298,30 +1612,108 @@ alignment, a seasonal-naive or Chronos-2 forecast, the DR I-Score and a
 sparse-input self-supervised probe; a dense-region training subset; training
 a second round on the model's own imputations (`bootstrap_csdi.py`, images).
 
-New here: the positivity audit and Proposition 1; Proposition 5 and grouped
-sampling, with the variant that groups only at the low-noise steps; the exact
+New here: the positivity audit and Proposition 1; Proposition 5; the exact
 Gaussian comparison of policies, its lower bound and the chain policy that
 attains it; the mask-space density ratios with the mixture and weights
-derived from them; the kappa proxy with its error band. Not new: the noise
-fill, which is what the original CSDI code does, and the held-out comparison
-of section 2.8, which is ordinary validation on hidden observed cells applied
-to the choice of sampler (the suite already computes the score).
+derived from them; the kappa proxy with its error band; grouping only at the
+low-noise steps. Grouped sampling itself is a known sampling idea carried
+over to a new setting: its mechanism is in CAT3D, and its ingredients have
+further precedents, all listed below. Not new: the noise fill, which is what
+the original CSDI code does, and the held-out comparison of section 2.8,
+which is ordinary validation on hidden observed cells applied to the choice
+of sampler (the suite already computes the score).
 
-Closest work found in a short search (not a literature review): "Incomplete
-Data, Complete Dynamics: A Diffusion Approach"
-([arXiv:2509.20098](https://arxiv.org/abs/2509.20098)) also trains a
-diffusion model on incomplete data with a context/query split of the observed
-entries, and also points out that the mask at sampling time is not
-distributed like the context mask in training. As far as the paper was read
-here, its remedy is to average the network's predictions over several random
-subsets of the observed entries at each denoising step, so every pass hides
-some observed entries, and its bound keeps an information-gap term. Grouped
-sampling splits the missing entries instead and keeps every observed entry in
-every pass, which is why Proposition 5(b) has no such term. Two rounds of
-queries (splitting or block-wise sampling of the missing entries, Gibbs-style
-sweeps over blocks, the difference between training and sampling inputs)
-found no paper that splits the missing entries this way; that is not proof
-that none exists.
+**Closest work.** Four rounds of queries and a reading of the papers named
+here. This is not a literature review.
+
+- *The same mechanism, for multi-view images.* CAT3D
+  ([arXiv:2405.10314](https://arxiv.org/abs/2405.10314), section 3.2) has a
+  diffusion model trained on eight views at a time. To generate more, "we
+  cluster the target viewpoints into smaller groups and generate each group
+  independently given the conditioning views", because the model "was trained
+  with a small and finite set of input and output views", and it calls this
+  its "grouped sampling strategy". That is the mechanism of section 2.3,
+  under the same name: split the targets so that every call has the shape of
+  a training example, sample the groups independently given the
+  conditioning, retrain nothing. Its training data are complete, and the
+  views of the other groups are left out of the input, so the question of
+  what the other missing cells should hold does not arise there.
+- *The same diagnosis, for imputation, without a remedy.* CFMI
+  ([arXiv:2506.09258](https://arxiv.org/abs/2506.09258), section 3.3) trains
+  a flow-matching imputer on incomplete data by splitting the observed
+  entries into targets and conditioning, with zeros elsewhere. It notes "a
+  potential generalisation gap between the training and imputation phases":
+  "the average dimensionality of the target and conditioning variables is
+  generally higher during imputation phase than during training". It reports
+  that its model generalises well and proposes no change to the imputation.
+- *Hiding part of the sampler's state so that the input stays inside the
+  training law.* Ambient Diffusion
+  ([arXiv:2305.19256](https://arxiv.org/abs/2305.19256), section 3.2) trains
+  an image model on pictures with missing pixels, masked further. It notes
+  that an unmasked state lies in the tail of the training mask law, and its
+  fixed-mask sampler therefore draws one mask from that law and shows the
+  network the masked state for the whole reverse run. That is the reason
+  behind grouped sampling, in another setting: unconditional generation, one
+  mask and one run. The pixels it hides end as conditional means and not as
+  draws. Its variant with several masks adds a consistency penalty and does
+  not give every cell a run of its own.
+- *The same on the observed side.* "Incomplete Data, Complete Dynamics: A
+  Diffusion Approach" ([arXiv:2509.20098](https://arxiv.org/abs/2509.20098))
+  trains on incomplete data with a context/query split of the observed
+  entries and points out that the mask at sampling time is not distributed
+  like the context mask in training. Its remedy is to average the network's
+  predictions over random subsets of the observed entries, so every pass
+  hides some observed entries, and its bound keeps an information-gap term.
+  Grouped sampling splits the missing entries instead and keeps every
+  observed entry in every pass, which is why Proposition 5(b) has no such
+  term.
+- *A partition, one pass for each part, outputs put together.* Noise2Self
+  ([arXiv:1901.11365](https://arxiv.org/abs/1901.11365)) trains an image
+  denoiser with one of 25 pixel subsets masked. Its supplement (section 5.4)
+  describes the matching inference, one network call for each subset with
+  that subset masked, and reports that a single unmasked call was about
+  0.5 dB better on its data. Every pixel is measured there and nothing is
+  sampled. ImDiffusion
+  ([arXiv:2307.00754](https://arxiv.org/abs/2307.00754)) imputes a complete
+  series twice with two complementary masks, so that every point is imputed
+  once, to detect anomalies. The masks are its training masks, and the other
+  half of the series is known and enters through its forward noise.
+- *Missing points filled in several rounds.* NRTSI
+  ([arXiv:2102.03340](https://arxiv.org/abs/2102.03340)), and NAOMI before
+  it, divide the missing time points into levels by their distance from the
+  observations and fill level after level, each conditioned on the levels
+  before it, with a model trained for each level. Masked generative models
+  such as MAR ([arXiv:2406.11838](https://arxiv.org/abs/2406.11838)) also
+  generate a few tokens at a step given the ones already generated. Flexible
+  Diffusion Modeling of Long Videos
+  ([arXiv:2205.11495](https://arxiv.org/abs/2205.11495)) trains on random
+  subsets of frames, as CSDI does on cells, and defines a sampling scheme as
+  a sequence of stages that each sample some frames given others and ignore
+  the rest, usable "at test-time with different sampling schemes without
+  retraining". Every scheme in it conditions later stages on earlier ones.
+  These are the sequential scheme that section 2.3 chose not to implement.
+
+Not found: this mechanism applied to an imputer trained on sparse data, with
+the other missing cells shown as training showed cells that have no value; a
+statement like Proposition 5; grouping only at the low-noise steps; a rule
+that decides from the sparse data whether to use it. A reader who knows
+CAT3D will see grouped sampling as its sampling strategy carried over to
+self-supervised imputation, and it should be judged on that footing. The
+name is CAT3D's as well.
+
+There is evidence against the idea too. Noise2Self found the single
+mismatched call better than the partitioned one on its data. Section 2.7
+finds no gain on a second data set and section 2.9 none for one of three
+other architectures. A search summary, not re-read here, reports that Stable
+Virtual Camera ([arXiv:2503.14489](https://arxiv.org/abs/2503.14489)) found
+independent chunks of views worse than a scheme that generates anchor views
+first.
+
+The queries covered splitting or block-wise sampling of the missing entries,
+Gibbs-style sweeps over blocks, the difference between training and sampling
+inputs, complementary masks at inference, mask ratios at inference, and
+grouped or chunked sampling in multi-view and video diffusion. That no
+closer paper turned up is not proof that none exists.
 
 ## 7. Reproducing
 
@@ -1350,6 +1742,16 @@ for the chain policy):
 
     uv run python scripts/run_mask_design_lab.py --data data/electricity.npz \
         --policy even_mix --fill noise --seed 0 --out outputs/lab/even_mix_noise_s0.json
+
+Another architecture (section 2.9). `--arch` takes `pristi`, `sssd` or
+`timeautodiff`, with the noise schedule of that model; the three sets of
+arguments used here:
+
+    --arch pristi --hidden 32 --layers 2 --heads 4 --beta-end 0.2
+    --arch sssd --hidden 32 --layers 2 --diffusion-steps 200 --beta-end 0.02 \
+        --schedule linear --steps 10000
+    --arch timeautodiff --hidden 64 --layers 2 --diffusion-steps 100 \
+        --beta-end 0.1 --schedule linear
 
 The suite runner with the fixes. Both switches are off by default, and
 `--impute-only` stops after the fill scores (no Chronos-2 needed):

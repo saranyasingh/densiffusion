@@ -23,6 +23,12 @@ import numpy as np
 import torch
 
 from densiffusion.architectures.csdi import CSDIDenoiser
+from densiffusion.architectures.pristi import PriSTIDenoiser, PriSTIEncoder
+from densiffusion.architectures.sssd import SSSDDenoiser
+from densiffusion.architectures.timeautodiff import (
+    TimeAutoDiffDenoiser,
+    TimeAutoDiffEncoder,
+)
 from densiffusion.bandit_masking import (
     DEFAULT_FAMILY_ARMS,
     MaskSampler,
@@ -46,10 +52,12 @@ from densiffusion.mask_design import (
     telescoping_tasks,
 )
 from densiffusion.metrics import crps
+from densiffusion.models import ImputationModel
 from densiffusion.samplers import DDPMSampler
 from densiffusion.training import TrainingConfig
 
 EXTRA_ARMS = ("dilate", "carve")
+ARCHITECTURES = ("csdi", "pristi", "sssd", "timeautodiff")
 
 
 def windows(array: np.ndarray, starts: np.ndarray, length: int) -> np.ndarray:
@@ -245,6 +253,46 @@ def policy_probs(lab: Lab, policy: str) -> tuple[np.ndarray, object]:
     return probs, None
 
 
+def build_model(args: argparse.Namespace, diffusion_steps: int) -> torch.nn.Module:
+    """The denoiser of ``--arch``, sized by ``--hidden``, ``--layers``, ``--heads``.
+
+    Every architecture takes the same call, so training, the proxy scores and
+    both samplers are the same code for all of them.
+    """
+    if args.arch == "pristi":
+        return ImputationModel(
+            PriSTIDenoiser(width=args.hidden, heads=args.heads, layers=args.layers),
+            encoder=PriSTIEncoder(
+                channels=args.n_channels, width=args.hidden, heads=args.heads
+            ),
+        )
+    if args.arch == "sssd":
+        return ImputationModel(
+            SSSDDenoiser(
+                args.n_channels,
+                width=args.hidden,
+                layers=args.layers,
+                state_size=args.hidden,
+            )
+        )
+    if args.arch == "timeautodiff":
+        return ImputationModel(
+            TimeAutoDiffDenoiser(
+                channels=args.n_channels,
+                hidden=args.hidden,
+                layers=args.layers,
+                diffusion_steps=diffusion_steps,
+            ),
+            encoder=TimeAutoDiffEncoder(channels=args.n_channels, hidden=args.hidden),
+        )
+    return CSDIDenoiser(
+        args.n_channels,
+        hidden_channels=args.hidden,
+        residual_layers=args.layers,
+        attention_heads=args.heads,
+    )
+
+
 def other_cells(fill: str, alpha, noise, conditioning_np, target_np, dtype):
     """Input for hidden cells that are not SSL targets (no value exists there)."""
     if fill == "zeros":
@@ -368,7 +416,10 @@ def proxy_scores(lab: Lab, model, config, split: str, fill: str, seed: int = 7) 
     truth = torch.as_tensor(lab.z[split], dtype=torch.float32)
     avail_t = torch.as_tensor(availability)
     centre = torch.as_tensor(lab.centre)[None, :, None]
-    levels = [2, 10, 20, 30, 40]
+    # The same relative noise levels for every schedule length.
+    levels = [
+        round(level * config.diffusion_steps / 50) for level in (2, 10, 20, 30, 40)
+    ]
     by_level = {"ssl": [], "iw_ssl": [], "ssl_sampler": [], "true": []}
     for level in levels:
         steps_t = torch.full((n,), level, dtype=torch.long)
@@ -577,6 +628,23 @@ def main() -> None:
     parser.add_argument("--steps", type=int, default=2000)
     parser.add_argument("--batch-size", type=int, default=16)
     parser.add_argument("--lr", type=float, default=1e-3)
+    parser.add_argument(
+        "--arch",
+        choices=ARCHITECTURES,
+        default="csdi",
+        help="denoiser: CSDI (default), PriSTI, SSSD or TimeAutoDiff",
+    )
+    parser.add_argument(
+        "--diffusion-steps",
+        type=int,
+        default=50,
+        help="diffusion steps; the defaults of this and the next three are CSDI's",
+    )
+    parser.add_argument("--beta-start", type=float, default=1e-4)
+    parser.add_argument("--beta-end", type=float, default=0.5)
+    parser.add_argument(
+        "--schedule", choices=("linear", "quadratic"), default="quadratic"
+    )
     parser.add_argument("--hidden", type=int, default=32)
     parser.add_argument("--layers", type=int, default=2)
     parser.add_argument("--heads", type=int, default=4)
@@ -671,18 +739,14 @@ def main() -> None:
         return
 
     config = TrainingConfig(
-        diffusion_steps=50,
-        beta_start=1e-4,
-        beta_end=0.5,
-        schedule="quadratic",
+        diffusion_steps=args.diffusion_steps,
+        beta_start=args.beta_start,
+        beta_end=args.beta_end,
+        schedule=args.schedule,
         batch_size=256,
     )
-    model = CSDIDenoiser(
-        args.n_channels,
-        hidden_channels=args.hidden,
-        residual_layers=args.layers,
-        attention_heads=args.heads,
-    )
+    model = build_model(args, config.diffusion_steps)
+    results["parameters"] = sum(p.numel() for p in model.parameters())
     started = time.time()
     if args.load_model is not None:
         model.load_state_dict(torch.load(args.load_model))
