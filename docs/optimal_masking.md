@@ -918,6 +918,14 @@ the noise-fill checkpoint.
   checkpoints does so at 49%, 48% and 53% of the missing cells, grouped
   sampling at 53%, 54% and 55%. The grouped draws are narrower and closer to
   calibrated, so the gain is not bought with overconfidence.
+- **By position in the gap.** The error of the median fill falls by about the
+  same share at every distance from the nearest observed cell of the channel.
+  At 1, 2, 3 to 4 and 5 to 7 steps: -14%, -14%, -14% and -15% for the current
+  checkpoint of seed 0; -29%, -30%, -31% and -31% for the current checkpoint
+  of seed 1; -10%, -9%, -9% and -11% for the current checkpoint of seed 2; and
+  between -8% and -12% at every distance for the 3 noise-fill checkpoints. The
+  change acts on the whole gap, as the removal of an input mismatch would, and
+  not on its centre alone.
 - **Noise fill** (retrained): `base_test_csdi_crps` is lower than the current
   pipeline's in 2 of 3 seeds (-7.1%, -34.8%, +4.0%).
 - **Grouped sampling on the noise-fill checkpoints:** lower in 3 of 3 seeds
@@ -992,9 +1000,11 @@ here, its remedy is to average the network's predictions over several random
 subsets of the observed entries at each denoising step, so every pass hides
 some observed entries, and its bound keeps an information-gap term. Grouped
 sampling splits the missing entries instead and keeps every observed entry in
-every pass, which is why Proposition 5(b) has no such term. The search found
-no paper that splits the missing entries this way; that is not proof that
-none exists.
+every pass, which is why Proposition 5(b) has no such term. Two rounds of
+queries (splitting or block-wise sampling of the missing entries, Gibbs-style
+sweeps over blocks, the difference between training and sampling inputs)
+found no paper that splits the missing entries this way; that is not proof
+that none exists.
 
 ## 7. Reproducing
 
