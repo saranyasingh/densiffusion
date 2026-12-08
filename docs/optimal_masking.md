@@ -22,18 +22,24 @@ number of draws, against sampling all missing cells at once:
   checkpoints of the current pipeline: `base_test_csdi_crps` lower in 3 of 3
   seeds, by 8.4% to 31.8%. The per-cell median that goes to Chronos-2 has
   9.7% to 29.6% less error, and the draws are closer to calibrated.
-- Same runner, noise-fill checkpoints: lower in 2 of 2 seeds, by 5.7% and
-  8.8%.
+- Same runner, noise-fill checkpoints: lower in 3 of 3 seeds, by 5.7% to
+  10.6%.
+
+**How much to expect.** The gain is largest for models that came out badly.
+The lab model with the largest gain (16.4%) is 21% better in one shot when it
+is trained three times as long, and grouped sampling then adds 5.5% (section
+2.4). For a well-trained model the lower end of the ranges above is the
+realistic expectation.
 
 **What it costs (section 2.5).** Three sampling passes for a draw. For
 noise-fill models, grouping only at the low-noise steps
 (`--sampling-group-below 30`) cuts that to 2.2 passes and keeps the gain: 99%
-to 112% of it in 5 of 5 lab seeds, 110% and 94% in the two runner seeds. The
+to 112% of it in 5 of 5 lab seeds, 94% to 110% in the three runner seeds. The
 same compute spent on more one-shot draws also lowers CRPS, so the fair
 comparison is at equal cost. At the suite's 16 draws the 2.2-pass sampler is
-still ahead of one-shot sampling in all seven noise-fill models, by 2.1% to
+still ahead of one-shot sampling in all eight noise-fill models, by 2.1% to
 14.8%. Grouping at every step is ahead at equal cost by 1.0% to 32.1%, and
-by at least 2% in 9 of 11 models. With the 4 or 8 draws used here, extra
+by at least 2% in 10 of 12 models. With the 4 or 8 draws used here, extra
 draws are worth as much as the grouping for the models whose one-shot
 sampling was already good.
 
@@ -61,8 +67,8 @@ and that splitting the test task into groups does.
 **A correction that is not new.** This repository puts an exact zero at the
 never-recorded cells during training; the original CSDI code puts noise
 there. Restoring that (`--unavailable-fill noise`) lowered the error of even
-mix in 5 of 5 lab seeds, by 9% to 48%, and in 2 of 2 runner seeds, by 7% and
-35% (section 2.2).
+mix in 5 of 5 lab seeds, by 9% to 48%, and in 2 of 3 runner seeds (-7%, -35%
+and +4%; sections 2.2 and 5.6).
 
 **What did not help:** the chain policy, importance weights computed from
 the mask geometry, the arm mixture with the largest coverage of the real
@@ -72,8 +78,9 @@ vacuous at this data length).
 **What to change:**
 
 1. Sample with `--sampling-groups 3`. It works on existing checkpoints.
-2. Train with `--unavailable-fill noise`. For those models
-   `--sampling-groups 3 --sampling-group-below 30` is the cheaper sampler.
+2. Train with `--unavailable-fill noise` (better in 7 of 8 paired seeds).
+   For those models `--sampling-groups 3 --sampling-group-below 30` is the
+   cheaper sampler.
 3. Benchmark with `--block-length 13 --observe-length 12`, or report the
    score separately for learnable and unlearnable cells.
 4. Keep even mix as the training policy.
@@ -375,6 +382,12 @@ not kept. The noise-fill models all use whole gaps.)
   (paired t = 3.5, p = 0.024).
 - **Both against the current pipeline:** 13% to 50% lower in every seed;
   the mean CRPS falls by 42%.
+- Longer training. The seed-1 model has the largest gain. Trained three
+  times as long (6,000 steps) it scores 0.2277 in one shot, against 0.2876
+  after 2,000 steps, and 0.2151 with grouping below step 30 (section 2.5):
+  the gain falls from 16.3% to 5.5%, and to 3.8% at the same cost and 16
+  draws. Most of the large gains belong to models that came out badly; about
+  5% is left on one that came out well. One seed.
 - Sampling noise is about 1%. Sampling the same model again with other
   random numbers gave 0.2346, 0.2382 and 0.2325 for the noise-fill model of
   seed 3, and 0.4178 and 0.4263 for the zero-fill one.
@@ -422,21 +435,22 @@ scored cells):
 | Runner, current checkpoint, seed 2 | 3.0 | -9.6% | +2.0% | -9.9% | -6.9% | -10.0% |
 | Runner, noise-fill checkpoint, seed 0 | 3.0 | -7.9% | +3.6% | -8.1% | -5.1% | -8.1% |
 | Runner, noise-fill checkpoint, seed 1 | 3.0 | -9.0% | +3.4% | -8.9% | -5.7% | -8.9% |
+| Runner, noise-fill checkpoint, seed 2 | 3.0 | -10.7% | +1.2% | -10.9% | -7.8% | -11.0% |
 
 ("Same cost" gives one-shot sampling as many times the draws as grouped
 sampling runs passes: 8 against 24 in the lab, 4 against 12 in the runner, 16
 against 48 in the fifth column.)
 
-- At the same number of draws the gain is 4.4% to 33.4% over the 11 models,
+- At the same number of draws the gain is 4.4% to 33.4% over the 12 models,
   whatever the number.
 - With unlimited draws for both it is 4.2% to 34.0%. The sampler itself is
   better in every model.
 - At the same cost and the suite's 16 draws it is 1.0% to 32.1%: at least 2%
-  in 9 of 11 models. The exceptions are lab models whose one-shot sampling was
-  already good.
+  in 10 of 12 models. The exceptions are lab models whose one-shot sampling
+  was already good.
 - At the same cost and the 4 or 8 draws of these experiments it is between
-  -30.3% and +3.6%: at least 2% in 5 of 11 models and worse than one-shot
-  sampling in 5. With so few draws the penalty `B / (2n)` is large, and extra
+  -30.3% and +3.6%: at least 2% in 5 of 12 models and worse than one-shot
+  sampling in 6. With so few draws the penalty `B / (2n)` is large, and extra
   draws remove it as well as grouping removes the mismatch.
 - Direct check on the noise-fill model of seed 3: one-shot sampling with 24
   draws scores 0.2221, and the formula applied to the 8-draw run gives 0.2223.
@@ -468,10 +482,11 @@ the number of passes is in the heading:
 - A zero-fill model needs the grouping at every step, as expected: for seed 3,
   0.4178 in one shot, 0.2802 with three groups at every step and 0.3461 with
   groups below step 20.
-- Suite runner, noise-fill checkpoints, all missing cells, 2 seeds: grouping
-  below step 30 changes CRPS by -7.9% and -8.6% at the same 4 draws (grouping
-  at every step: -7.9% and -9.0%). At the same cost and 16 draws: -5.6% and
-  -5.7% (grouping at every step: -5.1% and -5.7%).
+- Suite runner, noise-fill checkpoints, all missing cells, 3 seeds: grouping
+  below step 30 changes CRPS by -7.9%, -8.6% and -8.9% at the same 4 draws
+  (grouping at every step: -7.9%, -9.0% and -10.7%). At the same cost and 16
+  draws: -5.6%, -5.7% and -6.5% (grouping at every step: -5.1%, -5.7% and
+  -7.8%).
 - The divergence of Proposition 5(a) per cell of unit size is 0.064 at step
   30, 0.53 at step 20 and 5.0 at step 10. The gain is kept where the grouping
   starts before that divergence is large.
@@ -874,10 +889,10 @@ CRPS or absolute error, change against the current pipeline in brackets:
 | 1 | `base_all_csdi_crps` | 0.7504 | 0.3890 | 0.2701 (-30.6%) | 0.2508 (-35.5%) | 0.2281 (-41.4%) |
 | 1 | median fill, absolute error | 0.7504 | 0.4825 | 0.3394 (-29.6%) | 0.3176 (-34.2%) | 0.2883 (-40.3%) |
 | 1 | `ssl_test_csdi_crps` | 0.4974 | 0.3762 | 0.2801 (-25.5%) | 0.2569 (-31.7%) | 0.2595 (-31.0%) |
-| 2 | `base_test_csdi_crps` | 0.7600 | 0.2655 | 0.2431 (-8.4%) | not run | not run |
-| 2 | `base_all_csdi_crps` | 0.7649 | 0.2378 | 0.2150 (-9.6%) | not run | not run |
-| 2 | median fill, absolute error | 0.7649 | 0.3022 | 0.2728 (-9.7%) | not run | not run |
-| 2 | `ssl_test_csdi_crps` | 0.4813 | 0.2482 | 0.2315 (-6.7%) | not run | not run |
+| 2 | `base_test_csdi_crps` | 0.7600 | 0.2655 | 0.2431 (-8.4%) | 0.2760 (+4.0%) | 0.2468 (-7.0%) |
+| 2 | `base_all_csdi_crps` | 0.7649 | 0.2378 | 0.2150 (-9.6%) | 0.2503 (+5.3%) | 0.2235 (-6.0%) |
+| 2 | median fill, absolute error | 0.7649 | 0.3022 | 0.2728 (-9.7%) | 0.3152 (+4.3%) | 0.2811 (-7.0%) |
+| 2 | `ssl_test_csdi_crps` | 0.4813 | 0.2482 | 0.2315 (-6.7%) | 0.2376 (-4.3%) | 0.2276 (-8.3%) |
 
 "Current + grouped" loads the checkpoint of the "Current" column and changes
 nothing but `--sampling-groups 3`; "Noise fill + grouped" does the same with
@@ -894,23 +909,24 @@ the noise-fill checkpoint.
   their spread.
 - **Without dense data.** On the current checkpoints `ssl_test_csdi_crps`
   falls by 6.7% to 25.5%, so there the change can be seen from the sparse
-  series alone. On the noise-fill checkpoints it does not move (-1.3%, +1.0%)
-  while the true score falls (-5.7%, -8.8%): the dense-free score sees the
-  large effect and not the smaller one, as in section 5.5.
+  series alone. On the noise-fill checkpoints it changes by -1.3%, +1.0% and
+  -4.2% while the true score changes by -5.7%, -8.8% and -10.6%: the
+  dense-free score sees the large effect and much less of the smaller one, as
+  in section 5.5.
 - **Calibration.** A calibrated sampler puts the true value inside the range
   of its four draws at 60% of the cells. One-shot sampling on the current
   checkpoints does so at 49%, 48% and 53% of the missing cells, grouped
   sampling at 53%, 54% and 55%. The grouped draws are narrower and closer to
   calibrated, so the gain is not bought with overconfidence.
 - **Noise fill** (retrained): `base_test_csdi_crps` is lower than the current
-  pipeline's in 2 of 2 seeds (-7.1%, -34.8%).
-- **Grouped sampling on the noise-fill checkpoints:** lower in 2 of 2 seeds
-  (-5.7%, -8.8%). Both changes together against the current pipeline: -12.4%,
-  -40.5%.
+  pipeline's in 2 of 3 seeds (-7.1%, -34.8%, +4.0%).
+- **Grouped sampling on the noise-fill checkpoints:** lower in 3 of 3 seeds
+  (-5.7%, -8.8%, -10.6%). Both changes together against the current pipeline:
+  -12.4%, -40.5%, -7.0%.
 - **Grouping only below step 30** (`--sampling-group-below 30`, 2.2 passes) on
-  the noise-fill checkpoints: `base_test_csdi_crps` 0.2522 and 0.2530, against
-  0.2691 and 0.2758 in one shot and 0.2537 and 0.2516 with the grouping at
-  every step. That is 110% and 94% of the gain.
+  the noise-fill checkpoints: `base_test_csdi_crps` 0.2522, 0.2530 and 0.2479,
+  against 0.2691, 0.2758 and 0.2760 in one shot and 0.2537, 0.2516 and 0.2468
+  with the grouping at every step. That is 110%, 94% and 96% of the gain.
 - The model here is the suite's architecture at a fraction of its size, and
   the forecast step was not run. The same paired check on the full-size
   checkpoints needs no training.
@@ -924,8 +940,8 @@ the noise-fill checkpoint.
   `--unavailable-fill noise`.
 - Five paired lab seeds for the noise fill and for grouped sampling, three
   for the chain, one for the other mask policies; three runner seeds for the
-  current checkpoints and two for the noise-fill ones. A difference of a few
-  percent between mask policies is not resolved.
+  current checkpoints and three for the noise-fill ones. A difference of a
+  few percent between mask policies is not resolved.
 - The forecast metric was not run: this environment has no GPU and no
   Chronos-2 weights. Whether a better fill gives a better forecast is open.
 - Grouped sampling costs three passes for a draw, or 2.2 when it groups only
