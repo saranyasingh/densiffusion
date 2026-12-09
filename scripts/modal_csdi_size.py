@@ -23,6 +23,11 @@ Options: ``--seeds 0`` (a subset of 0,1,2); ``--draws 100`` (default 4, as in
 the suite; CSDI uses 100); ``--smoke`` (200 training steps, 4 windows, a few
 minutes, numbers mean nothing); ``--allow-dirty``; ``--out-dir``.
 
+``--steps 2000`` trains for that many steps instead of 200 epochs and writes
+to ``outputs/<dataset>_csdi_size_s2000/``: the CSDI-size model at the suite's
+training length, to separate the size of the model from the length of its
+training. With ``--steps``, ``aqi36`` is a data set here too.
+
 These are not suite results: they have their own settings and their own
 output folders, and the suite's numbers stay as they are.
 
@@ -101,8 +106,9 @@ def _python(*arguments: str, commit: str) -> None:
     )
 
 
-def _name(dataset: str, smoke: bool, draws: int) -> str:
-    name = f"{dataset}_csdi_size" + ("_smoke" if smoke else "")
+def _name(dataset: str, smoke: bool, draws: int, steps: int = 0) -> str:
+    name = f"{dataset}_csdi_size" + (f"_s{steps}" if steps else "")
+    name += "_smoke" if smoke else ""
     return name if draws == 4 else f"{name}_d{draws}"
 
 
@@ -175,6 +181,7 @@ def main(
     dataset: str,
     seeds: str = "0,1,2",
     draws: int = 4,
+    steps: int = 0,
     smoke: bool = False,
     allow_dirty: bool = False,
     out_dir: str = "outputs",
@@ -183,10 +190,11 @@ def main(
     sys.path.insert(0, str(REPO / "scripts"))
     import run_grouped_suite as suite
 
-    if dataset == "aqi36":
+    if dataset == "aqi36" and not steps:
         raise SystemExit("aqi36 has its own script: scripts/modal_aqi36_csdi_size.py")
-    if dataset not in STEPS:
+    if dataset not in (*STEPS, "aqi36"):
         raise SystemExit(f"--dataset takes one of {', '.join(STEPS)}")
+    n_steps = steps or STEPS[dataset]
     git_state = _git_state()
     if git_state["dirty"] and not allow_dirty:
         raise SystemExit(
@@ -200,10 +208,10 @@ def main(
     if GPU.upper() != "L4":
         print(f"NOTE: GPU is {GPU}, not L4. Course rule: one line on Ed first.")
     spec = suite.DATASETS[dataset]
-    steps = SMOKE if smoke else ("--steps", str(STEPS[dataset]))
-    arguments = [*spec["lab"].split(), *MODEL, *steps, "--n-samples", str(draws)]
+    length = SMOKE if smoke else ("--steps", str(n_steps))
+    arguments = [*spec["lab"].split(), *MODEL, *length, "--n-samples", str(draws)]
     job = {
-        "name": _name(dataset, smoke, draws),
+        "name": _name(dataset, smoke, draws, steps),
         "file": spec["file"],
         "prepare": spec["prepare"],
         "arguments": arguments,
@@ -221,7 +229,7 @@ def main(
         for name, data in files.items():
             (root / name).write_bytes(data)
         print(f"done   seed {seed}")
-    shown = SMOKE[1] if smoke else f"{STEPS[dataset]:,}"
+    shown = SMOKE[1] if smoke else f"{n_steps:,}"
     (root / "run.json").write_text(
         json.dumps(
             {
@@ -230,7 +238,7 @@ def main(
                 "gpu": GPU,
                 "draws": draws,
                 "smoke": smoke,
-                "steps": SMOKE[1] if smoke else STEPS[dataset],
+                "steps": SMOKE[1] if smoke else n_steps,
                 "arguments": arguments,
             },
             indent=1,
