@@ -344,6 +344,25 @@ def shuffle_groups(draws: Array, labels: Array, rng: np.random.Generator) -> Arr
     return out
 
 
+def rank_repair(values: Array, order: Array) -> Array:
+    """Draws with the values of ``values`` and the ordering of ``order``.
+
+    Both are ``(windows, draws, time, channels)`` draws of the same windows.
+    At every cell the values of ``values`` are sorted and handed out by the
+    ranks of ``order`` there: the draw that is lowest in ``order`` gets the
+    lowest value, and so on. Every cell keeps exactly its set of values, so
+    every score computed cell by cell (CRPS, MAE of the median) is unchanged.
+    How the cells of one draw move together is taken from ``order``, because
+    one draw of ``order`` supplies the ranks at every cell of its window.
+    Ties in ``order`` are broken by draw index.
+    """
+    values, order = np.asarray(values), np.asarray(order)
+    if values.ndim != 4 or values.shape != order.shape:
+        raise ValueError("both must be (windows, draws, time, channels), same shape")
+    ranks = np.argsort(np.argsort(order, axis=1, kind="stable"), axis=1, kind="stable")
+    return np.take_along_axis(np.sort(values, axis=1), ranks, axis=1)
+
+
 def score_draws(
     draws: Array,
     target: Array,

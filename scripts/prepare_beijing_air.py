@@ -64,6 +64,11 @@ def load_station_tables(
 ) -> tuple[dict[str, dict[str, np.ndarray]], np.ndarray]:
     """Return (station -> pollutant arrays, hourly datetime grid)."""
     stations: dict[str, list[tuple[np.datetime64, dict[str, float]]]] = {}
+    with zipfile.ZipFile(io.BytesIO(raw_zip)) as outer:
+        # One UCI mirror wraps the station files in a second zip.
+        inner = [n for n in outer.namelist() if n.lower().endswith(".zip")]
+        if inner and not any(STATION_FILE_RE.search(n) for n in outer.namelist()):
+            raw_zip = outer.read(inner[0])
     with zipfile.ZipFile(io.BytesIO(raw_zip)) as archive:
         members = [name for name in archive.namelist() if name.lower().endswith(".csv")]
         if not members:
@@ -171,12 +176,25 @@ def main() -> None:
         default=None,
         help="Keep the densest N sites (default: all 12)",
     )
+    parser.add_argument(
+        "--cache",
+        type=Path,
+        default=None,
+        help="Read the zip from this file if it exists, else download and keep it",
+    )
     parser.add_argument("--force", action="store_true")
     args = parser.parse_args()
     if args.output.exists() and not args.force:
         raise SystemExit(f"{args.output} already exists; pass --force to overwrite")
 
-    raw = download_zip()
+    if args.cache is not None and args.cache.exists():
+        print(f"Using cached {args.cache}")
+        raw = args.cache.read_bytes()
+    else:
+        raw = download_zip()
+        if args.cache is not None:
+            args.cache.parent.mkdir(parents=True, exist_ok=True)
+            args.cache.write_bytes(raw)
     tables, times_dt = load_station_tables(raw)
     values, observed, channels, stations = build_site_tensor(
         tables,

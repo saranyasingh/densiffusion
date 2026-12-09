@@ -1,0 +1,226 @@
+# The grouped-sampling suite: one command, fixed settings
+
+This is the single way to produce the results table. You choose a **data set**
+and a **model**. Every other setting is fixed in
+`scripts/run_grouped_suite.py`, so runs by different people are the same
+experiment.
+
+## 1. What to run
+
+Pick one row of section 3 and one model of section 4. Then use one of these.
+All three start the same command and give the same output files.
+
+Laptop or any machine with 4 CPU cores:
+
+```bash
+uv run python scripts/run_grouped_suite.py --dataset traffic --model csdi
+```
+
+Slurm (three array tasks, one per seed):
+
+```bash
+DATASET=traffic MODEL=csdi sbatch scripts/cluster/grouped_suite.sbatch
+```
+
+Modal (three containers, one per seed):
+
+```bash
+uv run --with modal modal run --env Densiffusion scripts/modal_grouped_suite.py --dataset traffic --model csdi
+```
+
+- **Data sets:** `electricity_mixed`, `electricity`, `traffic`, `physionet`,
+  `aqi36`, `beijing_air`.
+- **Models:** `csdi`, `pristi`, `sssd`.
+- **Seeds:** always 0, 1 and 2. You do not choose them.
+- **Hardware:** CPU only, four threads. No GPU is used anywhere.
+
+### Do not pass anything else
+
+- No option of the suite changes a result. `--seeds`, `--data-dir`,
+  `--output`, `--prepare-only`, `--summary-only` only say which seeds this
+  call runs and where files go.
+- `--smoke` is a few-minute test that the setup works. Its numbers mean
+  nothing and go to a separate `smoke/` folder.
+- Do not call `scripts/run_mask_design_lab.py` yourself for table results. A
+  setting changed there makes the run a different experiment.
+- If a setting has to change, change it in `scripts/run_grouped_suite.py`,
+  commit it, and tell everyone. The settings id (section 7) changes with it.
+
+## 2. One-time setup
+
+```bash
+uv sync --extra research
+```
+
+Prepare the data files where there is internet (on Slurm: the login node).
+Modal does this by itself.
+
+```bash
+for d in electricity_mixed electricity traffic physionet aqi36 beijing_air; do
+    uv run python scripts/run_grouped_suite.py --dataset $d --model csdi --prepare-only
+done
+```
+
+On Slurm also run `mkdir -p logs`. The job script uses this repository's usual
+partition and account; its header says how to pass a CPU partition instead.
+
+## 3. The data sets
+
+| Name | Data | Channels | What is hidden | What is scored |
+| --- | --- | ---: | --- | --- |
+| `electricity_mixed` | LSTNet electricity (`prepare_electricity.py`) | 8 | Gap mask | Hidden cells in the last 15% of time |
+| `electricity` | The CSDI paper's electricity file (GluonTS) | 8 | Gap mask | Hidden cells over the whole series |
+| `traffic` | The CSDI paper's traffic file (GluonTS) | 8 | Gap mask | Hidden cells over the whole series |
+| `physionet` | CSDI's healthcare data: PhysioNet 2012, 4,000 patients, 48 hours | 35 | 50% of the recorded values of the test patients, at random | Those hidden values, for the last 15% of patients |
+| `aqi36` | CSDI's air-quality data: 36 Beijing stations | 36 | CSDI's own test cells | Those cells in CSDI's test months (3, 6, 9, 12) |
+| `beijing_air` | UCI Beijing multi-site PM2.5 | 12 | Gap mask, on top of the real gaps | Hidden recorded values in the last 15% of time |
+
+- **Gap mask:** 13 steps hidden in every channel after every 12 observed,
+  plus irregular gaps and gaps in single channels. About 57% of the cells are
+  hidden. This is the mask of the earlier results.
+- **The model never sees a scored cell**, in training or as input.
+- **Cells with no reading in the raw data are never scored**, as in CSDI.
+- **Mask seed 0 everywhere.** Every model and seed gets the same hidden cells.
+
+### How this compares with CSDI's own tests
+
+| Name | Same as CSDI | Different from CSDI |
+| --- | --- | --- |
+| `physionet` | Data, 35 variables, hourly bins, 50% random test cells, training on all readings of the training patients, scores on normalised values | One 70/15/15 split of patients, not five folds |
+| `aqi36` | Data, test cells, test months, 36-hour test windows that do not overlap, training on every reading of the other months | Validation windows come from the training months; no month is held out |
+| `electricity`, `traffic` | Data source | CSDI forecasts these (it hides the last 24 steps). Under that mask the grouped sampler equals one-shot, so the suite uses the gap mask. 8 series, not all |
+| `electricity_mixed`, `beijing_air` | — | CSDI does not use these |
+
+For every data set the model is smaller and trains for fewer steps than
+CSDI's (section 4), and training hides cells with even mix (section 5), not
+with CSDI's strategy. So the numbers are not comparable with the paper's
+tables. They are comparable with each other.
+
+## 4. The models
+
+All three are built by `--arch` of the same script and share data, masks,
+training loop, both samplers and scoring.
+
+| Model | Size | Noise schedule | Training steps |
+| --- | --- | --- | ---: |
+| `csdi` | 32 wide, 2 layers, 4 heads | 50 steps, 0.0001 to 0.5, quadratic | 2,000 |
+| `pristi` | 32 wide, 2 layers, 4 heads | 50 steps, 0.0001 to 0.2, quadratic | 2,000 |
+| `sssd` | 32 wide, 2 layers | 200 steps, 0.0001 to 0.02, linear | 10,000 |
+
+These are the settings of the earlier results. Each model keeps the noise
+schedule it was designed for, and SSSD needs the longer training.
+
+## 5. Fixed for every run
+
+| Setting | Value |
+| --- | --- |
+| Training masks | Even mix over 5 arms: `bernoulli`, `uniform`, `gap`, `historical`, `mix`, 20% each |
+| Cells with no value, as model input | Scaled noise (`--fill noise`), as in CSDI's code |
+| Optimiser | Adam, learning rate 0.001, divided by 10 at 75% and 90% of training, batch 16 |
+| Draws per window | 4 |
+| Grouped sampler | 3 groups, grouping `runs` |
+| Seeds | 0, 1, 2 (model and sampling noise) |
+| Mask seed | 0 |
+| Threads | 4 |
+
+## 6. What one run compares
+
+For each seed there is **one trained model**. Three sets of draws come from
+it and are scored on the same cells:
+
+1. **One-shot.** All hidden cells are drawn in one pass. This is the
+   baseline: even mix on 5 arms with the normal sampler.
+2. **Grouped.** The hidden cells are drawn in 3 groups, one after another.
+3. **Re-paired.** The grouped values, put in the order of the one-shot draws.
+
+### Metrics
+
+| Metric | Meaning |
+| --- | --- |
+| CRPS | CSDI's formula: 19 quantile levels, divided by the sum of the absolute true values |
+| MAE | Error of the median draw |
+| MSE, RMSE | Squared error of the median draw |
+| CRPS-sum | CRPS of the sum over channels at each time step |
+
+Scores are in the units of the data, except `physionet`, which is on
+normalised values as in CSDI. The summary gives each score and its change
+against one-shot, with the standard error over windows.
+
+### Coherence
+
+Coherence asks whether two hidden cells at the same time step move together
+in the draws as they do in reality.
+
+- For each such pair, look at each draw: are both cells above their own
+  median draw, or both below? The share of draws where they are is **Draws**.
+- Do the same for the true values. That share is **Truth**.
+- **Gap = Truth minus Draws**, in points. Zero means the draws move together
+  as the truth does. A positive gap means the draws are too independent.
+- Draws that are independent across a pair give Draws = 50%.
+
+The summary reports this twice: for every pair of hidden cells at one time
+step, and for the pairs that the grouped sampler draws in two different
+groups. The second table is where grouped sampling can lose coherence. The
+last column is the sampler's gap minus one-shot's gap on the same pairs.
+
+### Rank re-pairing
+
+At each hidden cell the grouped values are sorted. The draw that is lowest in
+the one-shot draws gets the lowest grouped value, the second lowest gets the
+second, and so on. One one-shot draw supplies the ranks for the whole window.
+
+- Each cell keeps exactly its grouped values. CRPS, MAE and MSE are the same
+  as for grouped.
+- How cells move together comes from the one-shot draws. CRPS-sum and
+  coherence change.
+- It is computed in every run from the two sets of draws already made. There
+  is nothing to rerun.
+
+**Rule:** report grouped. If grouped's gap is above one-shot's by more than
+two standard errors in the coherence tables, report re-paired for that data
+set and model, and say so.
+
+## 7. Output and how to check that two runs are the same experiment
+
+`outputs/grouped_suite/<dataset>/<model>/`:
+
+| File | Content |
+| --- | --- |
+| `summary.md`, `summary.json` | The tables: scores, changes, coherence, per seed |
+| `seed<k>.json` | Every score of seed k |
+| `seed<k>.run.json` | The settings id, the git commit and the full argument list |
+| `seed<k>.log` | The training and sampling log |
+| `seed<k>.pt`, `seed<k>_draws.npz` | The model and the draws of both samplers |
+
+A finished seed is skipped when the command is run again. The summary is
+rebuilt from the seeds that are there.
+
+The **settings id** is a hash of every fixed argument. It is printed at the
+top of `summary.md`. Two runs are the same experiment if their ids match:
+
+| Data set | `csdi` | `pristi` | `sssd` |
+| --- | --- | --- | --- |
+| `electricity_mixed` | `d17cd39e045f` | `97eaa8a9f360` | `c553d9d9bc21` |
+| `electricity` | `3d0d8298d735` | `bfdab415f482` | `38150ae12d54` |
+| `traffic` | `aacad9ef4915` | `290e797ac271` | `267b22b1d746` |
+| `physionet` | `e03679ef2bab` | `1137c3950c64` | `e6d0de858d0e` |
+| `aqi36` | `3f55e672ba38` | `9f0e3053a2f1` | `b8d74bd01b25` |
+| `beijing_air` | `e2aed2aaa16c` | `14544e7e660a` | `902fc819302c` |
+
+Everyone should also run from the same git commit (`seed<k>.run.json` records
+it). Numbers can differ in the last digits between machines, because CPU
+arithmetic is not bit-identical across processors.
+
+## 8. The run list
+
+18 jobs, each with seeds 0, 1 and 2. Write your name next to a job before you
+start it.
+
+| Data set | `csdi` | `pristi` | `sssd` |
+| --- | --- | --- | --- |
+| `electricity_mixed` | | | |
+| `electricity` | | | |
+| `traffic` | | | |
+| `physionet` | | | |
+| `aqi36` | | | |
+| `beijing_air` | | | |

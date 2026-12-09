@@ -46,7 +46,12 @@ from densiffusion.grouped_sampling import (
     paired_score_change,
     window_score_totals,
 )
-from densiffusion.joint_scores import compare_scores, score_draws, shuffle_groups
+from densiffusion.joint_scores import (
+    compare_scores,
+    rank_repair,
+    score_draws,
+    shuffle_groups,
+)
 from densiffusion.mask_design import (
     fit_mask_design,
     positivity_audit,
@@ -153,13 +158,79 @@ def chain_step(
     return targets[step, rows], visible[step, rows], n_steps
 
 
+def month_windows(test_steps: np.ndarray, length: int, stride: int, eval_stride: int):
+    """Window starts for a split by calendar month (CSDI's air-quality test).
+
+    Training windows lie wholly in the training months. Each run of test
+    months is cut into windows that do not overlap; a last window ends with
+    the run and scores only the steps no earlier window scored, so no cell is
+    scored twice. Validation windows are training windows, further apart.
+    """
+    edges = np.flatnonzero(np.diff(np.r_[False, test_steps, False].astype(int)))
+    test_runs = list(zip(edges[::2], edges[1::2], strict=True))
+    inside = np.convolve(~test_steps, np.ones(length, dtype=int), "valid") == length
+    train = np.flatnonzero(inside)[::stride]
+    starts, scored = [], []
+    for first, last in test_runs:
+        for start in range(first, last - length + 1, length):
+            starts.append(start)
+            scored.append(np.ones(length, dtype=bool))
+        left = (last - first) % length
+        if left and last - first >= length:
+            starts.append(last - length)
+            scored.append(np.arange(length) >= length - left)
+    test = np.asarray(starts, dtype=int)
+    test_scored = np.asarray(scored, dtype=bool).reshape(len(test), length)
+    val = train[:: max(eval_stride // max(stride, 1), 1)]
+    whole = np.ones(length, dtype=bool)
+    return (
+        {"train": train, "val": val, "test": test, "all": test},
+        {
+            "train": np.broadcast_to(whole, (len(train), length)).copy(),
+            "val": np.broadcast_to(whole, (len(val), length)).copy(),
+            "test": test_scored,
+            "all": test_scored,
+        },
+    )
+
+
 class Lab:
     def __init__(self, args: argparse.Namespace):
         self.args = args
-        values, _, _ = load_multivariate_dataset(Path(args.data))
+        values, _, info = load_multivariate_dataset(Path(args.data))
         values = values[0, :, : args.n_channels]
         steps, channels = values.shape
-        if args.missing_rate is None:
+
+        def side(name):
+            array = info.get(name)
+            return None if array is None else array[0, :, : args.n_channels]
+
+        # Cells with a reading in the file. A file without gaps has all of them.
+        recorded = side("observed")
+        if recorded is None:
+            recorded = np.ones(values.shape, dtype=bool)
+        recorded = recorded & np.isfinite(values)
+        length, day = args.window, args.period
+        # The steps that train the model, and the steps that are scored.
+        train_steps = np.arange(steps) < int(0.7 * steps)
+        test_months = None
+        if args.test_months:
+            start = np.datetime64(info["start"], "h")
+            month = (start + np.arange(steps)).astype("datetime64[M]")
+            month = month.astype(int) % 12 + 1
+            test_months = np.isin(month, [int(m) for m in args.test_months.split(",")])
+            train_steps = ~test_months
+        # known: cells whose true value the file holds. observed: cells the
+        # model may see. The scored cells are known and not observed.
+        known = recorded
+        if args.file_test_cells:
+            # The file's own test cells (AQI-36: the cells CSDI scores).
+            held = side("eval_mask")
+            if held is None:
+                raise SystemExit("--file-test-cells: the file has no eval_mask")
+            known = recorded | (held & np.isfinite(values))
+            observed = recorded & ~held
+        elif args.missing_rate is None:
             observed = artificial_observation_mask(
                 steps,
                 channels,
@@ -170,55 +241,83 @@ class Lab:
                 channel_specific=args.channel_specific,
                 seed=args.mask_seed,
             )
-            observed = np.broadcast_to(observed, (1, steps, channels))[0].copy()
+            observed = np.broadcast_to(observed, (1, steps, channels))[0] & recorded
         else:
             # Single values removed at random: the test mask of the CSDI
-            # paper for a data set without gaps (its section 6.1).
+            # paper for its healthcare data (its section 6.1).
             if not 0.0 < args.missing_rate < 1.0:
                 raise SystemExit("--missing-rate must be between 0 and 1")
             removed = np.random.default_rng(args.mask_seed + 91).random(
                 (steps, channels)
             )
             observed = removed >= args.missing_rate
-            observed[[0, -1]] = True
-        train_stop = int(0.7 * steps)
+            if info.get("observed") is None:
+                observed[[0, -1]] = True
+            observed = observed & recorded
+        values = np.where(known, values, 0.0)
+        if args.train_on_recorded:
+            # As CSDI: test cells are hidden in the test part only, and the
+            # training part keeps every reading.
+            observed = np.where(train_steps[:, None], known, observed)
         normalizer = fit_normalizer(
-            values[None, :train_stop], observed=observed[None, :train_stop]
+            values[None, train_steps], observed=observed[None, train_steps]
         )
-        self.truth = (values - normalizer.mean) / normalizer.std
+        self.truth = np.where(known, (values - normalizer.mean) / normalizer.std, 0.0)
         # Back to the units of the data, for the scores of --joint.
         self.scale = np.asarray(normalizer.std, dtype=np.float64)
         self.shift = np.asarray(normalizer.mean, dtype=np.float64)
+        if args.score_normalised:
+            self.scale, self.shift = np.ones(channels), np.zeros(channels)
         self.observed = observed
-        length, day = args.window, args.period
-        val_start = -(-train_stop // day) * day
-        test_start = -(-int(0.85 * steps) // day) * day
-        self.starts = {
-            "train": np.arange(0, train_stop - length + 1, args.stride),
-            "val": np.arange(val_start, test_start - length + 1, args.eval_stride),
-            "test": np.arange(test_start, steps - length + 1, args.eval_stride),
-            # Every window of the series, for --whole-series.
-            "all": np.arange(0, steps - length + 1, args.eval_stride),
-        }
+        # Score the middle of each evaluation window: context on both sides.
+        centre = np.zeros(length, dtype=bool)
+        centre[(length - day) // 2 : (length - day) // 2 + day] = True
+        self.centre = centre
+        if test_months is None:
+            train_stop = int(0.7 * steps)
+            val_start = -(-train_stop // day) * day
+            test_start = -(-int(0.85 * steps) // day) * day
+            self.starts = {
+                "train": np.arange(0, train_stop - length + 1, args.stride),
+                "val": np.arange(val_start, test_start - length + 1, args.eval_stride),
+                "test": np.arange(test_start, steps - length + 1, args.eval_stride),
+                # Every window of the series, for --whole-series.
+                "all": np.arange(0, steps - length + 1, args.eval_stride),
+            }
+            self.scored = {
+                k: np.broadcast_to(centre, (len(s), length)).copy()
+                for k, s in self.starts.items()
+            }
+        else:
+            self.starts, self.scored = month_windows(
+                test_months, length, args.stride, args.eval_stride
+            )
         self.avail = {k: windows(observed, s, length) for k, s in self.starts.items()}
+        self.known = {k: windows(known, s, length) for k, s in self.starts.items()}
         self.z = {k: windows(self.truth, s, length) for k, s in self.starts.items()}
-        keep = self.avail["train"].sum(axis=(1, 2)) >= 2
-        self.avail["train"], self.z["train"] = (
-            self.avail["train"][keep],
-            self.z["train"][keep],
-        )
-        self.lengths = gap_lengths(observed[:train_stop])
+        # A window with fewer than two readings gives the model nothing to
+        # condition on. No such window exists in a file without gaps.
+        for name in ("train", "val", "test", "all"):
+            keep = self.avail[name].sum(axis=(1, 2)) >= 2
+            for store in (self.avail, self.z, self.known, self.scored, self.starts):
+                store[name] = store[name][keep]
+        self.lengths = gap_lengths(observed[train_steps])
         self.arms = list(DEFAULT_FAMILY_ARMS) + (
             list(EXTRA_ARMS) if args.menu == "plus" else []
         )
         self.masks = {
             k: MaskSampler(a, donors=self.avail["train"]) for k, a in self.avail.items()
         }
-        # Score the middle of each evaluation window: context on both sides.
-        centre = np.zeros(length, dtype=bool)
-        centre[(length - day) // 2 : (length - day) // 2 + day] = True
-        self.centre = centre
         self.audit = positivity_audit(observed, period=day)
+
+    def cells(self, split: str, count: int | None = None) -> np.ndarray:
+        """The scored cells of ``split``: hidden, with a known true value."""
+        chosen = slice(None) if count is None else slice(count)
+        return (
+            ~self.avail[split][chosen]
+            & self.known[split][chosen]
+            & self.scored[split][chosen][:, :, None]
+        )
 
     def sample_arm(self, split: str, arm: int, indices: np.ndarray, rng) -> np.ndarray:
         spec = self.arms[arm]
@@ -431,7 +530,6 @@ def proxy_scores(lab: Lab, model, config, split: str, fill: str, seed: int = 7) 
     generator = torch.Generator().manual_seed(seed)
     truth = torch.as_tensor(lab.z[split], dtype=torch.float32)
     avail_t = torch.as_tensor(availability)
-    centre = torch.as_tensor(lab.centre)[None, :, None]
     # The same relative noise levels for every schedule length.
     levels = [
         round(level * config.diffusion_steps / 50) for level in (2, 10, 20, 30, 40)
@@ -447,7 +545,7 @@ def proxy_scores(lab: Lab, model, config, split: str, fill: str, seed: int = 7) 
             avail_t, truth, alpha.sqrt() * truth + (1 - alpha).sqrt() * noise
         )
         prediction = model(noisy, steps_t, observed=observed, mask=~avail_t, dt=1.0)
-        cells = ~avail_t & centre
+        cells = torch.as_tensor(lab.cells(split))
         by_level["true"].append(float((prediction - noise).square()[cells].mean()))
         total = {"ssl": 0.0, "iw_ssl": 0.0, "ssl_sampler": 0.0}
         weight = {"ssl": 0.0, "iw_ssl": 0.0, "ssl_sampler": 0.0}
@@ -545,7 +643,7 @@ def impute_scores(
             truth[: args.eval_max_windows],
         )
     draws, labels = sample_missing(model, config, availability, truth, args, groups)
-    cells = ~availability & lab.centre[None, :, None]
+    cells = lab.cells(split, len(availability))
     if keep is not None:
         keep.update(
             draws=draws,
@@ -554,7 +652,11 @@ def impute_scores(
             cells=cells,
             availability=availability,
         )
-    line = linear_fill(np.where(availability, truth, 0.0), ~availability)
+    # A channel without a reading in a window is drawn at the channel mean
+    # (zero after scaling) by the linear baseline.
+    anchored = availability.copy()
+    anchored[:, 0] |= ~availability.any(axis=1)
+    line = linear_fill(np.where(availability, truth, 0.0), ~anchored)
     median = np.median(draws, axis=1)
     learnable = windows(
         lab.audit["learnable"], lab.starts[split][: len(availability)], args.window
@@ -692,6 +794,8 @@ def joint_report(lab: Lab, one_shot: dict, grouped: dict, args) -> dict:
         "one_shot_scattered": score(
             shuffle_groups(one_shot["draws"], scattered, rng), scattered
         ),
+        # The grouped values in the order of the one-shot draws.
+        "repaired": score(rank_repair(grouped["draws"], one_shot["draws"])),
     }
     scored["changes"] = {
         "grouped_vs_one_shot": compare_scores(scored["one_shot"], scored["grouped"]),
@@ -701,6 +805,8 @@ def joint_report(lab: Lab, one_shot: dict, grouped: dict, args) -> dict:
         "shuffled_vs_grouped": compare_scores(
             scored["grouped"], scored["grouped_shuffled"]
         ),
+        "repaired_vs_one_shot": compare_scores(scored["one_shot"], scored["repaired"]),
+        "repaired_vs_grouped": compare_scores(scored["grouped"], scored["repaired"]),
         "scattered_vs_one_shot": compare_scores(
             score(one_shot["draws"], scattered), scored["one_shot_scattered"]
         ),
@@ -728,6 +834,30 @@ def main() -> None:
             "remove single values at random with this probability, in place of "
             "the block pattern (the test mask of CSDI's healthcare experiment)"
         ),
+    )
+    parser.add_argument(
+        "--file-test-cells",
+        action="store_true",
+        help="hide and score the test cells the data file names (eval_mask; "
+        "for AQI-36 the cells CSDI scores) in place of an artificial mask",
+    )
+    parser.add_argument(
+        "--train-on-recorded",
+        action="store_true",
+        help="hide the test cells in the scored part only; the training part "
+        "keeps every reading (as CSDI trains)",
+    )
+    parser.add_argument(
+        "--test-months",
+        default=None,
+        help="comma-separated calendar months that are scored; the other "
+        "months train (CSDI's air-quality test: 3,6,9,12)",
+    )
+    parser.add_argument(
+        "--score-normalised",
+        action="store_true",
+        help="with --joint: the paper's metrics on normalised values (as CSDI "
+        "scores its healthcare data) and not in the units of the data",
     )
     parser.add_argument("--period", type=int, default=24)
     parser.add_argument("--window", type=int, default=73)
@@ -804,6 +934,11 @@ def main() -> None:
         "--proxy-only",
         action="store_true",
         help="skip sampling; report the proxy scores only",
+    )
+    parser.add_argument(
+        "--no-proxy",
+        action="store_true",
+        help="skip the proxy scores (diagnostics that steer nothing)",
     )
     parser.add_argument(
         "--group-mode", choices=("cells", "runs", "spans", "steps"), default="cells"
@@ -898,8 +1033,9 @@ def main() -> None:
         args.save_model.parent.mkdir(parents=True, exist_ok=True)
         torch.save(model.state_dict(), args.save_model)
     results["train_seconds"] = time.time() - started
-    results["proxy_val"] = proxy_scores(lab, model, config, "val", args.fill)
-    results["proxy_test"] = proxy_scores(lab, model, config, "test", args.fill)
+    if not args.no_proxy:
+        results["proxy_val"] = proxy_scores(lab, model, config, "val", args.fill)
+        results["proxy_test"] = proxy_scores(lab, model, config, "test", args.fill)
     if args.ssl_sampled:
         split = "all" if args.whole_series else "val"
         key = f"ssl_sampled_{split}"
@@ -943,7 +1079,9 @@ def main() -> None:
                 "seed": args.seed,
                 **summary,
                 "proxy_val": {
-                    k: v for k, v in results["proxy_val"].items() if "by_level" not in k
+                    k: v
+                    for k, v in results.get("proxy_val", {}).items()
+                    if "by_level" not in k
                 },
             }
         )
