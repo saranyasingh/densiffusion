@@ -143,21 +143,31 @@ def main() -> None:
             *arguments,
             "--seed",
             str(seed),
-            "--save-model",
+            # A seed whose model is already trained (the job was stopped while
+            # sampling) is sampled from that model and not trained again.
+            "--load-model" if (out / f"seed{seed}.pt").exists() else "--save-model",
             str(out / f"seed{seed}.pt"),
             "--out",
             str(result),
         ]
         print(" ".join(command), flush=True)
+        # The lab's progress lines go to the seed's log and to this output
+        # (on the cluster: the job's file in logs/).
         with (out / f"seed{seed}.log").open("w") as log:
-            subprocess.run(
+            process = subprocess.Popen(
                 command,
-                check=True,
                 cwd=REPO,
                 env=suite.environment(),
-                stdout=log,
+                stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
+                text=True,
             )
+            for line in process.stdout:
+                log.write(line)
+                log.flush()
+                print(line, end="", flush=True)
+            if process.wait() != 0:
+                raise SystemExit(f"seed {seed} failed: see {out / f'seed{seed}.log'}")
     suite.summarise_folder(
         out,
         title=f"{args.dataset}, {LABEL[args.model]}CSDI-size model"

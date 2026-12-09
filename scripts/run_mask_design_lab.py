@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 import time
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -500,6 +501,19 @@ def denoising_error(
     return (prediction - noise.to(device)).square()
 
 
+BEGAN = time.time()
+# Largest grouped-sampling pass, in draws x steps x channels squared. The
+# largest pass of the runs before this limit existed was 1.4e8 (physionet).
+PASS_LIMIT = 2.0e8
+
+
+def note(text: str) -> None:
+    """A progress line on stderr, with the minutes since the start. No result."""
+    print(
+        f"[{(time.time() - BEGAN) / 60:7.1f} min] {text}", file=sys.stderr, flush=True
+    )
+
+
 def train(lab: Lab, model, config: TrainingConfig, probs, design, args) -> list[float]:
     rng = np.random.default_rng(args.seed)
     generator = torch.Generator().manual_seed(args.seed)
@@ -511,6 +525,7 @@ def train(lab: Lab, model, config: TrainingConfig, probs, design, args) -> list[
     availability, values = lab.avail["train"], lab.z["train"]
     history, running = [], 0.0
     model.train()
+    every, began = max(100, args.steps // 100 // 100 * 100), time.time()
     for step in range(args.steps):
         indices = rng.integers(0, len(availability), size=args.batch_size)
         avail = availability[indices]
@@ -562,6 +577,14 @@ def train(lab: Lab, model, config: TrainingConfig, probs, design, args) -> list[
         if (step + 1) % 100 == 0:
             history.append(running / 100)
             running = 0.0
+        if (step + 1) % every == 0 or step == 9:
+            pace = (time.time() - began) / (step + 1)
+            note(
+                f"training step {step + 1:,} of {args.steps:,}"
+                + (f", loss {history[-1]:.4f}" if history else "")
+                + f", {pace:.3f} s a step, "
+                f"about {pace * (args.steps - step - 1) / 60:.0f} min left"
+            )
     return history
 
 
@@ -717,9 +740,15 @@ def sample_missing(model, config, availability, truth, args, groups: int):
         model, config = respace(model, config, args.sample_steps)
     if groups <= 1:
         return DDPMSampler(model, config).sample(observed, rng=rng, **kwargs), None
+    # All windows in one pass, as every earlier run did, unless that would not
+    # fit in memory: attention over the channels grows with their square.
+    windows, length, channels = availability.shape
+    fits = max(1, int(PASS_LIMIT // (args.n_samples * length * channels**2)))
+    if windows > fits:
+        note(f"grouped sampling in passes of {fits} windows")
     whole = replace(
         config,
-        batch_size=len(availability) * args.n_samples,
+        batch_size=min(windows, fits) * args.n_samples,
         unavailable_fill="zeros" if args.fill == "zeros" else "noise",
     )
     sampler = GroupedDDPMSampler(
@@ -1135,9 +1164,15 @@ def main() -> None:
         passes = args.epochs * len(lab.avail["train"]) // args.batch_size
         args.steps = max(passes // 1000 * 1000, args.min_steps, 1000)
         print(f"{args.epochs} epochs: {args.steps} training steps", flush=True)
+    note(
+        f"data ready: {lab.observed.shape[0]:,} steps, "
+        f"{lab.observed.shape[1]} channels, "
+        f"{len(lab.avail['train']):,} training windows, device {args.device}"
+    )
     audit = {k: v for k, v in lab.audit.items() if k != "learnable"}
     probs, _ = policy_probs(lab, args.policy)
     design = lab.design("train", arm_probs=probs)
+    note(f"masks ready; training for {args.steps:,} steps")
     results = {
         "args": {
             k: (str(v) if isinstance(v, Path) else v) for k, v in vars(args).items()
@@ -1207,8 +1242,13 @@ def main() -> None:
     if not args.proxy_only:
         split = "all" if args.whole_series else "test"
         kept_one, kept_grouped = ({}, {}) if args.joint else (None, None)
+        note(
+            f"sampling one-shot: {len(lab.avail[split]):,} windows, "
+            f"{args.n_samples} draws"
+        )
         results[split] = impute_scores(lab, model, config, split, args, keep=kept_one)
         if args.groups > 1:
+            note(f"sampling grouped ({args.groups} groups)")
             results[f"{split}_grouped"] = impute_scores(
                 lab, model, config, split, args, args.groups, keep=kept_grouped
             )
@@ -1216,11 +1256,13 @@ def main() -> None:
                 results[split], results[f"{split}_grouped"]
             )
         if args.joint:
+            note("scoring")
             results[f"{split}_joint"] = joint_report(lab, kept_one, kept_grouped, args)
         if args.save_draws is not None:
             save_draws(args.save_draws, lab, kept_one, kept_grouped)
         summary = {k: results[split][k] for k in ("crps", "mae", "linear_mae")}
     results["eval_seconds"] = time.time() - started
+    note("done")
     text = json.dumps(results, indent=1)
     if args.out is not None:
         args.out.parent.mkdir(parents=True, exist_ok=True)
