@@ -103,22 +103,32 @@ every seed. Columns as in the PriSTI table.
 
 ## Zero fill instead of noise fill
 
-`electricity_mixed_csdi_size_zeros/`: the CSDI-size CSDI run on
-`electricity_mixed` with `--fill zeros` (commit `0d2f4b8`), three seeds, 9,000
-steps, with checkpoints. Only the fill differs from
-`electricity_mixed_csdi_size/`.
+`<dataset>_csdi_size_zeros/`: the CSDI-size CSDI runs with `--fill zeros`
+(`scripts/modal_csdi_size.py --fill zeros`; `electricity_mixed` at commit
+`0d2f4b8`, the other five at `f161171`), three seeds each, 200 epochs, with
+checkpoints. Only the fill differs from `<dataset>_csdi_size/`. CRPS is the
+mean of the three seeds; the change is grouped against one-shot of the same
+models, with each seed and the number of seeds where grouped is better.
 
-| Fill | One-shot CRPS | Grouped CRPS | Change | Each seed |
-| --- | ---: | ---: | ---: | --- |
-| Noise | 0.0611 | 0.0606 | -0.7% | -2.6, -0.1, +0.7 |
-| Zeros | 0.0594 | 0.0583 | -1.8% | -1.7, -2.9, -0.9 |
+| Data set | One-shot, noise | One-shot, zeros | Grouped, noise | Grouped, zeros | Change, noise | Change, zeros | 2% in every seed? |
+| --- | ---: | ---: | ---: | ---: | ---: | --- | --- |
+| `electricity_mixed` | 0.0611 | 0.0594 | 0.0606 | 0.0583 | -0.7% | -1.8% (-1.7, -2.9, -0.9); 3/3 | no |
+| `electricity` | 0.0963 | 0.1091 | 0.0920 | 0.1126 | -4.4% | +3.6% (+1.4, +7.8, +1.5); 0/3 | no |
+| `traffic` | 0.3543 | 0.4394 | 0.3528 | 0.3913 | -0.3% | -10.7% (-16.3, -9.0, -6.9); 3/3 | yes |
+| `physionet` | 0.3927 | 0.4267 | 0.4102 | 0.4191 | +4.5% | -1.8% (-3.5, -1.4, -0.4); 3/3 | no |
+| `aqi36` | 0.1209 | 0.1235 | 0.1228 | 0.1227 | +1.5% | -0.6% (+1.3, +0.7, -4.0); 1/3 | no |
+| `beijing_air` | 0.3106 | 0.2875 | 0.3096 | 0.2964 | -0.3% | +3.1% (+1.1, +3.4, +4.8); 0/3 | no |
+| Mean of six | | | | | +0.0% | -1.4% | |
+
+The two fills are different trained models, so their one-shot columns differ
+by seed-to-seed variation as well as by the fill.
 
 ## Checkpoints
 
 `seed<k>.pt` in each folder is the trained model of that seed
 (`torch.save(model.state_dict())`, written by `--save-model`). They are here
 for the 18 CSDI-size models at 200 epochs, the 18 at 2,000 steps, the 18
-PriSTI and the 18 SSSD models at this size, the 3 zero-fill models, and the
+PriSTI and the 18 SSSD models at this size, the 18 zero-fill models, and the
 18 SSSD models of the suite (`grouped_suite/<dataset>/sssd/`). The suite's CSDI
 and PriSTI checkpoints are in `outputs/grouped_suite/` on
 `claude/optimal-masking`. The draws (`seed<k>_draws.npz`) are not here; they
