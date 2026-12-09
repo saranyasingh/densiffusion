@@ -34,6 +34,8 @@ Written by `scripts/report_grouped_suite.py` from the suite's own output files. 
 
 ![Split pairs under the three samplers](figures/split_pairs_three_samplers.png)
 
+![Split-pair gap per sampler](figures/split_pair_gap_bars.png)
+
 ![Mean change of each metric](figures/change_heatmaps.png)
 
 ## 2. CRPS change, every seed

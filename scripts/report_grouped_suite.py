@@ -241,6 +241,8 @@ def tables(runs: dict, figures: bool) -> str:
             "![Split pairs under the three samplers]"
             "(figures/split_pairs_three_samplers.png)",
             "",
+            "![Split-pair gap per sampler](figures/split_pair_gap_bars.png)",
+            "",
             "![Mean change of each metric](figures/change_heatmaps.png)",
             "",
         ]
@@ -1438,6 +1440,60 @@ def figure_split_pairs(runs: dict, path: Path, plt) -> None:
     plt.close(figure)
 
 
+def figure_gap_bars(runs: dict, path: Path, plt) -> None:
+    """Distance of split-pair agreement from the truth, per sampler."""
+    distance = {
+        sampler: float(
+            np.mean(
+                [
+                    abs(coherence(run, "same_time_two_groups")[sampler, "gap"])
+                    for run in runs.values()
+                ]
+            )
+        )
+        for sampler in SAMPLERS
+    }
+    figure, axis = plt.subplots(figsize=(6.8, 4.5))
+    style(axis)
+    axis.grid(False)
+    axis.grid(axis="y", color=GRID, linewidth=0.8)
+    for column, sampler in enumerate(SAMPLERS):
+        axis.bar(column, distance[sampler], width=0.56, color=SAMPLER_COLOR[sampler])
+        axis.text(
+            column,
+            distance[sampler] + 0.15,
+            f"{distance[sampler]:.1f}",
+            ha="center",
+            va="bottom",
+            fontsize=15,
+            fontweight="bold",
+            color=INK,
+        )
+    axis.set_xticks(range(len(SAMPLERS)), [SAMPLER_NAME[s] for s in SAMPLERS])
+    axis.tick_params(axis="x", labelsize=11.5, labelcolor=INK)
+    axis.set_xlim(-0.55, len(SAMPLERS) - 0.45)
+    axis.set_ylim(0, 1.2 * max(distance.values()))
+    axis.set_ylabel(
+        "Distance from the truth (points)\nLower is better", color=INK_2, fontsize=9
+    )
+    axis.set_title(
+        "Split pairs: how far the share moving the same way is from the truth's.\n"
+        f"Mean over {len(runs)} jobs of the size of the gap, 3 seeds each.",
+        fontsize=9,
+        color=INK_2,
+        loc="left",
+    )
+    headline(
+        figure,
+        f"Re-pairing cuts grouped's coherence gap from {distance['grouped']:.1f} "
+        f"to {distance['repaired']:.1f} points",
+        13,
+    )
+    figure.tight_layout(rect=(0, 0, 1, 0.94))
+    figure.savefig(path, dpi=200, facecolor="#ffffff")
+    plt.close(figure)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--root", type=Path, default=REPO / "outputs/grouped_suite")
@@ -1468,6 +1524,7 @@ def main() -> None:
         figure_repair_cost(runs, out / "repair_crps_sum.png", plt)
         figure_rule_tally(runs, out / "repair_needed.png", plt)
         figure_split_pairs(runs, out / "split_pairs_three_samplers.png", plt)
+        figure_gap_bars(runs, out / "split_pair_gap_bars.png", plt)
         figure_heatmaps(runs, out / "change_heatmaps.png", plt)
         figure_seeds(runs, out / "crps_change_by_seed.png", plt)
         figure_coherence(runs, out / "coherence_split_pairs.png", plt)
