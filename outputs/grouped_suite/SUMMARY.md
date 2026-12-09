@@ -16,6 +16,12 @@ Written by `scripts/report_grouped_suite.py` from the suite's own output files. 
 
 ![Re-pairing restores coherence](figures/repair_restores_coherence.png)
 
+![Every trained model](figures/tally_by_seed.png)
+
+![Gain by model](figures/gain_by_model.png)
+
+![Gain by kind of gap](figures/gain_by_gap_kind.png)
+
 ![Mean change of each metric](figures/change_heatmaps.png)
 
 ## 2. CRPS change, every seed

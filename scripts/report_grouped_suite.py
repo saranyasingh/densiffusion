@@ -222,6 +222,12 @@ def tables(runs: dict, figures: bool) -> str:
             "",
             "![Re-pairing restores coherence](figures/repair_restores_coherence.png)",
             "",
+            "![Every trained model](figures/tally_by_seed.png)",
+            "",
+            "![Gain by model](figures/gain_by_model.png)",
+            "",
+            "![Gain by kind of gap](figures/gain_by_gap_kind.png)",
+            "",
             "![Mean change of each metric](figures/change_heatmaps.png)",
             "",
         ]
@@ -871,6 +877,183 @@ def figure_repair(runs: dict, path: Path, plt, model: str = "csdi") -> None:
     plt.close(figure)
 
 
+def headline(figure, text: str, size: float = 14) -> None:
+    figure.suptitle(
+        text, fontsize=size, color=INK, x=0.02, ha="left", fontweight="bold"
+    )
+
+
+def figure_tally(runs: dict, path: Path, plt) -> None:
+    """One square per trained model: is grouped better than one-shot?"""
+    figure, axis = plt.subplots(figsize=(8.2, 4.3))
+    total = wins = 0
+    for row, dataset in enumerate(DATASETS):
+        column = 0
+        for model in MODELS:
+            if (dataset, model) not in runs:
+                column += 4
+                continue
+            for value, _ in change(runs[dataset, model], "crps"):
+                total += 1
+                wins += value < 0
+                axis.add_patch(
+                    plt.Rectangle(
+                        (column, -row), 0.86, 0.86, color=BLUE if value < 0 else RED
+                    )
+                )
+                column += 1
+            column += 1
+        axis.text(
+            -0.4, -row + 0.43, dataset, ha="right", va="center", fontsize=10, color=INK
+        )
+    for k, model in enumerate(MODELS):
+        axis.text(
+            4 * k + 1.43, 1.25, MODEL_NAME[model], ha="center", fontsize=10.5, color=INK
+        )
+    axis.text(0, -len(DATASETS) + 0.55, "■ grouped better", color=BLUE, fontsize=10)
+    axis.text(4.6, -len(DATASETS) + 0.55, "■ grouped worse", color=RED, fontsize=10)
+    axis.text(
+        9.2,
+        -len(DATASETS) + 0.55,
+        "one square = one seed",
+        color=INK_2,
+        fontsize=9.5,
+    )
+    axis.set_xlim(-4.6, 11.4)
+    axis.set_ylim(-len(DATASETS) + 0.3, 1.9)
+    axis.set_aspect("equal")
+    axis.axis("off")
+    headline(
+        figure,
+        f"Grouped sampling has the lower CRPS in {wins} of {total} trained models",
+    )
+    figure.tight_layout(rect=(0, 0, 1, 0.93))
+    figure.savefig(path, dpi=200, facecolor="#ffffff")
+    plt.close(figure)
+
+
+def figure_models(runs: dict, path: Path, plt) -> None:
+    """Mean CRPS change per model, with one dot per data set."""
+    figure, axis = plt.subplots(figsize=(7.4, 4.4))
+    style(axis)
+    axis.grid(False)
+    axis.grid(axis="y", color=GRID, linewidth=0.8)
+    best, best_wins = None, -1
+    for column, model in enumerate(MODELS):
+        values = [
+            mean_change(runs[d, model], "crps") for d in DATASETS if (d, model) in runs
+        ]
+        if not values:
+            continue
+        wins = sum(value < 0 for value in values)
+        if wins > best_wins:
+            best, best_wins, count = model, wins, len(values)
+        mean = float(np.mean(values))
+        axis.bar(column, mean, width=0.56, color=MODEL_COLOR[model], alpha=0.35)
+        spread = np.linspace(-0.17, 0.17, len(values))
+        axis.plot(
+            column + spread,
+            values,
+            "o",
+            color=MODEL_COLOR[model],
+            markersize=8,
+            markeredgecolor="#ffffff",
+            markeredgewidth=1.2,
+        )
+        axis.text(
+            column + 0.33,
+            mean,
+            f"mean\n{signed(mean)}",
+            ha="left",
+            va="center",
+            fontsize=10.5,
+            fontweight="bold",
+            color=INK,
+        )
+    axis.axhline(0, color=INK_2, linewidth=1)
+    axis.set_xticks(range(len(MODELS)), [MODEL_NAME[m] for m in MODELS])
+    axis.tick_params(axis="x", labelsize=11, labelcolor=INK)
+    axis.set_xlim(-0.5, len(MODELS) - 0.3)
+    axis.set_ylabel(
+        "CRPS change, one-shot to grouped (%)\nBelow zero is better",
+        color=INK_2,
+        fontsize=9,
+    )
+    axis.set_title(
+        "Dots: the data sets (mean of 3 seeds). Bar: their mean.",
+        fontsize=9,
+        color=INK_2,
+        loc="left",
+    )
+    text = (
+        f"With {MODEL_NAME[best]}, grouped is better on every data set"
+        if best_wins == count
+        else f"{MODEL_NAME[best]} gains on {best_wins} of {count} data sets"
+    )
+    headline(figure, text)
+    figure.tight_layout(rect=(0, 0, 1, 0.94))
+    figure.savefig(path, dpi=200, facecolor="#ffffff")
+    plt.close(figure)
+
+
+def figure_masks(runs: dict, path: Path, plt) -> None:
+    """Mean CRPS change by kind of missing data."""
+    kinds = (
+        (
+            "Long shared gaps\n(gap mask)",
+            [d for d in DATASETS if "gap mask" in MASK[d]],
+        ),
+        (
+            "Scattered gaps\n(CSDI's own tests)",
+            [d for d in DATASETS if "CSDI" in MASK[d]],
+        ),
+    )
+    figure, axis = plt.subplots(figsize=(6.6, 4.4))
+    style(axis)
+    axis.grid(False)
+    axis.grid(axis="y", color=GRID, linewidth=0.8)
+    means, counts = [], []
+    for column, (_, datasets) in enumerate(kinds):
+        values = [
+            mean_change(runs[d, m], "crps")
+            for d in datasets
+            for m in MODELS
+            if (d, m) in runs
+        ]
+        mean = float(np.mean(values)) if values else np.nan
+        means.append(mean)
+        axis.bar(column, mean, width=0.5, color=BLUE if mean < 0 else RED)
+        axis.text(
+            column,
+            mean + (-0.15 if mean < 0 else 0.15),
+            signed(mean),
+            ha="center",
+            va="top" if mean < 0 else "bottom",
+            fontsize=15,
+            fontweight="bold",
+            color=INK,
+        )
+        counts.append(f"{sum(v < 0 for v in values)} of {len(values)} jobs better")
+    axis.axhline(0, color=INK_2, linewidth=1)
+    axis.set_xticks(
+        range(len(kinds)),
+        [f"{name}\n{count}" for (name, _), count in zip(kinds, counts, strict=True)],
+    )
+    axis.tick_params(axis="x", labelsize=11, labelcolor=INK)
+    axis.set_xlim(-0.6, len(kinds) - 0.4)
+    low = np.nanmin(means + [0.0])
+    axis.set_ylim(1.25 * low - 0.3, 1.8)
+    axis.set_ylabel(
+        "Mean CRPS change, one-shot to grouped (%)", color=INK_2, fontsize=9
+    )
+    headline(
+        figure, "The gain shows up on long shared gaps, not on scattered ones", 12.5
+    )
+    figure.tight_layout(rect=(0, 0, 1, 0.94))
+    figure.savefig(path, dpi=200, facecolor="#ffffff")
+    plt.close(figure)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--root", type=Path, default=REPO / "outputs/grouped_suite")
@@ -892,6 +1075,9 @@ def main() -> None:
         figure_headline(runs, out / "headline_crps.png", plt)
         figure_best_dataset(runs, out / "best_dataset.png", plt)
         figure_repair(runs, out / "repair_restores_coherence.png", plt)
+        figure_tally(runs, out / "tally_by_seed.png", plt)
+        figure_models(runs, out / "gain_by_model.png", plt)
+        figure_masks(runs, out / "gain_by_gap_kind.png", plt)
         figure_heatmaps(runs, out / "change_heatmaps.png", plt)
         figure_seeds(runs, out / "crps_change_by_seed.png", plt)
         figure_coherence(runs, out / "coherence_split_pairs.png", plt)
