@@ -37,7 +37,8 @@ length, to separate the size of the model from the length of its training.
 With ``--steps``, ``aqi36`` is a data set for CSDI here too.
 
 ``--fill zeros`` trains and samples with a zero at the cells that have no
-value, instead of noise, and writes to a folder ending in ``_zeros``.
+value, instead of noise, and writes to a folder ending in ``_zeros``. With
+it, ``aqi36`` is a data set for CSDI here too (70,000 steps).
 
 These are not suite results: they have their own settings and their own
 output folders, and the suite's numbers stay as they are.
@@ -253,7 +254,7 @@ def main(
         raise SystemExit("--fill takes noise or zeros")
     if model not in MODELS:
         raise SystemExit(f"--model takes one of {', '.join(MODELS)}")
-    if dataset == "aqi36" and model == "csdi" and not steps:
+    if dataset == "aqi36" and model == "csdi" and not steps and fill == "noise":
         raise SystemExit("aqi36 has its own script: scripts/modal_aqi36_csdi_size.py")
     if dataset not in (*STEPS, "aqi36"):
         raise SystemExit(f"--dataset takes one of {', '.join(STEPS)}, aqi36")
