@@ -11,6 +11,12 @@
 # 64 channels, 8 heads, 50 diffusion steps). The dense series is read for the
 # scores only.
 #
+# The sparse copy is the one of the write-up's experiments: a block of 13
+# steps hidden in all channels after every 12 observed, plus irregular and
+# channel-specific gaps. With the preset's own 12 hidden after 12 observed the
+# block falls on the same hours every day and most scored cells can never be
+# learned (docs/optimal_masking.md, section 1).
+#
 # One-time setup on a login node (needs internet):
 #   uv sync --extra research
 #   mkdir -p logs data
@@ -90,10 +96,13 @@ output="${OUTPUT_ROOT}/paper_${DATASET}_${FILL}_s${SEED}_${JOB}"
 mkdir -p logs "$output/one_shot" "$output/grouped"
 
 runner() {
-    # The pipeline's sparse pattern (shared blocks and irregular gaps) and its
-    # even-mix training masks; --impute-only stops after the fill scores.
+    # The pipeline's sparse pattern (shared blocks and irregular gaps) with a
+    # block of 13 steps, and its even-mix training masks; --impute-only stops
+    # after the fill scores.
     $RUN scripts/run_csdi_chronos2_bandit.py \
         --preset electricity_mixed \
+        --block-length 13 \
+        --observe-length 12 \
         --data "$DATA" \
         --device "$DEVICE" \
         --mask-strategy even_mix \
