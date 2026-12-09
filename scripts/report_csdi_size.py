@@ -70,12 +70,26 @@ def save(figure, path: Path, plt, top: float = 0.93) -> None:
     print(path.relative_to(REPO) if path.is_relative_to(REPO) else path)
 
 
-def figure_grid(large: dict, path: Path, plt) -> None:
+def figure_grid(large: dict, path: Path, plt, title: str | None = None) -> None:
     """Mean CRPS change of every fully trained job, as a coloured grid."""
     figure, axis = plt.subplots(figsize=(8.4, 4.6))
     passed = 0
     for row, dataset in enumerate(DATASETS):
         for column, model in enumerate(MODELS):
+            if len(large.get((dataset, model), ())) != 3:
+                axis.add_patch(
+                    plt.Rectangle((column, -row), 0.94, 0.9, color=rep.AXIS, alpha=0.35)
+                )
+                axis.text(
+                    column + 0.47,
+                    -row + 0.45,
+                    "not run",
+                    ha="center",
+                    va="center",
+                    fontsize=9.5,
+                    color=rep.INK_2,
+                )
+                continue
             mean, error, each = change(large[dataset, model], "crps")
             strength = min(abs(mean) / 12, 1)
             base = rep.BLUE if mean < 0 else rep.RED
@@ -135,8 +149,9 @@ def figure_grid(large: dict, path: Path, plt) -> None:
     axis.axis("off")
     rep.headline(
         figure,
-        f"Fully trained: {passed} of {len(DATASETS) * len(MODELS)} jobs pass the rule, "
-        "all on long shared gaps",
+        title
+        or f"Fully trained: {passed} of {len(DATASETS) * len(MODELS)} jobs pass the "
+        "rule, all on long shared gaps",
         size=13,
     )
     save(figure, path, plt)
@@ -1124,6 +1139,20 @@ def main() -> None:
     )
     figure_time_steps(large, args.results, figures / "time_step_grouping.png", plt)
     figure_grouping_grid(large, args.results, figures / "csdi_grouping_grid.png", plt)
+    spans = {
+        (dataset, model): seeds(args.results / f"{dataset}{FOLDER[model]}_spans")
+        for dataset in DATASETS
+        for model in MODELS
+    }
+    done = [key for key, joint in spans.items() if len(joint) == 3]
+    worse = sum(change(spans[key], "crps")[0] > 0.5 for key in done)
+    figure_grid(
+        spans,
+        figures / "full_training_grid_spans.png",
+        plt,
+        f"Fully trained, span grouping: {len(done)} of 18 jobs run, "
+        f"{worse} worse than one-shot by more than 0.5%",
+    )
     figure_scattered_grouping(
         large, args.results, figures / "scattered_gaps_grouping.png", plt
     )
