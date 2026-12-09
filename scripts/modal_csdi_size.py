@@ -36,6 +36,9 @@ to a folder ending in ``_s2000``: the CSDI-size model at the suite's training
 length, to separate the size of the model from the length of its training.
 With ``--steps``, ``aqi36`` is a data set for CSDI here too.
 
+``--fill zeros`` trains and samples with a zero at the cells that have no
+value, instead of noise, and writes to a folder ending in ``_zeros``.
+
 These are not suite results: they have their own settings and their own
 output folders, and the suite's numbers stay as they are.
 
@@ -119,10 +122,16 @@ def _python(*arguments: str, commit: str) -> None:
 
 
 def _name(
-    dataset: str, smoke: bool, draws: int, model: str = "csdi", steps: int = 0
+    dataset: str,
+    smoke: bool,
+    draws: int,
+    model: str = "csdi",
+    steps: int = 0,
+    fill: str = "noise",
 ) -> str:
     middle = "" if model == "csdi" else f"_{model}"
     name = f"{dataset}{middle}_csdi_size" + (f"_s{steps}" if steps else "")
+    name += "" if fill == "noise" else f"_{fill}"
     name += "_smoke" if smoke else ""
     return name if draws == 4 else f"{name}_d{draws}"
 
@@ -140,7 +149,13 @@ def training_steps(dataset: str, model: str, suite, given: int = 0) -> int:
 
 
 def job_arguments(
-    dataset: str, model: str, draws: int, smoke: bool, suite, given: int = 0
+    dataset: str,
+    model: str,
+    draws: int,
+    smoke: bool,
+    suite,
+    given: int = 0,
+    fill: str = "noise",
 ) -> list:
     """The lab arguments of one job: data set, model, size, steps, draws."""
     own = list(suite.MODELS[model])
@@ -149,7 +164,9 @@ def job_arguments(
     trained = training_steps(dataset, model, suite, given)
     steps = SMOKE if smoke else ("--steps", str(trained))
     spec = suite.DATASETS[dataset]
-    return [*spec["lab"].split(), *own, *SIZE, *steps, "--n-samples", str(draws)]
+    size = list(SIZE)
+    size[size.index("--fill") + 1] = fill
+    return [*spec["lab"].split(), *own, *size, *steps, "--n-samples", str(draws)]
 
 
 @app.function(
@@ -223,6 +240,7 @@ def main(
     seeds: str = "0,1,2",
     draws: int = 4,
     steps: int = 0,
+    fill: str = "noise",
     smoke: bool = False,
     allow_dirty: bool = False,
     out_dir: str = "outputs",
@@ -231,6 +249,8 @@ def main(
     sys.path.insert(0, str(REPO / "scripts"))
     import run_grouped_suite as suite
 
+    if fill not in ("noise", "zeros"):
+        raise SystemExit("--fill takes noise or zeros")
     if model not in MODELS:
         raise SystemExit(f"--model takes one of {', '.join(MODELS)}")
     if dataset == "aqi36" and model == "csdi" and not steps:
@@ -250,10 +270,10 @@ def main(
     if GPU.upper() != "L4":
         print(f"NOTE: GPU is {GPU}, not L4. Course rule: one line on Ed first.")
     spec = suite.DATASETS[dataset]
-    arguments = job_arguments(dataset, model, draws, smoke, suite, steps)
+    arguments = job_arguments(dataset, model, draws, smoke, suite, steps, fill)
     trained = training_steps(dataset, model, suite, steps)
     job = {
-        "name": _name(dataset, smoke, draws, model, steps),
+        "name": _name(dataset, smoke, draws, model, steps, fill),
         "file": spec["file"],
         "prepare": spec["prepare"],
         "arguments": arguments,
