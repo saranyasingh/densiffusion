@@ -24,6 +24,14 @@ Written by `scripts/report_grouped_suite.py` from the suite's own output files. 
 
 ![Coherence against scores](figures/coherence_vs_scores.png)
 
+![Coherence by model](figures/coherence_by_model.png)
+
+![Where coherence is lost](figures/coherence_scope.png)
+
+![Re-pairing and CRPS-sum](figures/repair_crps_sum.png)
+
+![Where re-pairing is needed](figures/repair_needed.png)
+
 ![Mean change of each metric](figures/change_heatmaps.png)
 
 ## 2. CRPS change, every seed

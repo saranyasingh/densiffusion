@@ -230,6 +230,14 @@ def tables(runs: dict, figures: bool) -> str:
             "",
             "![Coherence against scores](figures/coherence_vs_scores.png)",
             "",
+            "![Coherence by model](figures/coherence_by_model.png)",
+            "",
+            "![Where coherence is lost](figures/coherence_scope.png)",
+            "",
+            "![Re-pairing and CRPS-sum](figures/repair_crps_sum.png)",
+            "",
+            "![Where re-pairing is needed](figures/repair_needed.png)",
+            "",
             "![Mean change of each metric](figures/change_heatmaps.png)",
             "",
         ]
@@ -1126,6 +1134,233 @@ def figure_coherence_vs_scores(runs: dict, path: Path, plt) -> None:
     plt.close(figure)
 
 
+def figure_coherence_models(runs: dict, path: Path, plt) -> None:
+    """Agreement of split pairs per model under the three samplers."""
+    figure, axis = plt.subplots(figsize=(8.2, 4.6))
+    style(axis)
+    axis.grid(False)
+    axis.grid(axis="y", color=GRID, linewidth=0.8)
+    width = 0.25
+    flat = None
+    for column, model in enumerate(MODELS):
+        blocks = [
+            coherence(runs[d, model], "same_time_two_groups")
+            for d in DATASETS
+            if (d, model) in runs
+        ]
+        if not blocks:
+            continue
+        truth = float(np.mean([b["one_shot", "truth"] for b in blocks]))
+        for k, sampler in enumerate(SAMPLERS):
+            share = float(np.mean([b[sampler, "draws"] for b in blocks]))
+            if sampler == "one_shot" and (flat is None or share < flat[1]):
+                flat = (model, share)
+            x = column + (k - 1) * (width + 0.02)
+            axis.bar(
+                x,
+                share,
+                width=width,
+                color=SAMPLER_COLOR[sampler],
+                label=SAMPLER_NAME[sampler] if column == 0 else None,
+            )
+            axis.text(x, share + 1, f"{share:.0f}", ha="center", fontsize=10, color=INK)
+        axis.plot(
+            [column - 0.42, column + 0.42],
+            [truth, truth],
+            color=INK,
+            linewidth=1.6,
+            label="Truth" if column == 0 else None,
+        )
+    axis.axhline(50, color=INK_2, linewidth=1, linestyle=(0, (3, 3)))
+    axis.text(
+        1.01,
+        50,
+        "50%:\nno link",
+        transform=axis.get_yaxis_transform(),
+        va="center",
+        fontsize=9,
+        color=INK_2,
+    )
+    axis.set_xticks(range(len(MODELS)), [MODEL_NAME[m] for m in MODELS])
+    axis.tick_params(axis="x", labelsize=11, labelcolor=INK)
+    axis.set_ylim(0, 100)
+    axis.set_ylabel("Split pairs moving the same way (%)", color=INK_2, fontsize=9)
+    axis.legend(frameon=False, fontsize=9.5, loc="upper center", ncols=4)
+    axis.set_title(
+        "Same-time pairs drawn in different groups, mean over the data sets.",
+        fontsize=9,
+        color=INK_2,
+        loc="left",
+    )
+    headline(
+        figure,
+        f"{MODEL_NAME[flat[0]]}'s one-shot draws have no link between sensors to lose",
+        13,
+    )
+    figure.tight_layout(rect=(0, 0, 1, 0.94))
+    figure.savefig(path, dpi=200, facecolor="#ffffff")
+    plt.close(figure)
+
+
+def figure_coherence_scope(runs: dict, path: Path, plt) -> None:
+    """Fall in agreement on split pairs against all same-time pairs."""
+    split, everything, shares = [], [], []
+    for run in runs.values():
+        two = coherence(run, "same_time_two_groups")
+        all_pairs = coherence(run, "same_time")
+        split.append(two["one_shot", "draws"] - two["grouped", "draws"])
+        everything.append(
+            all_pairs["one_shot", "draws"] - all_pairs["grouped", "draws"]
+        )
+        shares.append(100 * two["pairs"] / all_pairs["pairs"])
+    figure, axis = plt.subplots(figsize=(6.6, 4.5))
+    style(axis)
+    axis.grid(False)
+    axis.grid(axis="y", color=GRID, linewidth=0.8)
+    names = ("Split pairs only", "All same-time pairs")
+    for column, values in enumerate((split, everything)):
+        mean = float(np.mean(values))
+        axis.bar(column, mean, width=0.5, color=SAMPLER_COLOR["grouped"])
+        axis.text(
+            column,
+            mean + 0.3,
+            f"{mean:.1f} points",
+            ha="center",
+            va="bottom",
+            fontsize=14,
+            fontweight="bold",
+            color=INK,
+        )
+    axis.axhline(0, color=INK_2, linewidth=1)
+    axis.set_xticks(range(2), names)
+    axis.tick_params(axis="x", labelsize=11, labelcolor=INK)
+    axis.set_xlim(-0.6, 1.6)
+    axis.set_ylim(0, 1.3 * max(np.mean(split), 1))
+    axis.set_ylabel(
+        "Fall in pairs moving the same way,\none-shot to grouped (points)",
+        color=INK_2,
+        fontsize=9,
+    )
+    axis.set_title(
+        f"Mean of {len(split)} jobs. Split pairs are {np.median(shares):.0f}% of all "
+        f"same-time pairs\nin the median job "
+        f"({min(shares):.0f}% to {max(shares):.0f}%).",
+        fontsize=9,
+        color=INK_2,
+        loc="left",
+    )
+    headline(figure, "The coherence loss is confined to the split pairs", 13.5)
+    figure.tight_layout(rect=(0, 0, 1, 0.94))
+    figure.savefig(path, dpi=200, facecolor="#ffffff")
+    plt.close(figure)
+
+
+def figure_repair_cost(runs: dict, path: Path, plt) -> None:
+    """CRPS-sum change of grouped and of re-paired, per job."""
+    jobs = sorted(runs, key=lambda key: mean_change(runs[key], "crps_sum"))
+    figure, axis = plt.subplots(figsize=(8.6, 0.36 * len(jobs) + 1.9))
+    style(axis)
+    rows = np.arange(len(jobs))[::-1]
+    gaps = []
+    for row, key in zip(rows, jobs, strict=True):
+        grouped = mean_change(runs[key], "crps_sum")
+        repaired = mean_change(runs[key], "crps_sum", "repaired_vs_one_shot")
+        gaps.append(abs(repaired - grouped))
+        axis.plot([grouped, repaired], [row, row], color=AXIS, linewidth=2, zorder=1)
+        for value, sampler in ((grouped, "grouped"), (repaired, "repaired")):
+            axis.plot(
+                value,
+                row,
+                "o",
+                color=SAMPLER_COLOR[sampler],
+                markersize=8,
+                markeredgecolor="#ffffff",
+                markeredgewidth=1.1,
+                label=SAMPLER_NAME[sampler] if row == rows[0] else None,
+            )
+    axis.axvline(0, color=INK_2, linewidth=1)
+    axis.set_yticks(rows, [f"{d}  ·  {MODEL_NAME[m]}" for d, m in jobs])
+    axis.tick_params(axis="y", labelsize=9.5, labelcolor=INK)
+    axis.legend(frameon=False, fontsize=10, loc="upper right")
+    axis.set_xlabel(
+        "Mean CRPS-sum change against one-shot (%, 3 seeds). Left of zero is better.",
+        color=INK_2,
+        fontsize=9,
+    )
+    axis.set_title(
+        "CRPS, MAE and MSE are identical for grouped and re-paired by construction.",
+        fontsize=9,
+        color=INK_2,
+        loc="left",
+    )
+    headline(
+        figure,
+        f"Re-pairing moves CRPS-sum by at most {max(gaps):.1f} points in any job",
+        13.5,
+    )
+    figure.tight_layout(rect=(0, 0, 1, 0.95))
+    figure.savefig(path, dpi=200, facecolor="#ffffff")
+    plt.close(figure)
+
+
+def figure_rule_tally(runs: dict, path: Path, plt) -> None:
+    """One square per trained model: is grouped's coherence gap worse?"""
+    figure, axis = plt.subplots(figsize=(8.2, 4.3))
+    total = flagged = 0
+    for row, dataset in enumerate(DATASETS):
+        for k, model in enumerate(MODELS):
+            if (dataset, model) not in runs:
+                continue
+            seeds = runs[dataset, model]["seeds"]
+            for j, seed in enumerate(sorted(seeds)):
+                blocks = seeds[seed]["coherence"]
+                worse = False
+                for key in ("same_time", "same_time_two_groups"):
+                    entry = blocks[key]["grouped_minus_one_shot"]
+                    worse = worse or entry["gap"] > 2 * entry["gap_se"]
+                total += 1
+                flagged += worse
+                axis.add_patch(
+                    plt.Rectangle(
+                        (4 * k + j, -row),
+                        0.86,
+                        0.86,
+                        color=SAMPLER_COLOR["repaired"] if worse else MID,
+                    )
+                )
+        axis.text(
+            -0.4, -row + 0.43, dataset, ha="right", va="center", fontsize=10, color=INK
+        )
+    for k, model in enumerate(MODELS):
+        axis.text(
+            4 * k + 1.43, 1.25, MODEL_NAME[model], ha="center", fontsize=10.5, color=INK
+        )
+    base = -len(DATASETS) + 0.55
+    axis.text(
+        0, base, "■ re-pairing needed", color=SAMPLER_COLOR["repaired"], fontsize=10
+    )
+    axis.text(5.2, base, "■ grouped is fine as it is", color=INK_2, fontsize=10)
+    axis.set_xlim(-4.6, 11.4)
+    axis.set_ylim(-len(DATASETS) + 0.3, 1.9)
+    axis.set_aspect("equal")
+    axis.axis("off")
+    headline(
+        figure,
+        f"Re-pairing is needed in {flagged} of {total} trained models",
+    )
+    figure.text(
+        0.02,
+        0.9,
+        "Needed: grouped's gap to the truth exceeds one-shot's "
+        "by more than 2 standard errors. One square = one seed.",
+        fontsize=9,
+        color=INK_2,
+    )
+    figure.tight_layout(rect=(0, 0, 1, 0.9))
+    figure.savefig(path, dpi=200, facecolor="#ffffff")
+    plt.close(figure)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--root", type=Path, default=REPO / "outputs/grouped_suite")
@@ -1151,6 +1386,10 @@ def main() -> None:
         figure_models(runs, out / "gain_by_model.png", plt)
         figure_masks(runs, out / "gain_by_gap_kind.png", plt)
         figure_coherence_vs_scores(runs, out / "coherence_vs_scores.png", plt)
+        figure_coherence_models(runs, out / "coherence_by_model.png", plt)
+        figure_coherence_scope(runs, out / "coherence_scope.png", plt)
+        figure_repair_cost(runs, out / "repair_crps_sum.png", plt)
+        figure_rule_tally(runs, out / "repair_needed.png", plt)
         figure_heatmaps(runs, out / "change_heatmaps.png", plt)
         figure_seeds(runs, out / "crps_change_by_seed.png", plt)
         figure_coherence(runs, out / "coherence_split_pairs.png", plt)
