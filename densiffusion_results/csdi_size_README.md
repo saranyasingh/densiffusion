@@ -123,6 +123,61 @@ models, with each seed and the number of seeds where grouped is better.
 The two fills are different trained models, so their one-shot columns differ
 by seed-to-seed variation as well as by the fill.
 
+## Other sampler settings, from the same checkpoints
+
+`scripts/modal_csdi_size_sample.py` (commit `b506b18`) loads the checkpoints of
+a run and repeats the comparison with one sampler setting changed; nothing is
+trained. Change in CRPS against one-shot sampling: mean of the three seeds,
+then each seed. Negative means grouped is better.
+
+### CSDI: groups only below diffusion step 30
+
+`<dataset>_csdi_size_below30/`: `--group-below 30` on the checkpoints of
+`<dataset>_csdi_size/` (2.2 sampling passes for a draw instead of 3). One-shot
+sampling repeats the original run exactly.
+
+| Data set | Groups at every step | Groups below step 30 | 2% in every seed? |
+| --- | --- | --- | --- |
+| `electricity_mixed` | -0.7% (-2.6, -0.1, +0.7) | -2.7% (-4.1, -2.4, -1.5) | no |
+| `electricity` | -4.4% (-0.4, -5.3, -7.7) | -7.1% (-4.1, -7.4, -9.9) | yes |
+| `traffic` | -0.3% (-3.2, +0.4, +2.0) | +1.4% (-2.5, -0.2, +6.9) | no |
+| `physionet` | +4.5% (+3.7, +4.3, +5.3) | +4.4% (+3.6, +4.0, +5.7) | no |
+| `aqi36` | +1.5% (+0.8, +0.1, +3.7) | +1.8% (+0.5, +4.4, +0.6) | no |
+| `beijing_air` | -0.3% (-3.0, +1.8, +0.2) | +0.5% (+1.2, -0.6, +1.0) | no |
+| Mean of six | +0.0% | -0.3% | |
+
+### CSDI on physionet: groups of whole time steps
+
+`--group-mode steps`, the grouping for values missing at scattered single
+cells, on the checkpoints of `physionet_csdi_size/`.
+
+| Grouping | Folder | Grouped CRPS | Change against one-shot |
+| --- | --- | ---: | --- |
+| Runs, every step (the suite's) | `physionet_csdi_size/` | 0.4102 | +4.5% (+3.7, +4.3, +5.3) |
+| Runs, below step 30 | `physionet_csdi_size_below30/` | 0.4101 | +4.4% (+3.6, +4.0, +5.7) |
+| Time steps, every step | `physionet_csdi_size_steps/` | 0.3890 | -0.9% (-2.4, -1.2, +0.7) |
+| Time steps, below step 30 | `physionet_csdi_size_steps_below30/` | 0.3894 | -0.8% (-2.2, -1.0, +0.7) |
+
+One-shot CRPS is 0.3927 in all four. With groups of whole time steps no two
+cells of one time step are in different groups, so the table of split pairs
+in those `summary.md` has no numbers.
+
+### PriSTI at equal cost: one-shot with 12 draws
+
+`<dataset>_pristi_csdi_size_draws12/`: 12 draws for every sampler, on the
+checkpoints of `<dataset>_pristi_csdi_size/`. Grouped sampling with 4 draws
+and 3 groups costs what one-shot sampling with 12 draws costs, so the middle
+column is the comparison at equal cost.
+
+| Data set | Grouped, 4 draws, against one-shot, 4 draws | Grouped, 4 draws, against one-shot, 12 draws | Grouped, 12 draws, against one-shot, 12 draws |
+| --- | --- | --- | --- |
+| `electricity_mixed` | -12.5% (-14.0, -10.3, -13.3) | -4.6% (-4.6, -0.1, -9.2) | -13.6% (-14.3, -9.6, -17.0) |
+| `electricity` | -17.0% (-13.2, -15.8, -22.2) | -10.9% (-8.0, -9.0, -15.7) | -18.2% (-15.2, -16.5, -22.8) |
+| `traffic` | -2.9% (-2.9, -2.8, -3.2) | +8.4% (+8.3, +7.0, +10.0) | -2.0% (-2.3, -3.1, -0.6) |
+| `physionet` | not run: 12 draws of its 599 windows do not fit the memory of an L4 | | |
+| `aqi36` | +0.3% (+1.6, -2.0, +1.3) | +14.9% (+13.7, +14.3, +16.7) | +0.8% (+1.0, +1.5, +0.1) |
+| `beijing_air` | -1.6% (-0.7, -3.4, -0.8) | +8.4% (+8.5, +8.1, +8.6) | -0.7% (-1.0, -0.6, -0.3) |
+
 ## Checkpoints
 
 `seed<k>.pt` in each folder is the trained model of that seed
