@@ -16,6 +16,10 @@ Variants:
 - ``steps``: the groups are whole time steps (``--group-mode steps``), the
   grouping for values missing at scattered single cells.
 - ``steps_below30``: both.
+- ``spans``: every stretch of time steps in which some channel is hidden is
+  one unit (``--group-mode spans``), so cells hidden at one time step are
+  never in different groups.
+- ``cells``: every cell gets a group at random (``--group-mode cells``).
 - ``draws12``: 12 draws for every sampler instead of 4. One-shot sampling with
   12 draws costs what grouped sampling with 4 draws and 3 groups costs, so
   its one-shot score against the grouped score of the original run is the
@@ -24,8 +28,8 @@ Variants:
 ``--model``, ``--steps`` and ``--fill`` choose the run whose checkpoints are
 used, as in scripts/modal_csdi_size.py. Results go to
 ``outputs/<run folder>_<variant>/`` with the suite's tables. One-shot sampling
-of ``below30``, ``steps`` and ``steps_below30`` uses the noise of the original
-run, so its scores repeat that run's.
+of every variant but ``draws12`` uses the noise of the original run, so its
+scores repeat that run's.
 
 One GPU container per seed, as in scripts/modal_csdi_size.py (L4,
 ``max_containers`` and a timeout; course rules as there).
@@ -54,6 +58,8 @@ VARIANTS = {
     "below30": {"--group-below": "30"},
     "steps": {"--group-mode": "steps"},
     "steps_below30": {"--group-mode": "steps", "--group-below": "30"},
+    "spans": {"--group-mode": "spans"},
+    "cells": {"--group-mode": "cells"},
     "draws12": {"--n-samples": "12"},
 }
 SMOKE = ("--eval-max-windows", "4")
