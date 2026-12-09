@@ -718,6 +718,57 @@ def figure_time_steps(large: dict, results: Path, path: Path, plt) -> None:
         )
 
 
+def figure_gap_kind_simple(large: dict, path: Path, plt) -> None:
+    """Two bars: the mean CRPS change on long shared gaps and on scattered gaps."""
+    figure, axis = plt.subplots(figsize=(8.4, 3.6))
+    rep.style(axis)
+    axis.grid(False)
+    labels = (
+        "Long shared gaps\nelectricity_mixed, electricity,\ntraffic, beijing_air",
+        "Scattered gaps\naqi36, physionet",
+    )
+    for row, (_, sets) in zip((1, 0), KINDS, strict=True):
+        values = [change(large[d, m], "crps")[0] for d in sets for m in MODELS]
+        mean = float(np.mean(values))
+        better = sum(value < 0 for value in values)
+        color = rep.BLUE if mean < 0 else rep.RED
+        axis.barh(row, mean, height=0.56, color=color)
+        axis.text(
+            mean + (-0.25 if mean < 0 else 0.25),
+            row,
+            rep.signed(mean),
+            ha="right" if mean < 0 else "left",
+            va="center",
+            fontsize=22,
+            color=color,
+            fontweight="bold",
+        )
+        axis.text(
+            0.3 if mean < 0 else -0.3,
+            row,
+            f"grouped better in\n{better} of {len(values)} jobs",
+            ha="left" if mean < 0 else "right",
+            va="center",
+            fontsize=11,
+            color=rep.INK,
+        )
+    axis.axvline(0, color=rep.INK, linewidth=1.2)
+    axis.set_yticks((1, 0), labels)
+    axis.tick_params(axis="y", labelsize=10.5, labelcolor=rep.INK)
+    axis.set_ylim(-0.55, 1.55)
+    axis.set_xlim(-9.5, 9.5)
+    axis.set_xlabel(
+        "Mean CRPS change, one-shot to grouped. Left of zero is better.\n"
+        "Fully trained CSDI, PriSTI and SSSD, 3 seeds each.",
+        color=rep.INK_2,
+        fontsize=9,
+    )
+    rep.headline(
+        figure, "Grouped sampling helps on long shared gaps, not on scattered ones"
+    )
+    save(figure, path, plt, top=0.9)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--results", type=Path, default=REPO / "densiffusion_results")
@@ -755,6 +806,7 @@ def main() -> None:
     figure_coherence_models(large, figures / "coherence_by_model.png", plt)
     figure_repair_totals(large, figures / "repair_crps_sum.png", plt)
     figure_gap_kind(large, figures / "wins_by_gap_kind.png", plt)
+    figure_gap_kind_simple(large, figures / "wins_by_gap_kind_simple.png", plt)
     figure_equal_cost(large, args.results, figures / "pristi_equal_cost.png", plt)
     figure_variant(
         large,
