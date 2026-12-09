@@ -32,6 +32,8 @@ Written by `scripts/report_grouped_suite.py` from the suite's own output files. 
 
 ![Where re-pairing is needed](figures/repair_needed.png)
 
+![Split pairs under the three samplers](figures/split_pairs_three_samplers.png)
+
 ![Mean change of each metric](figures/change_heatmaps.png)
 
 ## 2. CRPS change, every seed

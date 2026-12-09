@@ -238,6 +238,9 @@ def tables(runs: dict, figures: bool) -> str:
             "",
             "![Where re-pairing is needed](figures/repair_needed.png)",
             "",
+            "![Split pairs under the three samplers]"
+            "(figures/split_pairs_three_samplers.png)",
+            "",
             "![Mean change of each metric](figures/change_heatmaps.png)",
             "",
         ]
@@ -1361,6 +1364,80 @@ def figure_rule_tally(runs: dict, path: Path, plt) -> None:
     plt.close(figure)
 
 
+def figure_split_pairs(runs: dict, path: Path, plt) -> None:
+    """Agreement of split pairs per job: one-shot, grouped, re-paired, truth."""
+    figure, axes = plt.subplots(1, len(MODELS), figsize=(11.5, 4.6), sharey=True)
+    rows = np.arange(len(DATASETS))[::-1]
+    for axis, model in zip(axes, MODELS, strict=True):
+        style(axis)
+        axis.axvline(50, color=INK_2, linewidth=1, linestyle=(0, (3, 3)))
+        for row, dataset in zip(rows, DATASETS, strict=True):
+            if (dataset, model) not in runs:
+                continue
+            c = coherence(runs[dataset, model], "same_time_two_groups")
+            one, grouped = c["one_shot", "draws"], c["grouped", "draws"]
+            axis.plot([grouped, one], [row, row], color=AXIS, linewidth=2.5, zorder=1)
+            axis.plot(
+                [c["one_shot", "truth"]] * 2,
+                [row - 0.3, row + 0.3],
+                color=INK,
+                linewidth=2,
+                label="Truth" if row == rows[0] else None,
+            )
+            axis.plot(
+                one,
+                row,
+                "o",
+                color=SAMPLER_COLOR["one_shot"],
+                markersize=13,
+                label="One-shot" if row == rows[0] else None,
+            )
+            axis.plot(
+                c["repaired", "draws"],
+                row,
+                "o",
+                color=SAMPLER_COLOR["repaired"],
+                markersize=6.5,
+                markeredgecolor="#ffffff",
+                markeredgewidth=1,
+                label="Re-paired" if row == rows[0] else None,
+            )
+            axis.plot(
+                grouped,
+                row,
+                "o",
+                color=SAMPLER_COLOR["grouped"],
+                markersize=10,
+                markeredgecolor="#ffffff",
+                markeredgewidth=1,
+                label="Grouped" if row == rows[0] else None,
+            )
+        axis.set_title(MODEL_NAME[model], fontsize=12, color=INK, loc="left")
+        axis.set_xlim(44, 90)
+        axis.set_ylim(-0.6, len(DATASETS) - 0.4)
+        axis.set_xlabel("Split pairs moving the same way (%)", color=INK_2, fontsize=9)
+    axes[0].set_yticks(rows, DATASETS)
+    axes[0].tick_params(axis="y", labelsize=10, labelcolor=INK)
+    axes[-1].legend(frameon=False, fontsize=9.5, loc="lower right")
+    headline(
+        figure,
+        "On split pairs, grouped draws fall to 50%; "
+        "re-pairing puts them back on one-shot",
+        13,
+    )
+    figure.text(
+        0.02,
+        0.9,
+        "Same-time pairs drawn in different groups, mean of 3 seeds. "
+        "Dashed line: 50%, no link between the two sensors.",
+        fontsize=9,
+        color=INK_2,
+    )
+    figure.tight_layout(rect=(0, 0, 1, 0.9))
+    figure.savefig(path, dpi=200, facecolor="#ffffff")
+    plt.close(figure)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--root", type=Path, default=REPO / "outputs/grouped_suite")
@@ -1390,6 +1467,7 @@ def main() -> None:
         figure_coherence_scope(runs, out / "coherence_scope.png", plt)
         figure_repair_cost(runs, out / "repair_crps_sum.png", plt)
         figure_rule_tally(runs, out / "repair_needed.png", plt)
+        figure_split_pairs(runs, out / "split_pairs_three_samplers.png", plt)
         figure_heatmaps(runs, out / "change_heatmaps.png", plt)
         figure_seeds(runs, out / "crps_change_by_seed.png", plt)
         figure_coherence(runs, out / "coherence_split_pairs.png", plt)
