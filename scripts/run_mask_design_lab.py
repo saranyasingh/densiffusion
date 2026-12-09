@@ -440,8 +440,17 @@ def denoising_error(
         fill, alpha, noise, conditioning.numpy(), target.numpy(), target.dtype
     )
     noisy = torch.where(targets, noised, torch.where(conditioning, target, other))
-    prediction = model(noisy, steps, observed=observed, mask=~conditioning, dt=1.0)
-    return (prediction - noise).square()
+    # The inputs are built on the CPU, from the same random numbers whatever
+    # the device; the model runs where its parameters are.
+    device = next(model.parameters()).device
+    prediction = model(
+        noisy.to(device),
+        steps.to(device),
+        observed=observed.to(device),
+        mask=(~conditioning).to(device),
+        dt=1.0,
+    )
+    return (prediction - noise.to(device)).square()
 
 
 def train(lab: Lab, model, config: TrainingConfig, probs, design, args) -> list[float]:
@@ -486,15 +495,16 @@ def train(lab: Lab, model, config: TrainingConfig, probs, design, args) -> list[
             noise,
             args.fill,
         )
+        mask = mask.to(error.device)
         if example_weight is not None:
-            weights = example_weight[:, None, None].expand_as(error)
+            weights = example_weight[:, None, None].expand_as(error).to(error.device)
             loss = (error * weights)[mask].sum() / weights[mask].sum()
         elif design is None:
             loss = error[mask].mean()
         else:
             weights = torch.as_tensor(
                 design.cell_weights(avail & ~targets, targets), dtype=torch.float32
-            )
+            ).to(error.device)
             loss = (error * weights)[mask].sum() / weights[mask].sum()
         optimizer.zero_grad()
         loss.backward()
@@ -901,6 +911,12 @@ def main() -> None:
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--mask-seed", type=int, default=0)
     parser.add_argument("--threads", type=int, default=1)
+    parser.add_argument(
+        "--device",
+        default="cpu",
+        help="where the model trains and samples (cpu or cuda); with cuda, "
+        "give --no-proxy",
+    )
     parser.add_argument("--design-only", action="store_true")
     parser.add_argument(
         "--chain-depth",
@@ -976,6 +992,8 @@ def main() -> None:
         )
     if args.save_draws is not None and not args.joint:
         parser.error("--save-draws needs --joint")
+    if args.device != "cpu" and not args.no_proxy:
+        parser.error("the proxy scores run on the CPU only: give --no-proxy")
 
     torch.set_num_threads(args.threads)
     torch.manual_seed(args.seed)
@@ -1019,11 +1037,11 @@ def main() -> None:
         schedule=args.schedule,
         batch_size=256,
     )
-    model = build_model(args, config.diffusion_steps)
+    model = build_model(args, config.diffusion_steps).to(args.device)
     results["parameters"] = sum(p.numel() for p in model.parameters())
     started = time.time()
     if args.load_model is not None:
-        model.load_state_dict(torch.load(args.load_model))
+        model.load_state_dict(torch.load(args.load_model, map_location=args.device))
         results["train_loss"] = [float("nan")]
     else:
         results["train_loss"] = train(

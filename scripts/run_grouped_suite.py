@@ -325,30 +325,53 @@ def change(entry: dict | None) -> str:
 
 
 def summarise(dataset: str, model: str, out: Path, smoke: bool = False) -> None:
-    spec = DATASETS[dataset]
+    summarise_folder(
+        out,
+        title=f"{dataset}, {model}" + (" (SMOKE TEST, not a result)" if smoke else ""),
+        what=DATASETS[dataset]["what"],
+        scored=DATASETS[dataset]["scored"],
+        identity={
+            "dataset": dataset,
+            "model": model,
+            "smoke": smoke,
+            "settings": settings_id(dataset, model, smoke),
+            "arguments": lab_arguments(dataset, model, Path("data"), smoke),
+        },
+    )
+
+
+def summarise_folder(
+    out: Path, *, title: str, what: str, scored: str, identity: dict | None = None
+) -> None:
+    """Write ``summary.md`` and ``summary.json`` from the ``seed<k>.json`` of ``out``.
+
+    ``identity`` is the suite's own record of a run (with its settings id). A
+    run outside the suite, such as scripts/modal_aqi36_csdi_size.py, gives none.
+    """
     seeds = {}
     for seed in SEEDS:
         path = out / f"seed{seed}.json"
         if path.exists():
-            seeds[seed] = read_seed(path, spec["scored"])
+            seeds[seed] = read_seed(path, scored)
     if not seeds:
         print("no finished seed to summarise")
         return
     summary = {
-        "dataset": dataset,
-        "model": model,
-        "smoke": smoke,
-        "settings": settings_id(dataset, model, smoke),
-        "arguments": lab_arguments(dataset, model, Path("data"), smoke),
+        **(identity or {"title": title}),
         "seeds": {str(seed): value for seed, value in seeds.items()},
     }
     (out / "summary.json").write_text(json.dumps(summary, indent=1))
+    settings = (
+        f"Settings id `{identity['settings']}`. "
+        if identity
+        else "Not a suite run: its settings are in `run.json`. "
+    )
     lines = [
-        f"# {dataset}, {model}" + (" (SMOKE TEST, not a result)" if smoke else ""),
+        f"# {title}",
         "",
-        f"{spec['what']}.",
+        f"{what}.",
         "",
-        f"Settings id `{summary['settings']}`. Seeds finished: "
+        f"{settings}Seeds finished: "
         f"{', '.join(map(str, seeds))} of {', '.join(map(str, SEEDS))}. "
         "All three samplers use one model per seed (even mix over "
         f"{len(next(iter(seeds.values()))['arms'])} arms) and are scored on the "

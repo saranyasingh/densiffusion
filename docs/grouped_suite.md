@@ -224,3 +224,18 @@ start it.
 | `physionet` | | | |
 | `aqi36` | | | |
 | `beijing_air` | | | |
+
+## 9. Outside the suite: AQI-36 with a CSDI-size model
+
+The suite's small model is weak on AQI-36 (worse than straight-line
+interpolation after 2,000 steps). `scripts/modal_aqi36_csdi_size.py` runs the
+same `aqi36` test with the model and training length of the CSDI paper (64
+wide, 4 layers, 8 heads, 70,000 steps) on a Modal GPU:
+
+```bash
+uv run --with modal modal run --env Densiffusion scripts/modal_aqi36_csdi_size.py
+```
+
+It writes the suite's tables to `outputs/aqi36_csdi_size/summary.md`. It is
+not a suite result and has no settings id; its settings are in `run.json`
+there. Run it with `--smoke` first.
