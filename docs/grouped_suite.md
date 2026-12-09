@@ -235,12 +235,12 @@ start it.
 
 | Data set | `csdi` | `pristi` | `sssd` |
 | --- | --- | --- | --- |
-| `electricity_mixed` | | | |
-| `electricity` | | | |
-| `traffic` | | | |
-| `physionet` | | | |
-| `aqi36` | | | |
-| `beijing_air` | | | |
+| `electricity_mixed` | Jeffrey (done) | Jeffrey (done) | Jeffrey (done) |
+| `electricity` | Jeffrey (done) | Jeffrey (done) | Jeffrey (done) |
+| `traffic` | Jeffrey (done) | Jeffrey (done) | Jeffrey (done) |
+| `physionet` | Jeffrey (done) | Jeffrey (done) | Jeffrey (done) |
+| `aqi36` | Jeffrey (done) | Jeffrey (done) | Jeffrey (done) |
+| `beijing_air` | Jeffrey (done) | Jeffrey (done) | Jeffrey (done) |
 
 ## 9. Outside the suite: AQI-36 with a CSDI-size model
 
