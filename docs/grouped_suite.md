@@ -336,3 +336,22 @@ own protocol: the suite's 70/15/15 split in time and its scoring, 4 draws, and
 on `aqi36_block` the block mask in place of PriSTI's simulated-failure mask.
 On hourly data the stretches are 1 to 4 steps, so `aqi36_block` is close to
 scattered gaps.
+
+### Sampling again from the trained models with another grouping
+
+`scripts/cluster/csdi_size_sample.sbatch` is the cluster form of
+`scripts/modal_csdi_size_sample.py`: it loads the trained model of every seed
+(no training) and repeats the comparison with one sampler setting changed.
+`VARIANT` defaults to `spans`.
+
+```bash
+DATASET=electricity MODEL=pristi sbatch scripts/cluster/csdi_size_sample.sbatch
+```
+
+The trained models are in `densiffusion_results/` on the branch
+`jeffrey/grouped-suite-results`; the setup lines at the top of the script copy
+them into the working tree. Results go to
+`outputs/<run folder>_<VARIANT>/summary.md`. Its lab arguments equal those
+recorded for all 30 re-sampling runs in `densiffusion_results/`, and on CPU it
+reproduces `electricity_mixed_csdi_size_spans` seed 0 to six digits. It has
+not been run on a GPU or with the PriSTI and SSSD checkpoints.

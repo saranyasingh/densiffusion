@@ -81,3 +81,15 @@ def test_block_missing_mask():
         runs = (stops - starts)[inside]
         if len(runs):
             assert runs.min() >= 12 and 12 <= np.bincount(runs).argmax() < 48
+
+
+def test_sample_variant_changes_only_its_flags():
+    import run_csdi_size_sample as sample
+
+    trained = size.job_arguments("traffic", "pristi", "cuda")
+    spans = sample.with_variant(trained, "spans")
+    assert spans[spans.index("--group-mode") + 1] == "spans"
+    at = spans.index("--group-mode") + 1
+    assert spans[:at] + spans[at + 1 :] == trained[:at] + trained[at + 1 :]
+    late = sample.with_variant(trained, "below30")
+    assert late == [*trained, "--group-below", "30"]
