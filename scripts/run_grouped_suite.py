@@ -122,6 +122,56 @@ DATASETS = {
     },
 }
 
+# The block-missing mask of GRIN and PriSTI: each sensor loses stretches of 1
+# to 4 hours, plus 5% of single readings. On five-minute data that is 12 to 48
+# steps (PriSTI's METR-LA and PEMS-BAY setting); on hourly data 1 to 4 steps.
+# The mask covers the whole series and the hidden readings of the last 15% of
+# time are scored, as for the gap mask. Windows of 24 steps, as PriSTI uses.
+BLOCK_5MIN = (
+    "--block-missing --fault-rate 0.0015 --point-rate 0.05 "
+    "--fault-min 12 --fault-max 48 --window 24 --period 24 "
+    "--stride 6 --eval-stride 24"
+)
+DATASETS.update(
+    {
+        "metr_la_block": {
+            "what": "METR-LA, 207 traffic sensors, 5 minutes; block-missing mask "
+            "of PriSTI on top of the real gaps; scored on the last 15%",
+            "file": "metr_la_5min.npz",
+            "prepare": ["prepare_metr_la.py", "--resample-minutes", "5"],
+            "lab": f"--n-channels 207 {BLOCK_5MIN}",
+            "scored": "test",
+        },
+        "pems_bay_block": {
+            "what": "PEMS-BAY, 325 traffic sensors, 5 minutes; block-missing mask "
+            "of PriSTI; scored on the last 15%",
+            "file": "pems_bay_5min.npz",
+            "prepare": ["prepare_pems_bay.py"],
+            "lab": f"--n-channels 325 {BLOCK_5MIN}",
+            "scored": "test",
+        },
+        "intel_lab_block": {
+            "what": "Intel Berkeley Lab, 20 temperature sensors, 5 minutes; "
+            "block-missing mask on top of the real outages; scored on the last 15%",
+            "file": "intel_lab_5min.npz",
+            "prepare": ["prepare_intel_lab.py", "--bin-minutes", "5"],
+            "lab": f"--n-channels 20 {BLOCK_5MIN}",
+            "scored": "test",
+        },
+        "aqi36_block": {
+            "what": "AQI-36, 36 stations, hourly; block-missing mask (1 to 4 "
+            "hours, plus 5%) on top of the real gaps; CSDI's test months",
+            "file": "aqi36.npz",
+            "prepare": ["prepare_aqi36.py"],
+            "lab": "--n-channels 36 --block-missing --fault-rate 0.0015 "
+            "--point-rate 0.05 --fault-min 1 --fault-max 4 "
+            "--test-months 3,6,9,12 --window 36 --period 36 --stride 1 "
+            "--eval-stride 36",
+            "scored": "test",
+        },
+    }
+)
+
 SAMPLERS = (("one_shot", "One-shot"), ("grouped", "Grouped"), ("repaired", "Re-paired"))
 METRICS = (
     ("crps", "CRPS"),

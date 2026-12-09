@@ -195,6 +195,41 @@ def month_windows(test_steps: np.ndarray, length: int, stride: int, eval_stride:
     )
 
 
+def block_missing_mask(
+    steps: int,
+    channels: int,
+    *,
+    fault_rate: float,
+    point_rate: float,
+    fault_min: int,
+    fault_max: int,
+    seed: int,
+) -> np.ndarray:
+    """The cells hidden by the block-missing setting of GRIN and PriSTI.
+
+    Follows ``sample_mask`` of the GRIN code (Cini et al., 2022), which PriSTI
+    uses for METR-LA and PEMS-BAY with ``p=0.0015``, ``p_noise=0.05`` and
+    stretches of 12 to 48 five-minute steps: each cell starts a fault with
+    probability ``fault_rate``; every fault of a sensor lasts one length drawn
+    for that sensor from ``fault_min`` up to, not including, ``fault_max``;
+    single cells are hidden on top with probability ``point_rate``.
+    """
+    if not 1 <= fault_min <= fault_max:
+        raise SystemExit("--fault-min must be at least 1 and at most --fault-max")
+    rng = np.random.default_rng(seed + 173)
+    hidden = rng.random((steps, channels)) < fault_rate
+    for channel in range(channels):
+        starts = np.flatnonzero(hidden[:, channel])
+        if not len(starts):
+            continue
+        length = fault_min
+        if fault_max > fault_min:
+            length += int(rng.integers(fault_max - fault_min))
+        cells = (starts[:, None] + np.arange(length)[None]).ravel()
+        hidden[np.clip(cells, 0, steps - 1), channel] = True
+    return hidden | (rng.random((steps, channels)) < point_rate)
+
+
 class Lab:
     def __init__(self, args: argparse.Namespace):
         self.args = args
@@ -231,6 +266,17 @@ class Lab:
                 raise SystemExit("--file-test-cells: the file has no eval_mask")
             known = recorded | (held & np.isfinite(values))
             observed = recorded & ~held
+        elif args.block_missing:
+            observed = ~block_missing_mask(
+                steps,
+                channels,
+                fault_rate=args.fault_rate,
+                point_rate=args.point_rate,
+                fault_min=args.fault_min,
+                fault_max=args.fault_max,
+                seed=args.mask_seed,
+            )
+            observed = observed & recorded
         elif args.missing_rate is None:
             observed = artificial_observation_mask(
                 steps,
@@ -905,6 +951,18 @@ def main() -> None:
         ),
     )
     parser.add_argument(
+        "--block-missing",
+        action="store_true",
+        help="the block-missing mask of GRIN and PriSTI in place of the block "
+        "pattern: each sensor loses stretches of --fault-min to --fault-max "
+        "steps, started with probability --fault-rate at each step, plus "
+        "single values with probability --point-rate",
+    )
+    parser.add_argument("--fault-rate", type=float, default=0.0015)
+    parser.add_argument("--point-rate", type=float, default=0.05)
+    parser.add_argument("--fault-min", type=int, default=12)
+    parser.add_argument("--fault-max", type=int, default=48)
+    parser.add_argument(
         "--file-test-cells",
         action="store_true",
         help="hide and score the test cells the data file names (eval_mask; "
@@ -944,6 +1002,16 @@ def main() -> None:
     parser.add_argument("--design-draws", type=int, default=4)
     parser.add_argument("--weight-cap", type=float, default=10.0)
     parser.add_argument("--steps", type=int, default=2000)
+    parser.add_argument(
+        "--epochs",
+        type=int,
+        default=None,
+        help="train for this many passes over the training windows, rounded "
+        "down to a thousand steps, in place of --steps",
+    )
+    parser.add_argument(
+        "--min-steps", type=int, default=0, help="with --epochs: never fewer steps"
+    )
     parser.add_argument("--batch-size", type=int, default=16)
     parser.add_argument("--lr", type=float, default=1e-3)
     parser.add_argument(
@@ -1063,6 +1131,10 @@ def main() -> None:
     torch.set_num_threads(args.threads)
     torch.manual_seed(args.seed)
     lab = Lab(args)
+    if args.epochs is not None:
+        passes = args.epochs * len(lab.avail["train"]) // args.batch_size
+        args.steps = max(passes // 1000 * 1000, args.min_steps, 1000)
+        print(f"{args.epochs} epochs: {args.steps} training steps", flush=True)
     audit = {k: v for k, v in lab.audit.items() if k != "learnable"}
     probs, _ = policy_probs(lab, args.policy)
     design = lab.design("train", arm_probs=probs)
