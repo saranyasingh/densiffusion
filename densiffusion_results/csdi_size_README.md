@@ -63,12 +63,32 @@ One-shot CRPS of the same runs (mean of three seeds):
 | `aqi36` | 0.277 | 0.159 | 0.121 |
 | `beijing_air` | 0.518 | 0.480 | 0.311 |
 
+## PriSTI at the same size
+
+`<dataset>_pristi_csdi_size/`: `scripts/modal_csdi_size.py --model pristi` at
+commit `79291e9` (64 wide, 4 layers, 8 heads, about 364,000 parameters, the
+suite's PriSTI noise schedule, 200 epochs), three seeds on Modal L4 GPUs, with
+the checkpoint of every seed. Change in CRPS, grouped against one-shot: mean
+of three seeds, then each seed and the number of seeds where grouped is
+better. The CSDI column is the one-shot CRPS of the CSDI-size CSDI model on
+the same cells, for comparison.
+
+| Data set | Steps | One-shot CRPS, suite PriSTI | One-shot CRPS, this size | One-shot CRPS, CSDI at this size | Change, suite PriSTI | Change, this size | 2% in every seed? |
+| --- | ---: | ---: | ---: | ---: | ---: | --- | --- |
+| `electricity_mixed` | 9,000 | 0.096 | 0.081 | 0.061 | -13.2% | -12.5% (-14.0, -10.3, -13.3); 3/3 | yes |
+| `electricity` | 51,000 | 0.152 | 0.152 | 0.096 | +5.3% | -17.0% (-13.2, -15.8, -22.2); 3/3 | yes |
+| `traffic` | 35,000 | 0.410 | 0.255 | 0.354 | -2.4% | -2.9% (-2.9, -2.8, -3.2); 3/3 | yes |
+| `physionet` | 34,000 | 0.540 | 0.521 | 0.393 | +0.2% | -0.4% (-0.6, +0.2, -0.7); 2/3 | no |
+| `aqi36` | 70,000 | 0.201 | 0.189 | 0.121 | +0.4% | +0.3% (+1.6, -2.0, +1.3); 1/3 | no |
+| `beijing_air` | 12,000 | 0.330 | 0.326 | 0.311 | -0.1% | -1.6% (-0.7, -3.4, -0.8); 3/3 | no |
+| Mean of six | | | | | -1.6% | -5.7% | |
+
 ## Checkpoints
 
 `seed<k>.pt` in each folder is the trained model of that seed
 (`torch.save(model.state_dict())`, written by `--save-model`). They are here
-for the 18 CSDI-size models at 200 epochs, the 18 at 2,000 steps, and the 18
-SSSD models of the suite (`grouped_suite/<dataset>/sssd/`). The suite's CSDI
+for the 18 CSDI-size models at 200 epochs, the 18 at 2,000 steps, the 18
+PriSTI models at this size, and the 18 SSSD models of the suite (`grouped_suite/<dataset>/sssd/`). The suite's CSDI
 and PriSTI checkpoints are in `outputs/grouped_suite/` on
 `claude/optimal-masking`. The draws (`seed<k>_draws.npz`) are not here; they
 are on the Modal volume `densiffusion-grouped-suite` and can be drawn again
