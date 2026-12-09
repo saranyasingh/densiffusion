@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import json
 import time
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import numpy as np
@@ -597,6 +598,65 @@ def proxy_scores(lab: Lab, model, config, split: str, fill: str, seed: int = 7) 
     return out
 
 
+@dataclass(frozen=True)
+class RespacedConfig(TrainingConfig):
+    """The schedule of a chain that visits only ``keep`` of ``full_steps`` steps.
+
+    The betas are those of the shorter chain, so that its cumulative alphas are
+    the full chain's at the kept steps (the respacing of Nichol and Dhariwal,
+    2021). ``diffusion_steps`` is the number of kept steps.
+    """
+
+    full_steps: int = 0
+    keep: tuple[int, ...] = ()
+
+    def betas(self, *, dtype, device):
+        full = TrainingConfig(
+            diffusion_steps=self.full_steps,
+            beta_start=self.beta_start,
+            beta_end=self.beta_end,
+            schedule=self.schedule,
+        ).betas(dtype=torch.float64, device="cpu")
+        alpha_bar = (1 - full).cumprod(0)[list(self.keep)]
+        previous = torch.cat((alpha_bar.new_ones(1), alpha_bar[:-1]))
+        return (1 - alpha_bar / previous).to(dtype=dtype, device=device)
+
+
+class RespacedModel(torch.nn.Module):
+    """Call the denoiser with the full chain's index of each kept step."""
+
+    def __init__(self, model, keep):
+        super().__init__()
+        self.model = model
+        device = next(model.parameters()).device
+        self.register_buffer(
+            "keep", torch.as_tensor(keep, device=device), persistent=False
+        )
+
+    def forward(self, noisy, steps, **kwargs):
+        return self.model(noisy, self.keep[steps], **kwargs)
+
+
+def respace(model, config, sample_steps: int):
+    """The model and schedule for sampling with ``sample_steps`` evenly spaced steps."""
+    if not 1 <= sample_steps <= config.diffusion_steps:
+        raise ValueError("--sample-steps must be between 1 and --diffusion-steps")
+    keep = np.unique(
+        np.linspace(0, config.diffusion_steps - 1, sample_steps).round().astype(int)
+    )
+    short = RespacedConfig(
+        diffusion_steps=len(keep),
+        beta_start=config.beta_start,
+        beta_end=config.beta_end,
+        schedule=config.schedule,
+        batch_size=config.batch_size,
+        unavailable_fill=config.unavailable_fill,
+        full_steps=config.diffusion_steps,
+        keep=tuple(int(k) for k in keep),
+    )
+    return RespacedModel(model, keep), short
+
+
 def sample_missing(model, config, availability, truth, args, groups: int):
     """Draw the missing cells at once, or ``groups`` groups of them at a time.
 
@@ -607,13 +667,12 @@ def sample_missing(model, config, availability, truth, args, groups: int):
     rng = np.random.default_rng(
         args.seed + 99 if args.sample_seed is None else args.sample_seed
     )
+    if args.sample_steps is not None:
+        model, config = respace(model, config, args.sample_steps)
     if groups <= 1:
         return DDPMSampler(model, config).sample(observed, rng=rng, **kwargs), None
-    whole = TrainingConfig(
-        diffusion_steps=config.diffusion_steps,
-        beta_start=config.beta_start,
-        beta_end=config.beta_end,
-        schedule=config.schedule,
+    whole = replace(
+        config,
         batch_size=len(availability) * args.n_samples,
         unavailable_fill="zeros" if args.fill == "zeros" else "noise",
     )
@@ -923,6 +982,12 @@ def main() -> None:
         type=int,
         default=3,
         help="thinning steps of the telescoping chain (--policy chain)",
+    )
+    parser.add_argument(
+        "--sample-steps",
+        type=int,
+        default=None,
+        help="sample with this many evenly spaced diffusion steps (default: all)",
     )
     parser.add_argument(
         "--sample-seed",
