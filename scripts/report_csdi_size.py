@@ -586,6 +586,138 @@ def figure_gap_kind(large: dict, path: Path, plt) -> None:
     save(figure, path, plt)
 
 
+def two_settings(rows, first, second, names, title, note, path, plt) -> None:
+    """One row per data set, one dot per setting: the mean CRPS change."""
+    figure, axis = plt.subplots(figsize=(8.6, 0.55 * len(rows) + 1.9))
+    rep.style(axis)
+    spots = np.arange(len(rows))[::-1]
+    colors = (rep.INK_2, rep.BLUE)
+    for spot, a, b in zip(spots, first, second, strict=True):
+        axis.plot([a, b], [spot, spot], color=rep.AXIS, linewidth=3, zorder=1)
+        axis.scatter(a, spot, s=70, color=colors[0], zorder=3)
+        axis.scatter(b, spot, s=110, color=colors[1], zorder=4)
+        axis.text(
+            b + (-0.5 if b <= a else 0.5),
+            spot + 0.26,
+            rep.signed(b),
+            ha="right" if b <= a else "left",
+            va="center",
+            fontsize=9.5,
+            color=rep.BLUE,
+            fontweight="bold",
+        )
+        axis.text(
+            a + (0.5 if b <= a else -0.5),
+            spot - 0.28,
+            rep.signed(a),
+            ha="left" if b <= a else "right",
+            va="center",
+            fontsize=8.5,
+            color=rep.INK_2,
+        )
+    axis.axvline(0, color=rep.INK_2, linewidth=1)
+    axis.set_yticks(spots, rows)
+    axis.tick_params(axis="y", labelsize=10, labelcolor=rep.INK)
+    axis.set_ylim(-0.7, len(rows) - 0.3)
+    low, high = min(*first, *second), max(*first, *second)
+    axis.set_xlim(low - 0.22 * (high - low) - 1, high + 0.22 * (high - low) + 1)
+    axis.legend(
+        handles=[
+            plt.Line2D([], [], marker="o", linestyle="", color=color, label=name)
+            for color, name in zip(colors, names, strict=True)
+        ],
+        frameon=False,
+        fontsize=9.5,
+        loc="lower left",
+        bbox_to_anchor=(0, 1.0),
+        ncol=2,
+    )
+    axis.set_xlabel(note, color=rep.INK_2, fontsize=9)
+    rep.headline(figure, title, size=13)
+    save(figure, path, plt, top=0.94)
+
+
+NOTE = "CRPS change against one-shot (%, mean of 3 seeds). Left of zero is better."
+
+
+def mean_change(joint: list[dict]) -> float:
+    return change(joint, "crps")[0]
+
+
+def figure_equal_cost(large: dict, results: Path, path: Path, plt) -> None:
+    """PriSTI: grouped with 4 draws against one-shot with 4 and with 12 draws."""
+    rows, same, equal = [], [], []
+    for dataset in DATASETS:
+        more = seeds(results / f"{dataset}_pristi_csdi_size_draws12")
+        if len(more) != 3:
+            continue
+        base = large[dataset, "pristi"]
+        rows.append(dataset)
+        same.append(mean_change(base))
+        equal.append(
+            float(
+                np.mean(
+                    [
+                        100 * (a["grouped"]["crps"] / b["one_shot"]["crps"] - 1)
+                        for a, b in zip(base, more, strict=True)
+                    ]
+                )
+            )
+        )
+    if not rows:
+        return
+    held = sum(value < 0 for value in equal)
+    two_settings(
+        rows,
+        same,
+        equal,
+        ("Against one-shot, 4 draws", "Against one-shot, 12 draws (equal cost)"),
+        "PriSTI at equal compute: grouped stays ahead on "
+        f"{held} of {len(rows)} data sets",
+        "CRPS change of grouped sampling with 4 draws (%, mean of 3 seeds). "
+        "Left of zero is better.",
+        path,
+        plt,
+    )
+
+
+def figure_variant(large, results, suffix, names, title, path, plt) -> None:
+    """CSDI: the suite's setting against one changed setting, per data set."""
+    rows, first, second = [], [], []
+    for dataset in DATASETS:
+        other = seeds(results / f"{dataset}_csdi_size{suffix}")
+        if len(other) != 3:
+            continue
+        rows.append(dataset)
+        first.append(mean_change(large[dataset, "csdi"]))
+        second.append(mean_change(other))
+    if rows:
+        two_settings(rows, first, second, names, title, NOTE, path, plt)
+
+
+def figure_time_steps(large: dict, results: Path, path: Path, plt) -> None:
+    """Scattered gaps: grouping by run against grouping by whole time step."""
+    rows, first, second = [], [], []
+    for dataset in DATASETS:
+        other = seeds(results / f"{dataset}_csdi_size_steps")
+        if len(other) != 3:
+            continue
+        rows.append(dataset)
+        first.append(mean_change(large[dataset, "csdi"]))
+        second.append(mean_change(other))
+    if rows:
+        two_settings(
+            rows,
+            first,
+            second,
+            ("Groups of runs (the suite's)", "Groups of whole time steps"),
+            "CSDI on scattered gaps: grouping by time step removes the loss",
+            NOTE,
+            path,
+            plt,
+        )
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--results", type=Path, default=REPO / "densiffusion_results")
@@ -623,6 +755,26 @@ def main() -> None:
     figure_coherence_models(large, figures / "coherence_by_model.png", plt)
     figure_repair_totals(large, figures / "repair_crps_sum.png", plt)
     figure_gap_kind(large, figures / "wins_by_gap_kind.png", plt)
+    figure_equal_cost(large, args.results, figures / "pristi_equal_cost.png", plt)
+    figure_variant(
+        large,
+        args.results,
+        "_below30",
+        ("Groups at every step", "Groups only below step 30"),
+        "CSDI: grouping only at the late steps helps on the electricity sets",
+        figures / "csdi_late_grouping.png",
+        plt,
+    )
+    figure_variant(
+        large,
+        args.results,
+        "_zeros",
+        ("Noise fill", "Zero fill"),
+        "CSDI with zero fill: a clear gain on traffic, losses on two other sets",
+        figures / "csdi_zero_fill.png",
+        plt,
+    )
+    figure_time_steps(large, args.results, figures / "time_step_grouping.png", plt)
 
 
 if __name__ == "__main__":
