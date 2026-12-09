@@ -228,6 +228,8 @@ def tables(runs: dict, figures: bool) -> str:
             "",
             "![Gain by kind of gap](figures/gain_by_gap_kind.png)",
             "",
+            "![Coherence against scores](figures/coherence_vs_scores.png)",
+            "",
             "![Mean change of each metric](figures/change_heatmaps.png)",
             "",
         ]
@@ -1054,6 +1056,76 @@ def figure_masks(runs: dict, path: Path, plt) -> None:
     plt.close(figure)
 
 
+def figure_coherence_vs_scores(runs: dict, path: Path, plt) -> None:
+    """Per trained model: fall in agreement of split pairs against CRPS change."""
+    points = {model: ([], []) for model in MODELS}
+    other = {metric: [] for metric in METRICS}
+    falls = []
+    for (_, model), run in runs.items():
+        for k, seed in enumerate(sorted(run["seeds"])):
+            block = run["seeds"][seed]["coherence"]["same_time_two_groups"]
+            fall = block["one_shot"]["draws"] - block["grouped"]["draws"]
+            falls.append(fall)
+            points[model][0].append(fall)
+            points[model][1].append(change(run, "crps")[k][0])
+            for metric in METRICS:
+                other[metric].append(change(run, metric)[k][0])
+    figure, axis = plt.subplots(figsize=(7.8, 5.0))
+    style(axis)
+    axis.grid(axis="y", color=GRID, linewidth=0.8)
+    axis.axhline(0, color=INK_2, linewidth=1)
+    for model in MODELS:
+        axis.plot(
+            *points[model],
+            "o",
+            color=MODEL_COLOR[model],
+            markersize=8,
+            markeredgecolor="#ffffff",
+            markeredgewidth=1.1,
+            label=MODEL_NAME[model],
+            alpha=0.9,
+        )
+    axis.legend(frameon=False, fontsize=10, loc="upper right", ncols=3)
+    axis.set_xlabel(
+        "Coherence lost: fall in split pairs moving the same way (points)",
+        color=INK_2,
+        fontsize=9.5,
+    )
+    axis.set_ylabel(
+        "CRPS change, one-shot to grouped (%)\nBelow zero is better",
+        color=INK_2,
+        fontsize=9.5,
+    )
+    falls = np.array(falls)
+    big = falls > 15
+    crps = np.array(other["crps"])
+    axis.text(
+        0.98,
+        0.04,
+        f"{int((crps[big] < 0).sum())} of {int(big.sum())} models that lose more than\n"
+        "15 points of coherence still improve on CRPS",
+        transform=axis.transAxes,
+        ha="right",
+        va="bottom",
+        fontsize=10,
+        color=INK,
+    )
+    values = ",  ".join(
+        f"{METRIC_NAME[m]} {np.corrcoef(falls, other[m])[0, 1]:+.2f}" for m in METRICS
+    )
+    axis.set_title(
+        f"One dot per trained model ({len(falls)}). "
+        f"Correlation with the change in:\n{values}",
+        fontsize=9,
+        color=INK_2,
+        loc="left",
+    )
+    headline(figure, "Weaker coherence does not mean worse scores")
+    figure.tight_layout(rect=(0, 0, 1, 0.95))
+    figure.savefig(path, dpi=200, facecolor="#ffffff")
+    plt.close(figure)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--root", type=Path, default=REPO / "outputs/grouped_suite")
@@ -1078,6 +1150,7 @@ def main() -> None:
         figure_tally(runs, out / "tally_by_seed.png", plt)
         figure_models(runs, out / "gain_by_model.png", plt)
         figure_masks(runs, out / "gain_by_gap_kind.png", plt)
+        figure_coherence_vs_scores(runs, out / "coherence_vs_scores.png", plt)
         figure_heatmaps(runs, out / "change_heatmaps.png", plt)
         figure_seeds(runs, out / "crps_change_by_seed.png", plt)
         figure_coherence(runs, out / "coherence_split_pairs.png", plt)

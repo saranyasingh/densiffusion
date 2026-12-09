@@ -22,6 +22,8 @@ Written by `scripts/report_grouped_suite.py` from the suite's own output files. 
 
 ![Gain by kind of gap](figures/gain_by_gap_kind.png)
 
+![Coherence against scores](figures/coherence_vs_scores.png)
+
 ![Mean change of each metric](figures/change_heatmaps.png)
 
 ## 2. CRPS change, every seed
