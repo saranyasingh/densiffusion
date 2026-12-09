@@ -83,12 +83,43 @@ the same cells, for comparison.
 | `beijing_air` | 12,000 | 0.330 | 0.326 | 0.311 | -0.1% | -1.6% (-0.7, -3.4, -0.8); 3/3 | no |
 | Mean of six | | | | | -1.6% | -5.7% | |
 
+## SSSD at the same size
+
+`<dataset>_sssd_csdi_size/`: `scripts/modal_csdi_size.py --model sssd` at
+commit `79291e9` (64 wide, 4 layers, 8 heads, about 550,000 parameters, the
+suite's SSSD noise schedule with 200 diffusion steps, 200 epochs and never
+fewer than 10,000 steps), three seeds on Modal L4 GPUs, with the checkpoint of
+every seed. Columns as in the PriSTI table.
+
+| Data set | Steps | One-shot CRPS, suite SSSD | One-shot CRPS, this size | One-shot CRPS, CSDI at this size | Change, suite SSSD | Change, this size | 2% in every seed? |
+| --- | ---: | ---: | ---: | ---: | ---: | --- | --- |
+| `electricity_mixed` | 10,000 | 0.139 | 0.124 | 0.061 | -13.8% | -12.2% (-7.0, -14.0, -15.5); 3/3 | yes |
+| `electricity` | 51,000 | 0.162 | 0.147 | 0.096 | -3.4% | +1.3% (+3.1, -0.1, +1.0); 1/3 | no |
+| `traffic` | 35,000 | 0.361 | 0.294 | 0.354 | -3.0% | +1.7% (-1.5, +0.9, +5.6); 1/3 | no |
+| `physionet` | 34,000 | 0.779 | 0.587 | 0.393 | -1.6% | +1.9% (+1.7, +1.6, +2.3); 0/3 | no |
+| `aqi36` | 70,000 | 1.115 | 0.188 | 0.121 | -4.1% | +10.6% (+7.9, +13.7, +10.1); 0/3 | no |
+| `beijing_air` | 12,000 | 0.494 | 0.439 | 0.311 | -3.4% | -1.4% (-5.0, -4.5, +5.3); 2/3 | no |
+| Mean of six | | | | | -4.9% | +0.3% | |
+
+## Zero fill instead of noise fill
+
+`electricity_mixed_csdi_size_zeros/`: the CSDI-size CSDI run on
+`electricity_mixed` with `--fill zeros` (commit `0d2f4b8`), three seeds, 9,000
+steps, with checkpoints. Only the fill differs from
+`electricity_mixed_csdi_size/`.
+
+| Fill | One-shot CRPS | Grouped CRPS | Change | Each seed |
+| --- | ---: | ---: | ---: | --- |
+| Noise | 0.0611 | 0.0606 | -0.7% | -2.6, -0.1, +0.7 |
+| Zeros | 0.0594 | 0.0583 | -1.8% | -1.7, -2.9, -0.9 |
+
 ## Checkpoints
 
 `seed<k>.pt` in each folder is the trained model of that seed
 (`torch.save(model.state_dict())`, written by `--save-model`). They are here
 for the 18 CSDI-size models at 200 epochs, the 18 at 2,000 steps, the 18
-PriSTI models at this size, and the 18 SSSD models of the suite (`grouped_suite/<dataset>/sssd/`). The suite's CSDI
+PriSTI and the 18 SSSD models at this size, the 3 zero-fill models, and the
+18 SSSD models of the suite (`grouped_suite/<dataset>/sssd/`). The suite's CSDI
 and PriSTI checkpoints are in `outputs/grouped_suite/` on
 `claude/optimal-masking`. The draws (`seed<k>_draws.npz`) are not here; they
 are on the Modal volume `densiffusion-grouped-suite` and can be drawn again
