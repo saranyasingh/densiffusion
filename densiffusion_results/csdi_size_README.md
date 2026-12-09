@@ -162,6 +162,30 @@ One-shot CRPS is 0.3927 in all four. With groups of whole time steps no two
 cells of one time step are in different groups, so the table of split pairs
 in those `summary.md` has no numbers.
 
+### CSDI: the four groupings, all six data sets
+
+`<dataset>_csdi_size_steps/`, `_spans/` and `_cells/`: `--group-mode steps`,
+`spans` and `cells` on the checkpoints of `<dataset>_csdi_size/`, whose own
+grouping is `runs`. `runs` keeps every gap of a channel in one group; `steps`
+makes every time step a group unit; `spans` makes every stretch of time steps
+in which some channel is hidden a unit; `cells` draws a group for every cell.
+One-shot sampling repeats the original run exactly in all of them.
+
+| Data set | `runs` (the suite's) | `steps` | `spans` | `cells` |
+| --- | --- | --- | --- | --- |
+| `electricity_mixed` | -0.7% (-2.6, -0.1, +0.7) | -2.6% (-5.9, -3.5, +1.5) | -1.5% (-3.9, -1.8, +1.2) | +43.9% (+36.8, +42.7, +52.3) |
+| `electricity` | -4.4% (-0.4, -5.3, -7.7) | -1.5% (+2.4, -4.5, -2.4) | -5.1% (-2.6, -5.4, -7.2) | +75.1% (+70.8, +68.3, +86.2) |
+| `traffic` | -0.3% (-3.2, +0.4, +2.0) | +3.7% (+1.4, -0.0, +9.8) | -0.8% (-3.3, +0.0, +1.0) | +21.3% (+14.8, +22.1, +27.0) |
+| `physionet` | +4.5% (+3.7, +4.3, +5.3) | -0.9% (-2.4, -1.2, +0.7) | +0.4% (+0.2, +0.6, +0.4) | +3.3% (+2.0, +2.9, +4.9) |
+| `aqi36` | +1.5% (+0.8, +0.1, +3.7) | +12.1% (+13.0, +14.6, +8.6) | -3.9% (-1.3, -1.4, -9.0) | +76.1% (+75.3, +84.9, +68.2) |
+| `beijing_air` | -0.3% (-3.0, +1.8, +0.2) | -1.7% (-1.2, -1.5, -2.4) | -1.2% (-2.7, -0.2, -0.6) | +80.3% (+82.1, +79.4, +79.2) |
+| Mean of six | +0.0% | +1.5% | -2.0% | +50.0% |
+
+At least 2% better in every seed: `electricity` with `spans`.
+The standard error of one seed's change is 2 to 6 points on the five data
+sets with block gaps (10 to 34 for `cells`) and 0.3 to 0.5 on `physionet`;
+each `summary.md` has them.
+
 ### PriSTI at equal cost: one-shot with 12 draws
 
 `<dataset>_pristi_csdi_size_draws12/`: 12 draws for every sampler, on the
