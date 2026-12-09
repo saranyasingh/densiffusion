@@ -769,6 +769,81 @@ def figure_gap_kind_simple(large: dict, path: Path, plt) -> None:
     save(figure, path, plt, top=0.9)
 
 
+def figure_totals_clear(large: dict, path: Path, plt) -> None:
+    """CSDI on the long-gap sets: per-sensor change and change of the total."""
+    figure, axis = plt.subplots(figsize=(8.8, 4.3))
+    rep.style(axis)
+    rows = np.arange(len(GAP_SETS))[::-1]
+    series = (
+        ("crps", rep.INK_2, "Each sensor (CRPS)", 0.17, 60),
+        ("crps_sum", rep.BLUE, "Total over sensors (CRPS-sum)", -0.17, 130),
+    )
+    wins = 0
+    for row, dataset in zip(rows, GAP_SETS, strict=True):
+        joint = large[dataset, "csdi"]
+        for metric, color, _, offset, size in series:
+            mean, error, each = change(joint, metric)
+            axis.plot(
+                [mean - error, mean + error],
+                [row + offset] * 2,
+                color=color,
+                linewidth=2,
+                alpha=0.45,
+                zorder=2,
+            )
+            axis.scatter(mean, row + offset, s=size, color=color, zorder=3)
+            axis.text(
+                mean - error - 0.3,
+                row + offset,
+                rep.signed(mean),
+                ha="right",
+                va="center",
+                fontsize=11 if metric == "crps_sum" else 9.5,
+                color=color,
+                fontweight="bold" if metric == "crps_sum" else "normal",
+            )
+        better = sum(value < 0 for value in change(joint, "crps_sum")[2])
+        wins += better == len(joint)
+        axis.text(
+            4.6,
+            row - 0.17,
+            f"total better in\n{better} of {len(joint)} seeds",
+            ha="left",
+            va="center",
+            fontsize=9.5,
+            color=rep.BLUE if better == len(joint) else rep.INK_2,
+        )
+    axis.axvline(0, color=rep.INK, linewidth=1.2)
+    axis.set_yticks(rows, GAP_SETS)
+    axis.tick_params(axis="y", labelsize=10.5, labelcolor=rep.INK)
+    axis.set_ylim(-0.6, len(GAP_SETS) - 0.4)
+    axis.set_xlim(-12.5, 8.5)
+    axis.legend(
+        handles=[
+            plt.Line2D([], [], marker="o", linestyle="", color=color, label=label)
+            for _, color, label, _, _ in series
+        ],
+        frameon=False,
+        fontsize=9.5,
+        loc="lower left",
+        bbox_to_anchor=(0, 1.0),
+        ncol=2,
+    )
+    axis.set_xlabel(
+        "Change, one-shot to grouped (%, mean of 3 seeds; line = standard error). "
+        "Left of zero is better.",
+        color=rep.INK_2,
+        fontsize=9,
+    )
+    rep.headline(
+        figure,
+        "Fully trained CSDI: totals over sensors improve on "
+        f"{wins} of {len(GAP_SETS)} long-gap data sets",
+        size=13,
+    )
+    save(figure, path, plt, top=0.93)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--results", type=Path, default=REPO / "densiffusion_results")
@@ -802,6 +877,7 @@ def main() -> None:
     figure_training(stages, figures / "csdi_training_length.png", plt)
     figure_pristi(large, figures / "pristi_full_training.png", plt)
     figure_totals(large, figures / "csdi_totals.png", plt)
+    figure_totals_clear(large, figures / "csdi_totals_clear.png", plt)
     figure_coherence_jobs(large, figures / "coherence_three_samplers.png", plt)
     figure_coherence_models(large, figures / "coherence_by_model.png", plt)
     figure_repair_totals(large, figures / "repair_crps_sum.png", plt)
