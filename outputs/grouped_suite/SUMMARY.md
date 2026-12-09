@@ -10,6 +10,12 @@ Written by `scripts/report_grouped_suite.py` from the suite's own output files. 
 - **Per seed:** grouped is better in 39 of 54 trained models, and in every seed of 11 of 18 jobs.
 - **Team rule (at least 2% better in every seed):** 7 of 18 jobs pass.
 
+![CRPS change of every job](figures/headline_crps.png)
+
+![The data set with the largest gain](figures/best_dataset.png)
+
+![Re-pairing restores coherence](figures/repair_restores_coherence.png)
+
 ![Mean change of each metric](figures/change_heatmaps.png)
 
 ## 2. CRPS change, every seed

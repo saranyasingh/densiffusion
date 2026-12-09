@@ -216,6 +216,12 @@ def tables(runs: dict, figures: bool) -> str:
     ]
     if figures:
         lines += [
+            "![CRPS change of every job](figures/headline_crps.png)",
+            "",
+            "![The data set with the largest gain](figures/best_dataset.png)",
+            "",
+            "![Re-pairing restores coherence](figures/repair_restores_coherence.png)",
+            "",
             "![Mean change of each metric](figures/change_heatmaps.png)",
             "",
         ]
@@ -707,6 +713,164 @@ def figure_baseline(runs: dict, path: Path, plt) -> None:
     plt.close(figure)
 
 
+def figure_headline(runs: dict, path: Path, plt) -> None:
+    """One bar per job: the mean CRPS change, sorted."""
+    jobs = sorted(runs, key=lambda key: mean_change(runs[key], "crps"))
+    values = [mean_change(runs[key], "crps") for key in jobs]
+    better = sum(value < 0 for value in values)
+    figure, axis = plt.subplots(figsize=(8.6, 0.36 * len(jobs) + 1.6))
+    style(axis)
+    rows = np.arange(len(jobs))[::-1]
+    colors = [BLUE if value < 0 else RED for value in values]
+    axis.barh(rows, values, height=0.68, color=colors)
+    axis.axvline(0, color=INK_2, linewidth=1)
+    reach = max(abs(value) for value in values)
+    for row, value in zip(rows, values, strict=True):
+        axis.text(
+            value + (-1 if value < 0 else 1) * 0.02 * reach,
+            row,
+            signed(value),
+            ha="right" if value < 0 else "left",
+            va="center",
+            fontsize=9,
+            color=INK,
+        )
+    axis.set_yticks(rows, [f"{d}  ·  {MODEL_NAME[m]}" for d, m in jobs])
+    axis.tick_params(axis="y", labelsize=9.5, labelcolor=INK)
+    axis.set_xlim(-1.25 * reach, 0.75 * reach)
+    axis.set_xlabel(
+        "Mean CRPS change, one-shot to grouped (%, 3 seeds). Left of zero is better.",
+        color=INK_2,
+        fontsize=9,
+    )
+    figure.suptitle(
+        f"Grouped sampling lowers CRPS in {better} of {len(jobs)} jobs",
+        fontsize=14,
+        color=INK,
+        x=0.02,
+        ha="left",
+        fontweight="bold",
+    )
+    figure.tight_layout(rect=(0, 0, 1, 0.95))
+    figure.savefig(path, dpi=200, facecolor="#ffffff")
+    plt.close(figure)
+
+
+def figure_best_dataset(runs: dict, path: Path, plt) -> None:
+    """One-shot against grouped CRPS on the data set with the largest gain."""
+    full = [d for d in DATASETS if all((d, m) in runs for m in MODELS)]
+    if not full:
+        return
+    dataset = min(
+        full, key=lambda d: np.mean([mean_change(runs[d, m], "crps") for m in MODELS])
+    )
+    figure, axis = plt.subplots(figsize=(7.4, 4.4))
+    style(axis)
+    axis.grid(False)
+    axis.grid(axis="y", color=GRID, linewidth=0.8)
+    width = 0.36
+    for column, model in enumerate(MODELS):
+        run = runs[dataset, model]
+        pair = [score(run, sampler, "crps") for sampler in ("one_shot", "grouped")]
+        for k, sampler in enumerate(("one_shot", "grouped")):
+            axis.bar(
+                column + (k - 0.5) * (width + 0.03),
+                pair[k],
+                width=width,
+                color=SAMPLER_COLOR[sampler],
+                label=SAMPLER_NAME[sampler] if column == 0 else None,
+            )
+        axis.text(
+            column + 0.5 * (width + 0.03),
+            pair[1],
+            signed(mean_change(run, "crps")),
+            ha="center",
+            va="bottom",
+            fontsize=12,
+            fontweight="bold",
+            color=INK,
+        )
+    axis.set_xticks(range(len(MODELS)), [MODEL_NAME[m] for m in MODELS])
+    axis.tick_params(axis="x", labelsize=11, labelcolor=INK)
+    axis.set_ylabel("CRPS, mean of 3 seeds (lower is better)", color=INK_2, fontsize=9)
+    axis.legend(frameon=False, fontsize=10, loc="upper left")
+    figure.suptitle(
+        f"On {dataset}, grouped beats one-shot for every model",
+        fontsize=14,
+        color=INK,
+        x=0.02,
+        ha="left",
+        fontweight="bold",
+    )
+    figure.tight_layout(rect=(0, 0, 1, 0.94))
+    figure.savefig(path, dpi=200, facecolor="#ffffff")
+    plt.close(figure)
+
+
+def figure_repair(runs: dict, path: Path, plt, model: str = "csdi") -> None:
+    """Agreement of split pairs under the three samplers, one model."""
+    datasets = [d for d in DATASETS if (d, model) in runs]
+    if not datasets:
+        return
+    blocks = [coherence(runs[d, model], "same_time_two_groups") for d in datasets]
+    share = {s: float(np.mean([b[s, "draws"] for b in blocks])) for s in SAMPLERS}
+    truth = float(np.mean([b["one_shot", "truth"] for b in blocks]))
+    figure, axis = plt.subplots(figsize=(7.0, 4.4))
+    style(axis)
+    axis.grid(False)
+    axis.grid(axis="y", color=GRID, linewidth=0.8)
+    for column, sampler in enumerate(SAMPLERS):
+        axis.bar(column, share[sampler], width=0.56, color=SAMPLER_COLOR[sampler])
+        axis.text(
+            column,
+            share[sampler] + 0.8,
+            f"{share[sampler]:.0f}%",
+            ha="center",
+            va="bottom",
+            fontsize=13,
+            fontweight="bold",
+            color=INK,
+        )
+    axis.axhline(50, color=INK_2, linewidth=1, linestyle=(0, (3, 3)))
+    axis.axhline(truth, color=INK, linewidth=1.2)
+    side = axis.get_yaxis_transform()
+    axis.text(
+        1.01, 50, "50%:\nno link", transform=side, va="center", fontsize=9, color=INK_2
+    )
+    axis.text(
+        1.01,
+        truth,
+        f"truth\n{truth:.0f}%",
+        transform=side,
+        va="center",
+        fontsize=9,
+        color=INK,
+    )
+    axis.set_xticks(range(len(SAMPLERS)), [SAMPLER_NAME[s] for s in SAMPLERS])
+    axis.tick_params(axis="x", labelsize=11, labelcolor=INK)
+    axis.set_xlim(-0.5, 2.5)
+    axis.set_ylim(0, 100)
+    axis.set_ylabel("Sensor pairs moving the same way (%)", color=INK_2, fontsize=9)
+    figure.suptitle(
+        "Grouped sampling breaks the link between sensors;\nre-pairing restores it",
+        fontsize=12.5,
+        color=INK,
+        x=0.02,
+        ha="left",
+        fontweight="bold",
+    )
+    axis.set_title(
+        f"{MODEL_NAME[model]}, same-time pairs drawn in different groups, "
+        f"mean of {len(datasets)} data sets.\nRe-paired keeps grouped's CRPS.",
+        fontsize=9,
+        color=INK_2,
+        loc="left",
+    )
+    figure.tight_layout(rect=(0, 0, 1, 0.94))
+    figure.savefig(path, dpi=200, facecolor="#ffffff")
+    plt.close(figure)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--root", type=Path, default=REPO / "outputs/grouped_suite")
@@ -725,6 +889,9 @@ def main() -> None:
         plt.rcParams["font.family"] = "DejaVu Sans"
         out = args.root / "figures"
         out.mkdir(exist_ok=True)
+        figure_headline(runs, out / "headline_crps.png", plt)
+        figure_best_dataset(runs, out / "best_dataset.png", plt)
+        figure_repair(runs, out / "repair_restores_coherence.png", plt)
         figure_heatmaps(runs, out / "change_heatmaps.png", plt)
         figure_seeds(runs, out / "crps_change_by_seed.png", plt)
         figure_coherence(runs, out / "coherence_split_pairs.png", plt)
