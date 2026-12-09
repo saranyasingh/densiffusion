@@ -348,6 +348,244 @@ def figure_totals(large: dict, path: Path, plt) -> None:
     save(figure, path, plt)
 
 
+SPLIT = "same_side_predicted_same_time_cross"
+SPLIT_TRUTH = "same_side_realised_same_time_cross"
+
+
+def agreement(joint: list[dict], sampler: str) -> float:
+    """Share of split pairs on the same side of their medians, in percent."""
+    if sampler == "truth":
+        return 100 * score(joint, "one_shot", SPLIT_TRUTH)
+    return 100 * score(joint, sampler, SPLIT)
+
+
+def figure_coherence_jobs(large: dict, path: Path, plt) -> None:
+    """Split-pair agreement of the three samplers in every fully trained job."""
+    figure, axes = plt.subplots(1, 3, figsize=(10.4, 4.3), sharey=True)
+    rows = np.arange(len(DATASETS))[::-1]
+    for axis, model in zip(axes, MODELS, strict=True):
+        rep.style(axis)
+        for row, dataset in zip(rows, DATASETS, strict=True):
+            joint = large[dataset, model]
+            one, grouped = agreement(joint, "one_shot"), agreement(joint, "grouped")
+            axis.plot([grouped, one], [row, row], color=rep.AXIS, linewidth=5, zorder=1)
+            axis.scatter(
+                grouped, row, s=95, color=rep.SAMPLER_COLOR["grouped"], zorder=3
+            )
+            axis.scatter(one, row, s=150, color=rep.SAMPLER_COLOR["one_shot"], zorder=3)
+            axis.scatter(
+                agreement(joint, "repaired"),
+                row,
+                s=38,
+                color=rep.SAMPLER_COLOR["repaired"],
+                zorder=4,
+            )
+            axis.plot(
+                [agreement(joint, "truth")] * 2,
+                [row - 0.3, row + 0.3],
+                color=rep.INK,
+                linewidth=2,
+                zorder=2,
+            )
+        axis.axvline(50, color=rep.INK_2, linewidth=1, linestyle="--")
+        axis.set_title(NAME[model], fontsize=11, color=rep.INK)
+        axis.set_xlim(44, 80)
+        axis.set_ylim(-0.6, len(DATASETS) - 0.4)
+    axes[0].set_yticks(rows, DATASETS)
+    axes[0].tick_params(axis="y", labelsize=10, labelcolor=rep.INK)
+    axes[1].set_xlabel(
+        "Split pairs moving the same way (%, mean of 3 seeds). Pink: grouped. "
+        "Purple with green centre: one-shot and re-paired. Black tick: truth.",
+        color=rep.INK_2,
+        fontsize=9,
+    )
+    rep.headline(
+        figure,
+        "Fully trained: grouping still cuts split pairs to 50%, "
+        "re-pairing still restores them",
+        size=13,
+    )
+    save(figure, path, plt, top=0.92)
+
+
+def figure_coherence_models(large: dict, path: Path, plt) -> None:
+    """Mean split-pair agreement per model and sampler."""
+    figure, axis = plt.subplots(figsize=(8.4, 4.4))
+    rep.style(axis)
+    axis.grid(False)
+    order = ("one_shot", "grouped", "repaired")
+    for k, model in enumerate(MODELS):
+        values = [
+            float(np.mean([agreement(large[d, model], s) for d in DATASETS]))
+            for s in order
+        ]
+        truth = float(np.mean([agreement(large[d, model], "truth") for d in DATASETS]))
+        for j, (sampler, value) in enumerate(zip(order, values, strict=True)):
+            x = k + 0.25 * (j - 1)
+            axis.bar(x, value, width=0.22, color=rep.SAMPLER_COLOR[sampler])
+            axis.text(
+                x,
+                41,
+                f"{value:.0f}%",
+                ha="center",
+                fontsize=10,
+                color="#ffffff",
+                fontweight="bold",
+            )
+        axis.plot([k - 0.4, k + 0.4], [truth, truth], color=rep.INK, linewidth=2)
+        axis.text(
+            k,
+            truth + 0.4,
+            f"truth {truth:.0f}%",
+            ha="center",
+            fontsize=9,
+            color=rep.INK,
+        )
+    axis.axhline(50, color=rep.INK_2, linewidth=1, linestyle="--")
+    axis.set_xticks(
+        range(len(MODELS)), [NAME[m] for m in MODELS], fontsize=11, color=rep.INK
+    )
+    axis.set_ylim(40, 66)
+    axis.set_xlim(-0.55, 2.95)
+    axis.set_ylabel("Split pairs moving the same way (%)", color=rep.INK_2, fontsize=9)
+    for j, sampler in enumerate(order):
+        axis.text(
+            -0.5 + 0.75 * j,
+            64.6,
+            "■ " + rep.SAMPLER_NAME[sampler],
+            color=rep.SAMPLER_COLOR[sampler],
+            fontsize=10,
+        )
+    axis.set_xlabel(
+        "Mean of six data sets, 3 seeds each. "
+        "Dashed line: 50%, no link between sensors.",
+        color=rep.INK_2,
+        fontsize=9,
+    )
+    rep.headline(
+        figure,
+        "Fully trained PriSTI has no link between sensors to lose; CSDI and SSSD do",
+    )
+    save(figure, path, plt)
+
+
+def figure_repair_totals(large: dict, path: Path, plt) -> None:
+    """CRPS-sum of grouped and re-paired against one-shot, every job."""
+    jobs = [(d, m) for m in MODELS for d in DATASETS]
+    figure, axis = plt.subplots(figsize=(8.6, 0.33 * len(jobs) + 1.7))
+    rep.style(axis)
+    rows = np.arange(len(jobs))[::-1]
+    widest = 0.0
+    for row, key in zip(rows, jobs, strict=True):
+        one = score(large[key], "one_shot", "crps_sum")
+        grouped = 100 * (score(large[key], "grouped", "crps_sum") / one - 1)
+        repaired = 100 * (score(large[key], "repaired", "crps_sum") / one - 1)
+        widest = max(widest, abs(repaired - grouped))
+        axis.plot(
+            [grouped, repaired], [row, row], color=rep.AXIS, linewidth=3, zorder=1
+        )
+        axis.scatter(grouped, row, s=80, color=rep.SAMPLER_COLOR["grouped"], zorder=3)
+        axis.scatter(repaired, row, s=30, color=rep.SAMPLER_COLOR["repaired"], zorder=4)
+    axis.axvline(0, color=rep.INK_2, linewidth=1)
+    axis.set_yticks(rows, [f"{d}  ·  {NAME[m]}" for d, m in jobs])
+    axis.tick_params(axis="y", labelsize=9.5, labelcolor=rep.INK)
+    axis.set_xlabel(
+        "CRPS-sum against one-shot (%, mean of 3 seeds). Pink: grouped. "
+        "Green: re-paired. "
+        "Left of zero is better.",
+        color=rep.INK_2,
+        fontsize=9,
+    )
+    rep.headline(
+        figure,
+        "Fully trained: re-pairing moves CRPS-sum by at most "
+        f"{widest:.1f} points in any job",
+    )
+    save(figure, path, plt, top=0.95)
+
+
+KINDS = (
+    ("Long shared gaps", GAP_SETS),
+    ("Scattered gaps", ("aqi36", "physionet")),
+)
+
+
+def figure_gap_kind(large: dict, path: Path, plt) -> None:
+    """One dot per fully trained job, by the kind of gap in its data set."""
+    figure, axis = plt.subplots(figsize=(8.8, 4.0))
+    rep.style(axis)
+    for row, (_, sets) in zip((1, 0), KINDS, strict=True):
+        values = []
+        for k, model in enumerate(MODELS):
+            each = [change(large[d, model], "crps")[0] for d in sets]
+            values += each
+            axis.scatter(
+                each,
+                [row + 0.16 * (1 - k)] * len(each),
+                s=95,
+                color=rep.MODEL_COLOR[model],
+                alpha=0.9,
+                zorder=3,
+            )
+        mean = float(np.mean(values))
+        better = sum(value < 0 for value in values)
+        axis.plot(
+            [mean, mean],
+            [row - 0.36, row + 0.36],
+            color=rep.INK,
+            linewidth=2.5,
+            zorder=2,
+        )
+        axis.text(
+            mean,
+            row + 0.4,
+            f"mean {rep.signed(mean)}",
+            ha="center",
+            va="bottom",
+            fontsize=10.5,
+            color=rep.INK,
+            fontweight="bold",
+        )
+        axis.text(
+            11.6,
+            row,
+            f"better in\n{better} of {len(values)} jobs",
+            ha="left",
+            va="center",
+            fontsize=10,
+            color=rep.BLUE if better > len(values) / 2 else rep.RED,
+        )
+    axis.axvline(0, color=rep.INK_2, linewidth=1)
+    axis.set_yticks(
+        (1, 0),
+        [
+            "Long shared gaps\n(electricity_mixed, electricity,\ntraffic, beijing_air)",
+            "Scattered gaps\n(aqi36, physionet)",
+        ],
+    )
+    axis.tick_params(axis="y", labelsize=9.5, labelcolor=rep.INK)
+    axis.set_ylim(-0.6, 1.75)
+    axis.set_xlim(-18.5, 15.5)
+    for k, model in enumerate(MODELS):
+        axis.text(
+            -18 + 3.4 * k,
+            -0.52,
+            "● " + NAME[model],
+            color=rep.MODEL_COLOR[model],
+            fontsize=10,
+        )
+    axis.set_xlabel(
+        "CRPS change, one-shot to grouped (%, mean of 3 seeds, one dot per job). "
+        "Left of zero is better.",
+        color=rep.INK_2,
+        fontsize=9,
+    )
+    rep.headline(
+        figure, "Fully trained: grouping wins on long shared gaps, not scattered ones"
+    )
+    save(figure, path, plt)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--results", type=Path, default=REPO / "densiffusion_results")
@@ -381,6 +619,10 @@ def main() -> None:
     figure_training(stages, figures / "csdi_training_length.png", plt)
     figure_pristi(large, figures / "pristi_full_training.png", plt)
     figure_totals(large, figures / "csdi_totals.png", plt)
+    figure_coherence_jobs(large, figures / "coherence_three_samplers.png", plt)
+    figure_coherence_models(large, figures / "coherence_by_model.png", plt)
+    figure_repair_totals(large, figures / "repair_crps_sum.png", plt)
+    figure_gap_kind(large, figures / "wins_by_gap_kind.png", plt)
 
 
 if __name__ == "__main__":
