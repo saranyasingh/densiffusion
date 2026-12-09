@@ -86,7 +86,7 @@ def test_block_missing_mask():
 def test_sample_variant_changes_only_its_flags():
     import run_csdi_size_sample as sample
 
-    trained = size.job_arguments("traffic", "pristi", "cuda")
+    trained = runner.job_arguments("traffic", "pristi", "cuda")
     spans = sample.with_variant(trained, "spans")
     assert spans[spans.index("--group-mode") + 1] == "spans"
     at = spans.index("--group-mode") + 1
