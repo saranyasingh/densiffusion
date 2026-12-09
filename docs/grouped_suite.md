@@ -256,3 +256,27 @@ uv run --with modal modal run --env Densiffusion scripts/modal_aqi36_csdi_size.p
 It writes the suite's tables to `outputs/aqi36_csdi_size/summary.md`. It is
 not a suite result and has no settings id; its settings are in `run.json`
 there. Run it with `--smoke` first.
+
+### The other data sets and models at that size
+
+`scripts/modal_csdi_size.py` (Jeffrey's script) is the same run for the other
+five data sets, and takes `--model csdi` (default), `pristi` or `sssd`:
+
+```bash
+uv run --with modal modal run --env Densiffusion scripts/modal_csdi_size.py --dataset traffic --model pristi
+```
+
+- Size: 64 wide, 4 layers, 8 heads for every model. The noise schedule is the
+  suite's for that model.
+- Training: 200 epochs at batch 16, so 9,000 steps for `electricity_mixed`,
+  51,000 for `electricity`, 35,000 for `traffic`, 34,000 for `physionet`,
+  12,000 for `beijing_air` and 70,000 for `aqi36`. SSSD never gets fewer than
+  the suite's 10,000.
+- `aqi36` is accepted for `pristi` and `sssd`; for `csdi` it keeps its own
+  script above.
+- Output: `outputs/<dataset>_csdi_size/` for CSDI and
+  `outputs/<dataset>_<model>_csdi_size/` for the other two.
+- With `--model csdi` the arguments are exactly those of the CSDI-size results
+  on `jeffrey/grouped-suite-results`.
+- PriSTI and SSSD at this size have run only at toy size on a CPU. Run with
+  `--smoke` first.

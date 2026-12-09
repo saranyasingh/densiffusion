@@ -7,6 +7,14 @@ sets of the suite, so that all six have a result with that model:
     uv run --with modal modal run --env Densiffusion \\
         scripts/modal_csdi_size.py --dataset traffic
 
+``--model pristi`` or ``--model sssd`` runs the same comparison with that model
+(default ``csdi``). The noise schedule is the suite's for the model
+(``run_grouped_suite.MODELS``); size, training rule and everything else are
+the same as for CSDI. For SSSD the steps are never below the suite's 10,000.
+PriSTI and SSSD also take ``--dataset aqi36`` (70,000 steps); for CSDI that
+data set keeps its own script. Results of these two models go to
+``outputs/<dataset>_<model>_csdi_size/``.
+
 The model and training are those of the AQI-36 run: 64 wide, 4 layers, 8
 heads, 50 diffusion steps, batch 16, and 200 epochs of the data set's training
 windows (``STEPS`` below, rounded down to a thousand as 70,000 is for AQI-36).
@@ -24,9 +32,9 @@ the suite; CSDI uses 100); ``--smoke`` (200 training steps, 4 windows, a few
 minutes, numbers mean nothing); ``--allow-dirty``; ``--out-dir``.
 
 ``--steps 2000`` trains for that many steps instead of 200 epochs and writes
-to ``outputs/<dataset>_csdi_size_s2000/``: the CSDI-size model at the suite's
-training length, to separate the size of the model from the length of its
-training. With ``--steps``, ``aqi36`` is a data set here too.
+to a folder ending in ``_s2000``: the CSDI-size model at the suite's training
+length, to separate the size of the model from the length of its training.
+With ``--steps``, ``aqi36`` is a data set for CSDI here too.
 
 These are not suite results: they have their own settings and their own
 output folders, and the suite's numbers stay as they are.
@@ -54,10 +62,13 @@ GPU = os.environ.get("DENSIFFUSION_MODAL_GPU", "L4")
 JOB_TIMEOUT_SEC = int(os.environ.get("DENSIFFUSION_MODAL_TIMEOUT_MIN", "600")) * 60
 SEEDS = (0, 1, 2)
 
-# The model and training of scripts/modal_aqi36_csdi_size.py, word for word.
-MODEL = (
-    "--arch csdi --diffusion-steps 50 --beta-start 0.0001 --beta-end 0.5 "
-    "--schedule quadratic --hidden 64 --layers 4 --heads 8 "
+# Size and training of scripts/modal_aqi36_csdi_size.py, word for word. The
+# model's own arguments (--arch and its noise schedule) come before these,
+# from run_grouped_suite.MODELS.
+MODELS = ("csdi", "pristi", "sssd")
+LABEL = {"csdi": "", "pristi": "PriSTI, ", "sssd": "SSSD, "}  # in the title
+SIZE = (
+    "--hidden 64 --layers 4 --heads 8 "
     "--policy even_mix --menu family --fill noise --batch-size 16 --lr 0.001 "
     "--groups 3 --group-mode runs --joint --no-proxy --mask-seed 0 --threads 4 "
     "--device cuda"
@@ -74,6 +85,7 @@ STEPS = {
     "physionet": 34000,
     "beijing_air": 12000,
 }
+AQI36_STEPS = 70000  # as in scripts/modal_aqi36_csdi_size.py
 SMOKE = ("--steps", "200", "--eval-max-windows", "4")
 
 app = modal.App("densiffusion-csdi-size")
@@ -106,10 +118,38 @@ def _python(*arguments: str, commit: str) -> None:
     )
 
 
-def _name(dataset: str, smoke: bool, draws: int, steps: int = 0) -> str:
-    name = f"{dataset}_csdi_size" + (f"_s{steps}" if steps else "")
+def _name(
+    dataset: str, smoke: bool, draws: int, model: str = "csdi", steps: int = 0
+) -> str:
+    middle = "" if model == "csdi" else f"_{model}"
+    name = f"{dataset}{middle}_csdi_size" + (f"_s{steps}" if steps else "")
     name += "_smoke" if smoke else ""
     return name if draws == 4 else f"{name}_d{draws}"
+
+
+def training_steps(dataset: str, model: str, suite, given: int = 0) -> int:
+    """200 epochs at batch 16, and never fewer steps than the suite's.
+
+    ``given`` (``--steps``) replaces both.
+    """
+    if given:
+        return given
+    steps = AQI36_STEPS if dataset == "aqi36" else STEPS[dataset]
+    own = suite.MODELS[model]
+    return max(steps, int(own[own.index("--steps") + 1]))
+
+
+def job_arguments(
+    dataset: str, model: str, draws: int, smoke: bool, suite, given: int = 0
+) -> list:
+    """The lab arguments of one job: data set, model, size, steps, draws."""
+    own = list(suite.MODELS[model])
+    at = own.index("--steps")
+    del own[at : at + 2]  # the suite's training length is replaced below
+    trained = training_steps(dataset, model, suite, given)
+    steps = SMOKE if smoke else ("--steps", str(trained))
+    spec = suite.DATASETS[dataset]
+    return [*spec["lab"].split(), *own, *SIZE, *steps, "--n-samples", str(draws)]
 
 
 @app.function(
@@ -179,6 +219,7 @@ def _git_state() -> dict:
 @app.local_entrypoint()
 def main(
     dataset: str,
+    model: str = "csdi",
     seeds: str = "0,1,2",
     draws: int = 4,
     steps: int = 0,
@@ -190,11 +231,12 @@ def main(
     sys.path.insert(0, str(REPO / "scripts"))
     import run_grouped_suite as suite
 
-    if dataset == "aqi36" and not steps:
+    if model not in MODELS:
+        raise SystemExit(f"--model takes one of {', '.join(MODELS)}")
+    if dataset == "aqi36" and model == "csdi" and not steps:
         raise SystemExit("aqi36 has its own script: scripts/modal_aqi36_csdi_size.py")
     if dataset not in (*STEPS, "aqi36"):
-        raise SystemExit(f"--dataset takes one of {', '.join(STEPS)}")
-    n_steps = steps or STEPS[dataset]
+        raise SystemExit(f"--dataset takes one of {', '.join(STEPS)}, aqi36")
     git_state = _git_state()
     if git_state["dirty"] and not allow_dirty:
         raise SystemExit(
@@ -208,10 +250,10 @@ def main(
     if GPU.upper() != "L4":
         print(f"NOTE: GPU is {GPU}, not L4. Course rule: one line on Ed first.")
     spec = suite.DATASETS[dataset]
-    length = SMOKE if smoke else ("--steps", str(n_steps))
-    arguments = [*spec["lab"].split(), *MODEL, *length, "--n-samples", str(draws)]
+    arguments = job_arguments(dataset, model, draws, smoke, suite, steps)
+    trained = training_steps(dataset, model, suite, steps)
     job = {
-        "name": _name(dataset, smoke, draws, steps),
+        "name": _name(dataset, smoke, draws, model, steps),
         "file": spec["file"],
         "prepare": spec["prepare"],
         "arguments": arguments,
@@ -229,16 +271,17 @@ def main(
         for name, data in files.items():
             (root / name).write_bytes(data)
         print(f"done   seed {seed}")
-    shown = SMOKE[1] if smoke else f"{n_steps:,}"
+    shown = SMOKE[1] if smoke else f"{trained:,}"
     (root / "run.json").write_text(
         json.dumps(
             {
                 "dataset": dataset,
+                "model": model,
                 "commit": commit,
                 "gpu": GPU,
                 "draws": draws,
                 "smoke": smoke,
-                "steps": SMOKE[1] if smoke else n_steps,
+                "steps": SMOKE[1] if smoke else trained,
                 "arguments": arguments,
             },
             indent=1,
@@ -247,7 +290,7 @@ def main(
     # The suite's own summary tables, on the files copied here.
     suite.summarise_folder(
         root,
-        title=f"{dataset}, CSDI-size model"
+        title=f"{dataset}, {LABEL[model]}CSDI-size model"
         + (" (SMOKE TEST, not a result)" if smoke else ""),
         what=f"{spec['what']}; 64 wide, 4 layers, 8 heads; {shown} training steps",
         scored=spec["scored"],
