@@ -711,7 +711,7 @@ def figure_time_steps(large: dict, results: Path, path: Path, plt) -> None:
             first,
             second,
             ("Groups of runs (the suite's)", "Groups of whole time steps"),
-            "CSDI, groups of whole time steps: better on physionet, worse on aqi36 and traffic",
+            "CSDI, whole time steps: better on physionet, worse on aqi36 and traffic",
             NOTE,
             path,
             plt,
@@ -722,7 +722,6 @@ GROUPINGS = (
     ("", "Runs\n(the suite's)"),
     ("_steps", "Whole\ntime steps"),
     ("_spans", "Spans"),
-    ("_cells", "Single\ncells"),
 )
 
 
@@ -746,7 +745,7 @@ def figure_grouping_grid(large: dict, results: Path, path: Path, plt) -> None:
     table = grouping_table(large, results)
     if not any(suffix for _, suffix in table):
         return
-    figure, axis = plt.subplots(figsize=(8.8, 4.9))
+    figure, axis = plt.subplots(figsize=(8.0, 4.9))
     limit = 12.0
     for row, dataset in enumerate(DATASETS):
         for column, (suffix, _) in enumerate(GROUPINGS):
@@ -818,7 +817,7 @@ def figure_scattered_grouping(large: dict, results: Path, path: Path, plt) -> No
     """The two scattered-gap sets: CRPS change under three groupings."""
     table = grouping_table(large, results)
     sets = KINDS[1][1]
-    kinds = GROUPINGS[:3]
+    kinds = GROUPINGS
     if any((dataset, suffix) not in table for dataset in sets for suffix, _ in kinds):
         return
     figure, axes = plt.subplots(1, len(sets), figsize=(9.2, 4.0), sharey=True)
