@@ -33,3 +33,62 @@ seed.
 
 Each seed has 4 draws per window, and its standard error over windows is in
 the data set's `summary.md`: 2 to 6 points, except physionet (0.4).
+
+## Model size against training length
+
+`<dataset>_csdi_size_s2000/` is the CSDI-size model trained for the suite's
+2,000 steps (`scripts/modal_csdi_size.py --steps 2000`, commit `6b00a57`), so
+that size and training length can be told apart. Change in CRPS, grouped
+against one-shot: mean of the three seeds, then each seed. Negative means
+grouped is better.
+
+| Data set | Steps of 200 epochs | Suite model, 2,000 steps | CSDI-size, 2,000 steps | CSDI-size, 200 epochs |
+| --- | ---: | --- | --- | --- |
+| `electricity_mixed` | 9,000 | -7.7% (-5.1, -14.9, -3.3) | -3.4% (-5.4, -4.8, +0.0) | -0.7% (-2.6, -0.1, +0.7) |
+| `electricity` | 51,000 | -4.7% (-3.7, -4.7, -5.8) | -7.3% (-5.8, -9.3, -6.8) | -4.4% (-0.4, -5.3, -7.7) |
+| `traffic` | 35,000 | -3.9% (-2.9, -2.5, -6.4) | -0.1% (-1.5, -0.5, +1.6) | -0.3% (-3.2, +0.4, +2.0) |
+| `physionet` | 34,000 | +0.3% (+0.7, -0.1, +0.3) | +1.7% (+1.7, +0.7, +2.6) | +4.5% (+3.7, +4.3, +5.3) |
+| `aqi36` | 70,000 | +6.4% (+6.7, +4.0, +8.7) | +5.4% (+4.0, +4.7, +7.6) | +1.5% (+0.8, +0.1, +3.7) |
+| `beijing_air` | 12,000 | -8.8% (-1.0, -22.4, -3.0) | -16.0% (-8.7, -17.9, -21.5) | -0.3% (-3.0, +1.8, +0.2) |
+| Mean of six | | -3.1% | -3.3% | +0.0% |
+
+One-shot CRPS of the same runs (mean of three seeds):
+
+| Data set | Suite model, 2,000 steps | CSDI-size, 2,000 steps | CSDI-size, 200 epochs |
+| --- | ---: | ---: | ---: |
+| `electricity_mixed` | 0.084 | 0.069 | 0.061 |
+| `electricity` | 0.411 | 0.447 | 0.096 |
+| `traffic` | 0.575 | 0.533 | 0.354 |
+| `physionet` | 0.542 | 0.452 | 0.393 |
+| `aqi36` | 0.277 | 0.159 | 0.121 |
+| `beijing_air` | 0.518 | 0.480 | 0.311 |
+
+## Checkpoints
+
+`seed<k>.pt` in each folder is the trained model of that seed
+(`torch.save(model.state_dict())`, written by `--save-model`). They are here
+for the 18 CSDI-size models at 200 epochs, the 18 at 2,000 steps, and the 18
+SSSD models of the suite (`grouped_suite/<dataset>/sssd/`). The suite's CSDI
+and PriSTI checkpoints are in `outputs/grouped_suite/` on
+`claude/optimal-masking`. The draws (`seed<k>_draws.npz`) are not here; they
+are on the Modal volume `densiffusion-grouped-suite` and can be drawn again
+from the checkpoints.
+
+To sample from a checkpoint without training, give the lab the run's own
+arguments and `--load-model`. The arguments are the `arguments` list of the
+folder's `run.json` (for a suite folder, the `command` of `seed<k>.run.json`);
+drop `--device cuda` to run on a CPU. For example:
+
+```bash
+uv run python scripts/run_mask_design_lab.py --data data/gluonts_traffic.npz \
+    <arguments of densiffusion_results/traffic_csdi_size/run.json> \
+    --seed 0 --load-model densiffusion_results/traffic_csdi_size/seed0.pt \
+    --out outputs/traffic_loaded.json
+```
+
+The network is rebuilt from `--arch`, `--hidden`, `--layers`, `--heads`,
+`--n-channels` and `--window`, so those must be the run's. The data file comes
+from the data set's prepare script (`run_grouped_suite.py --prepare-only`).
+A checkpoint has the channels of its data set (8, 12, 35 or 36).
+`aqi36_csdi_size/run.json` keeps the draws beside the list: add
+`--n-samples 4`.
