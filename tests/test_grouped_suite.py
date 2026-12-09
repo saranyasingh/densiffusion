@@ -258,7 +258,14 @@ def test_respaced_chain_has_the_full_chains_noise_levels():
     config = lab.TrainingConfig(
         diffusion_steps=50, beta_start=1e-4, beta_end=0.5, schedule="quadratic"
     )
-    model = torch.nn.Linear(1, 1)
+    seen = []
+
+    class Recorder(torch.nn.Linear):
+        def forward(self, noisy, steps, **_):
+            seen.append(steps)
+            return noisy
+
+    model = Recorder(1, 1)
     wrapped, short = lab.respace(model, config, 10)
     assert short.diffusion_steps == 10
     assert short.keep[0] == 0 and short.keep[-1] == 49
@@ -266,8 +273,6 @@ def test_respaced_chain_has_the_full_chains_noise_levels():
     kept = (1 - short.betas(dtype=torch.float64, device="cpu")).cumprod(0)
     assert torch.allclose(kept, full[list(short.keep)])
     # The denoiser is called with the full chain's step index.
-    seen = []
-    wrapped.model = lambda noisy, steps, **_: seen.append(steps) or noisy
     wrapped(torch.zeros(2, 1), torch.tensor([0, 9]))
     assert seen[0].tolist() == [0, 49]
     # All steps kept: the schedule is the original one.
