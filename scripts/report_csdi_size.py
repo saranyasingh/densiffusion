@@ -844,6 +844,59 @@ def figure_totals_clear(large: dict, path: Path, plt) -> None:
     save(figure, path, plt, top=0.93)
 
 
+def figure_totals_bars(large: dict, path: Path, plt) -> None:
+    """CSDI on the long-gap sets: two plain bars per data set."""
+    figure, axis = plt.subplots(figsize=(8.4, 4.4))
+    rep.style(axis)
+    axis.grid(False)
+    series = (
+        ("crps", rep.AXIS, "Each sensor (CRPS)", -0.2),
+        ("crps_sum", rep.BLUE, "Total over sensors (CRPS-sum)", 0.2),
+    )
+    for k, dataset in enumerate(GAP_SETS):
+        for metric, color, _, offset in series:
+            mean = change(large[dataset, "csdi"], metric)[0]
+            axis.bar(k + offset, mean, width=0.38, color=color)
+            axis.text(
+                k + offset,
+                mean + (-0.25 if mean < 0 else 0.25),
+                rep.signed(mean),
+                ha="center",
+                va="top" if mean < 0 else "bottom",
+                fontsize=11,
+                color=rep.INK,
+                fontweight="bold" if metric == "crps_sum" else "normal",
+            )
+    axis.axhline(0, color=rep.INK, linewidth=1.2)
+    axis.spines["bottom"].set_visible(False)
+    axis.set_xticks(range(len(GAP_SETS)), GAP_SETS, fontsize=10.5, color=rep.INK)
+    axis.xaxis.tick_top()
+    axis.tick_params(axis="x", length=0, pad=6)
+    axis.set_ylim(-8.6, 2.2)
+    axis.set_ylabel("Change, one-shot to grouped (%)", color=rep.INK_2, fontsize=9)
+    axis.legend(
+        handles=[
+            plt.Rectangle((0, 0), 1, 1, color=color, label=label)
+            for _, color, label, _ in series
+        ],
+        frameon=False,
+        fontsize=10,
+        loc="lower center",
+        ncol=2,
+    )
+    axis.set_xlabel(
+        "Mean of 3 seeds. Below zero is better.", color=rep.INK_2, fontsize=9
+    )
+    wins = sum(change(large[d, "csdi"], "crps_sum")[0] < 0 for d in GAP_SETS)
+    rep.headline(
+        figure,
+        "Fully trained CSDI: totals over sensors improve on "
+        f"{wins} of {len(GAP_SETS)} long-gap data sets",
+        size=13,
+    )
+    save(figure, path, plt, top=0.93)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--results", type=Path, default=REPO / "densiffusion_results")
@@ -878,6 +931,7 @@ def main() -> None:
     figure_pristi(large, figures / "pristi_full_training.png", plt)
     figure_totals(large, figures / "csdi_totals.png", plt)
     figure_totals_clear(large, figures / "csdi_totals_clear.png", plt)
+    figure_totals_bars(large, figures / "csdi_totals_bars.png", plt)
     figure_coherence_jobs(large, figures / "coherence_three_samplers.png", plt)
     figure_coherence_models(large, figures / "coherence_by_model.png", plt)
     figure_repair_totals(large, figures / "repair_crps_sum.png", plt)
