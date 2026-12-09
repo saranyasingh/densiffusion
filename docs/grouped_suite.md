@@ -64,6 +64,23 @@ done
 On Slurm also run `mkdir -p logs`. The job script uses this repository's usual
 partition and account; its header says how to pass a CPU partition instead.
 
+### How long one seed takes
+
+Measured for `csdi` on 4 CPU cores, training plus scoring. A job runs three
+seeds: in parallel on Slurm and Modal, one after another on a laptop.
+
+| Data set | One seed |
+| --- | ---: |
+| `electricity_mixed` | 7 minutes |
+| `beijing_air` | 11 minutes |
+| `aqi36` | 14 minutes |
+| `physionet` | 67 minutes (53 of them scoring 599 patients) |
+
+`electricity` and `traffic` were not timed with the suite; from the earlier
+runs expect 20 to 30 minutes. `pristi` and `sssd` were not timed at full
+length. `sssd` trains five times as many steps and samples with four times
+as many diffusion steps, so expect several times these numbers.
+
 ## 3. The data sets
 
 | Name | Data | Channels | What is hidden | What is scored |
