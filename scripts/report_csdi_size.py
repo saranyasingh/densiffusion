@@ -711,11 +711,178 @@ def figure_time_steps(large: dict, results: Path, path: Path, plt) -> None:
             first,
             second,
             ("Groups of runs (the suite's)", "Groups of whole time steps"),
-            "CSDI on scattered gaps: grouping by time step removes the loss",
+            "CSDI, groups of whole time steps: better on physionet, worse on aqi36 and traffic",
             NOTE,
             path,
             plt,
         )
+
+
+GROUPINGS = (
+    ("", "Runs\n(the suite's)"),
+    ("_steps", "Whole\ntime steps"),
+    ("_spans", "Spans"),
+    ("_cells", "Single\ncells"),
+)
+
+
+def grouping_table(large: dict, results: Path) -> dict:
+    """CSDI's CRPS change for every grouping with three finished seeds."""
+    table = {}
+    for dataset in DATASETS:
+        for suffix, _ in GROUPINGS:
+            joint = (
+                large[dataset, "csdi"]
+                if not suffix
+                else seeds(results / f"{dataset}_csdi_size{suffix}")
+            )
+            if len(joint) == 3:
+                table[dataset, suffix] = change(joint, "crps")
+    return table
+
+
+def figure_grouping_grid(large: dict, results: Path, path: Path, plt) -> None:
+    """Six data sets by four groupings: the mean CRPS change of fully trained CSDI."""
+    table = grouping_table(large, results)
+    if not any(suffix for _, suffix in table):
+        return
+    figure, axis = plt.subplots(figsize=(8.8, 4.9))
+    limit = 12.0
+    for row, dataset in enumerate(DATASETS):
+        for column, (suffix, _) in enumerate(GROUPINGS):
+            if (dataset, suffix) not in table:
+                continue
+            mean, _, each = table[dataset, suffix]
+            shade = min(abs(mean), limit) / limit
+            color = (
+                plt.cm.Blues(0.15 + 0.6 * shade)
+                if mean < 0
+                else plt.cm.Reds(0.15 + 0.6 * shade)
+            )
+            axis.add_patch(
+                plt.Rectangle((column, row), 1, 1, color=color, ec="white", lw=2)
+            )
+            ink = "white" if shade > 0.7 else rep.INK
+            axis.text(
+                column + 0.5,
+                row + 0.42,
+                rep.signed(mean),
+                ha="center",
+                va="center",
+                fontsize=13,
+                fontweight="bold",
+                color=ink,
+            )
+            better = sum(value < 0 for value in each)
+            axis.text(
+                column + 0.5,
+                row + 0.74,
+                f"{better} of 3 seeds better",
+                ha="center",
+                va="center",
+                fontsize=7.5,
+                color=ink,
+            )
+    axis.set_xlim(0, len(GROUPINGS))
+    axis.set_ylim(len(DATASETS), 0)
+    axis.set_xticks(np.arange(len(GROUPINGS)) + 0.5, [name for _, name in GROUPINGS])
+    axis.set_yticks(np.arange(len(DATASETS)) + 0.5, DATASETS)
+    axis.xaxis.tick_top()
+    axis.tick_params(length=0, labelsize=10, labelcolor=rep.INK)
+    for side in axis.spines.values():
+        side.set_visible(False)
+    figure.suptitle(
+        "Fully trained CSDI: no grouping wins everywhere; "
+        "spans never loses by more than 0.4%",
+        fontsize=12.5,
+        fontweight="bold",
+        color=rep.INK,
+        x=0.02,
+        ha="left",
+    )
+    figure.text(
+        0.02,
+        0.02,
+        "CRPS change against one-shot (%, mean of 3 seeds). "
+        "Blue is better, red is worse.",
+        fontsize=9,
+        color=rep.INK_2,
+    )
+    figure.tight_layout(rect=(0, 0.04, 1, 0.95))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    figure.savefig(path, dpi=200)
+    plt.close(figure)
+
+
+def figure_scattered_grouping(large: dict, results: Path, path: Path, plt) -> None:
+    """The two scattered-gap sets: CRPS change under three groupings."""
+    table = grouping_table(large, results)
+    sets = KINDS[1][1]
+    kinds = GROUPINGS[:3]
+    if any((dataset, suffix) not in table for dataset in sets for suffix, _ in kinds):
+        return
+    figure, axes = plt.subplots(1, len(sets), figsize=(9.2, 4.0), sharey=True)
+    for axis, dataset in zip(axes, sets, strict=True):
+        rep.style(axis)
+        axis.grid(False)
+        best = min(table[dataset, suffix][0] for suffix, _ in kinds)
+        for spot, (suffix, _) in enumerate(kinds):
+            mean, error, each = table[dataset, suffix]
+            color = rep.BLUE if mean < 0 else rep.RED
+            axis.bar(
+                spot, mean, width=0.62, color=color, alpha=1.0 if mean == best else 0.55
+            )
+            axis.errorbar(
+                spot, mean, yerr=error, color=rep.INK, linewidth=1.2, capsize=3
+            )
+            axis.scatter([spot] * 3, each, s=14, color=rep.INK, zorder=4)
+            top = (
+                max(mean + error, max(each))
+                if mean > 0
+                else min(mean - error, min(each))
+            )
+            axis.text(
+                spot,
+                top + (0.5 if mean > 0 else -0.5),
+                rep.signed(mean),
+                ha="center",
+                va="bottom" if mean > 0 else "top",
+                fontsize=12,
+                fontweight="bold",
+                color=color,
+            )
+        axis.axhline(0, color=rep.INK, linewidth=1.2)
+        axis.set_xticks(
+            range(len(kinds)), [name.replace("\n", " ") for _, name in kinds]
+        )
+        axis.tick_params(axis="x", labelsize=9.5, labelcolor=rep.INK)
+        axis.set_title(dataset, fontsize=12, color=rep.INK, loc="left")
+    axes[0].set_ylabel(
+        "CRPS change against one-shot (%)", fontsize=9.5, color=rep.INK_2
+    )
+    low, high = axes[0].get_ylim()
+    axes[0].set_ylim(low - 3.0, high + 1.5)
+    figure.suptitle(
+        "Scattered gaps: the right grouping removes the loss, "
+        "but it is a different one on each data set",
+        fontsize=12,
+        fontweight="bold",
+        color=rep.INK,
+        x=0.02,
+        ha="left",
+    )
+    figure.text(
+        0.02,
+        0.02,
+        "Fully trained CSDI, 3 seeds (dots), mean ± standard error. "
+        "Below zero is better than one-shot.",
+        fontsize=9,
+        color=rep.INK_2,
+    )
+    figure.tight_layout(rect=(0, 0.05, 1, 0.94))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    figure.savefig(path, dpi=200)
+    plt.close(figure)
 
 
 def figure_gap_kind_simple(large: dict, path: Path, plt) -> None:
@@ -957,6 +1124,10 @@ def main() -> None:
         plt,
     )
     figure_time_steps(large, args.results, figures / "time_step_grouping.png", plt)
+    figure_grouping_grid(large, args.results, figures / "csdi_grouping_grid.png", plt)
+    figure_scattered_grouping(
+        large, args.results, figures / "scattered_gaps_grouping.png", plt
+    )
 
 
 if __name__ == "__main__":
