@@ -229,6 +229,34 @@ column is the comparison at equal cost.
 | `aqi36` | +0.3% (+1.6, -2.0, +1.3) | +14.9% (+13.7, +14.3, +16.7) | +0.8% (+1.0, +1.5, +0.1) |
 | `beijing_air` | -1.6% (-0.7, -3.4, -0.8) | +8.4% (+8.5, +8.1, +8.6) | -0.7% (-1.0, -0.6, -0.3) |
 
+### CSDI and SSSD at 12 draws (not equal cost)
+
+`<dataset>_csdi_size_draws12/` and `<dataset>_sssd_csdi_size_draws12/`: 12
+draws for every sampler, on the checkpoints of `<dataset>_csdi_size/` and
+`<dataset>_sssd_csdi_size/`. Unlike the PriSTI table above, this is grouped
+sampling with 12 draws against one-shot sampling with 12 draws — both
+samplers get more draws, but grouped still costs about 3x one-shot's model
+passes (3 groups per draw), same ratio as the suite's own 4-draw comparison.
+This is a check that the suite's result holds up with more draws, not an
+equal-cost comparison.
+
+| Data set | CSDI | SSSD |
+| --- | --- | --- |
+| `electricity_mixed` | -3.3% (-3.8, -2.0, -4.0); 3/3 | -12.5% (-8.1, -13.8, -15.5); 3/3 |
+| `electricity` | -5.3% (-1.9, -7.4, -6.7); 2/3 | +1.5% (+3.8, -0.0, +0.7); 0/3 |
+| `traffic` | -1.0% (-1.7, -4.7, +3.3); 1/3 | +1.7% (+0.4, -0.6, +5.2); 0/3 |
+| `beijing_air` | -0.9% (-4.7, +1.6, +0.5); 1/3 | +4.2% (+2.6, +5.4, +4.6); 0/3 |
+| `aqi36` | +6.0% (+4.7, +6.4, +7.0); 0/3 | +11.3% (+10.7, +12.2, +11.1); 0/3 |
+| `physionet` | +3.6% (+2.9, +3.0, +4.8); 0/3 | +2.5% (+2.3, +2.6, +2.5); 0/3 |
+| Mean of six | -0.2% | +1.5% |
+
+Same shape as the suite's 4-draw result: `electricity_mixed` is the clear
+win for both models (bigger for SSSD), `aqi36` is the clear loss for both
+(again bigger for SSSD), and `physionet` is a small but seed-consistent loss
+for both models here — all three seeds agree in sign, so it reads as signal
+rather than noise. `electricity`, `traffic` and `beijing_air` stay
+model-dependent and seed-inconsistent.
+
 ## METR-LA with the block-missing mask
 
 `metr_la_block_csdi_size/`, `metr_la_block_pristi_csdi_size/` and
