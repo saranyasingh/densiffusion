@@ -257,6 +257,34 @@ for both models here — all three seeds agree in sign, so it reads as signal
 rather than noise. `electricity`, `traffic` and `beijing_air` stay
 model-dependent and seed-inconsistent.
 
+### All three models at a third of the diffusion steps (equal cost)
+
+`<dataset>_{csdi,pristi,sssd}_csdi_size_spans_third/`: grouped sampling uses
+the span grouping and a third of the run's diffusion steps (17 of 50; 67 of
+200 for SSSD), one-shot keeps all of them, both at 4 draws — so grouped's 3
+passes cost what one-shot's single pass costs. Unlike the `draws12` tables
+above, this is an actual equal-cost comparison
+(`scripts/run_csdi_size_sample.py`'s `third`/`spans_third` variants).
+
+| Data set | CSDI | PriSTI | SSSD |
+| --- | --- | --- | --- |
+| `electricity_mixed` | -2.9% (-5.3, -3.5, -0.0); 2/3 | -13.3% (-17.0, -9.0, -13.9); 3/3 | -10.9% (-5.7, -11.9, -15.2); 3/3 |
+| `electricity` | -3.6% (-1.4, +0.4, -9.7); 1/3 | -19.0% (-15.7, -17.5, -23.9); 3/3 | +0.9% (+2.6, -0.2, +0.4); 0/3 |
+| `traffic` | -2.1% (-5.2, -3.0, +1.8); 2/3 | -3.7% (-4.3, -3.8, -3.0); 3/3 | +0.9% (-1.8, +0.3, +4.1); 0/3 |
+| `beijing_air` | -3.5% (-4.2, -4.8, -1.4); 2/3 | -3.6% (-3.4, -6.4, -1.1); 2/3 | -3.5% (-6.2, -7.5, +3.2); 2/3 |
+| `aqi36` | -0.8% (-1.3, +0.9, -2.0); 1/3 | -1.6% (+1.3, -3.9, -2.3); 2/3 | -0.3% (-3.8, +4.5, -1.6); 1/3 |
+| `physionet` | -2.9% (-3.3, -2.7, -2.6); 3/3 | -2.7% (-3.1, -2.3, -2.8); 3/3 | -0.4% (-0.6, -0.7, +0.0); 0/3 |
+| Mean of six | -2.6% | -7.3% | -2.2% |
+
+PriSTI is the clear winner here: a loss only on `aqi36`, with the rest
+ranging from a small, consistent win (`traffic`, `beijing_air`, `physionet`)
+to a very large one (`electricity`, `electricity_mixed`, both over -13%
+mean). CSDI and SSSD are both noisier and roughly flat on everything except
+`electricity_mixed` (a clear win for all three models) and `physionet`
+(CSDI and PriSTI both land a small, seed-consistent win here; SSSD doesn't
+— unlike `draws12`, where `physionet` was a consistent *loss* for every
+model, this equal-cost version flips it to flat-to-slightly-positive).
+
 ## METR-LA with the block-missing mask
 
 `metr_la_block_csdi_size/`, `metr_la_block_pristi_csdi_size/` and
