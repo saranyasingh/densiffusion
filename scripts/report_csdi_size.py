@@ -1248,6 +1248,112 @@ def figure_totals_bars(large: dict, path: Path, plt) -> None:
     save(figure, path, plt, top=0.93)
 
 
+def figure_sorted(jobs: dict, title: str, path: Path, plt) -> None:
+    """Every job as one bar, sorted from the largest gain to the largest loss."""
+    rows = sorted(
+        (
+            (change(joint, "crps")[0], key)
+            for key, joint in jobs.items()
+            if len(joint) == 3
+        )
+    )
+    figure, axis = plt.subplots(figsize=(8.6, 0.32 * len(rows) + 1.7))
+    rep.style(axis)
+    axis.grid(False)
+    for spot, (mean, (dataset, model)) in enumerate(rows):
+        color = (
+            rep.BLUE if mean <= -rep.BAR else rep.RED if mean >= rep.BAR else "#b9b9b9"
+        )
+        axis.barh(spot, mean, height=0.72, color=color)
+        axis.text(
+            mean - 0.25 if mean < 0 else mean + 0.25,
+            spot,
+            f"{mean:+.1f}%",
+            ha="right" if mean < 0 else "left",
+            va="center",
+            fontsize=9,
+            color=rep.INK,
+        )
+    axis.set_yticks(range(len(rows)))
+    axis.set_yticklabels([f"{NAME[m]}  {d}" for _, (d, m) in rows], fontsize=9)
+    axis.invert_yaxis()
+    axis.axvline(0, color=rep.INK, linewidth=0.9)
+    low = min(r[0] for r in rows)
+    axis.set_xlim(low * 1.18, max(4.0, max(r[0] for r in rows) * 1.6))
+    axis.set_xlabel("CRPS change against one-shot (%, mean of 3 seeds)")
+    figure.suptitle(title, fontsize=13, fontweight="bold", x=0.02, ha="left")
+    figure.text(
+        0.02,
+        0.012,
+        "Blue: 2% or more better. Grey: within 2%. Red: 2% or more worse.",
+        fontsize=8.5,
+        color=rep.INK_2,
+    )
+    figure.tight_layout(rect=(0, 0.03, 1, 0.94))
+    figure.savefig(path, dpi=200, facecolor="#ffffff")
+    plt.close(figure)
+    print(path.relative_to(REPO) if path.is_relative_to(REPO) else path)
+
+
+def figure_wins(jobs: dict, path: Path, plt) -> None:
+    """One-shot against grouped CRPS for the jobs that improve by 2% or more."""
+    wins = sorted(
+        (change(joint, "crps")[0], key, joint)
+        for key, joint in jobs.items()
+        if len(joint) == 3 and change(joint, "crps")[0] <= -rep.BAR
+    )
+    figure, axes = plt.subplots(1, len(wins), figsize=(2.05 * len(wins), 4.3))
+    for axis, (mean, (dataset, model), joint) in zip(axes, wins, strict=True):
+        rep.style(axis)
+        axis.grid(False)
+        values = (score(joint, "one_shot"), score(joint, "grouped"))
+        axis.bar((0, 1), values, width=0.7, color=(rep.INK_2, rep.BLUE))
+        for spot, sampler in enumerate(("one_shot", "grouped")):
+            axis.scatter(
+                [spot] * 3,
+                [j[sampler]["crps"] for j in joint],
+                s=10,
+                color=rep.INK,
+                zorder=4,
+            )
+        axis.set_xticks((0, 1))
+        axis.set_xticklabels(("One-shot", "Grouped"), fontsize=8.5)
+        axis.set_yticks([])
+        for side in ("left", "top", "right"):
+            axis.spines[side].set_visible(False)
+        axis.set_ylim(0, max(values) * 1.32)
+        axis.text(
+            0.5,
+            max(values) * 1.16,
+            f"{mean:+.1f}%",
+            ha="center",
+            fontsize=17,
+            fontweight="bold",
+            color=rep.BLUE,
+        )
+        axis.set_title(f"{NAME[model]}\n{dataset}", fontsize=9.5, color=rep.INK)
+    seeds_better = sum(x < 0 for _, _, joint in wins for x in change(joint, "crps")[2])
+    figure.suptitle(
+        f"Fully trained models: the {len(wins)} jobs where grouped sampling lowers CRPS by 2% or more",
+        fontsize=13,
+        fontweight="bold",
+        x=0.02,
+        ha="left",
+    )
+    figure.text(
+        0.02,
+        0.012,
+        f"Bars: mean CRPS of 3 seeds (lower is better), each panel on its own scale. Dots: seeds. "
+        f"Grouped is better in {seeds_better} of {3 * len(wins)} seeds.",
+        fontsize=8.5,
+        color=rep.INK_2,
+    )
+    figure.tight_layout(rect=(0, 0.03, 1, 0.92))
+    figure.savefig(path, dpi=200, facecolor="#ffffff")
+    plt.close(figure)
+    print(path.relative_to(REPO) if path.is_relative_to(REPO) else path)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--results", type=Path, default=REPO / "densiffusion_results")
@@ -1351,6 +1457,17 @@ def main() -> None:
     figure_scattered_grouping(
         large, args.results, figures / "scattered_gaps_grouping.png", plt
     )
+    everything = dict(spans)
+    everything.update({key: blocks[key] for key in blocks if len(blocks[key]) == 3})
+    rows = [change(j, "crps")[0] for j in everything.values() if len(j) == 3]
+    figure_sorted(
+        everything,
+        f"Fully trained: {sum(r <= -rep.BAR for r in rows)} of {len(rows)} jobs improve by "
+        f"2% or more, {sum(r >= rep.BAR for r in rows)} get worse by 2% or more",
+        figures / "sorted_all_jobs.png",
+        plt,
+    )
+    figure_wins(everything, figures / "wins_before_after.png", plt)
 
 
 if __name__ == "__main__":
