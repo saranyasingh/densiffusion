@@ -1260,7 +1260,7 @@ def figure_sorted(jobs: dict, title: str, path: Path, plt) -> None:
     figure, axis = plt.subplots(figsize=(8.6, 0.32 * len(rows) + 1.7))
     rep.style(axis)
     axis.grid(False)
-    for spot, (mean, (dataset, model)) in enumerate(rows):
+    for spot, (mean, _) in enumerate(rows):
         color = (
             rep.BLUE if mean <= -rep.BAR else rep.RED if mean >= rep.BAR else "#b9b9b9"
         )
@@ -1285,7 +1285,8 @@ def figure_sorted(jobs: dict, title: str, path: Path, plt) -> None:
     figure.text(
         0.02,
         0.012,
-        "Blue: 2% or more better. Grey: within 2%. Red: 2% or more worse.",
+        "Blue: 2% or more better. Grey: within 2%. Red: 2% or more worse. "
+        "Span grouping (metr_la_block: run grouping).",
         fontsize=8.5,
         color=rep.INK_2,
     )
@@ -1334,7 +1335,8 @@ def figure_wins(jobs: dict, path: Path, plt) -> None:
         axis.set_title(f"{NAME[model]}\n{dataset}", fontsize=9.5, color=rep.INK)
     seeds_better = sum(x < 0 for _, _, joint in wins for x in change(joint, "crps")[2])
     figure.suptitle(
-        f"Fully trained models: the {len(wins)} jobs where grouped sampling lowers CRPS by 2% or more",
+        f"Fully trained models: the {len(wins)} jobs where grouped sampling "
+        "lowers CRPS by 2% or more",
         fontsize=13,
         fontweight="bold",
         x=0.02,
@@ -1343,7 +1345,8 @@ def figure_wins(jobs: dict, path: Path, plt) -> None:
     figure.text(
         0.02,
         0.012,
-        f"Bars: mean CRPS of 3 seeds (lower is better), each panel on its own scale. Dots: seeds. "
+        "Bars: mean CRPS of 3 seeds (lower is better), each panel on its own "
+        "scale. Dots: seeds. Span grouping (metr_la_block: run grouping). "
         f"Grouped is better in {seeds_better} of {3 * len(wins)} seeds.",
         fontsize=8.5,
         color=rep.INK_2,
@@ -1462,8 +1465,9 @@ def main() -> None:
     rows = [change(j, "crps")[0] for j in everything.values() if len(j) == 3]
     figure_sorted(
         everything,
-        f"Fully trained: {sum(r <= -rep.BAR for r in rows)} of {len(rows)} jobs improve by "
-        f"2% or more, {sum(r >= rep.BAR for r in rows)} get worse by 2% or more",
+        f"Fully trained: {sum(r <= -rep.BAR for r in rows)} of {len(rows)} jobs "
+        f"improve by 2% or more, {sum(r >= rep.BAR for r in rows)} get worse by "
+        "2% or more",
         figures / "sorted_all_jobs.png",
         plt,
     )
