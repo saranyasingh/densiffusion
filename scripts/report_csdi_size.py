@@ -1286,7 +1286,7 @@ def figure_sorted(jobs: dict, title: str, path: Path, plt) -> None:
         0.02,
         0.012,
         "Blue: 2% or more better. Grey: within 2%. Red: 2% or more worse. "
-        "Span grouping (metr_la_block: run grouping).",
+        "Span grouping (block data sets: run grouping).",
         fontsize=8.5,
         color=rep.INK_2,
     )
@@ -1346,12 +1346,94 @@ def figure_wins(jobs: dict, path: Path, plt) -> None:
         0.02,
         0.012,
         "Bars: mean CRPS of 3 seeds (lower is better), each panel on its own "
-        "scale. Dots: seeds. Span grouping (metr_la_block: run grouping). "
+        "scale. Dots: seeds. Span grouping (block data sets: run grouping). "
         f"Grouped is better in {seeds_better} of {3 * len(wins)} seeds.",
         fontsize=8.5,
         color=rep.INK_2,
     )
     figure.tight_layout(rect=(0, 0.03, 1, 0.92))
+    figure.savefig(path, dpi=200, facecolor="#ffffff")
+    plt.close(figure)
+    print(path.relative_to(REPO) if path.is_relative_to(REPO) else path)
+
+
+def equal_compute(grouped: list[dict], more: list[dict]) -> tuple[float, list[float]]:
+    """Grouped with 4 draws against one-shot with 12: CRPS change (%), by seed."""
+    each = [
+        100 * (a["grouped"]["crps"] / b["one_shot"]["crps"] - 1)
+        for a, b in zip(grouped, more, strict=True)
+    ]
+    return float(np.mean(each)), each
+
+
+def figure_equal_compute_all(spans: dict, results: Path, path: Path, plt) -> None:
+    """Every job twice: grouped (spans, 4 draws) against one-shot with 4 and 12."""
+    rows = []
+    for (dataset, model), joint in spans.items():
+        more = seeds(results / f"{dataset}{FOLDER[model]}_draws12")
+        if len(joint) != 3 or len(more) != 3:
+            continue
+        rows.append(
+            (equal_compute(joint, more)[0], change(joint, "crps")[0], dataset, model)
+        )
+    if not rows:
+        return
+    rows.sort()
+    figure, axis = plt.subplots(figsize=(8.8, 0.34 * len(rows) + 2.0))
+    rep.style(axis)
+    axis.grid(False)
+    for spot, (equal, same, _, _) in enumerate(rows):
+        color = (
+            rep.BLUE
+            if equal <= -rep.BAR
+            else rep.RED
+            if equal >= rep.BAR
+            else "#9a9a9a"
+        )
+        axis.plot([same, equal], [spot, spot], color="#cfcfcf", linewidth=2, zorder=1)
+        axis.scatter(
+            same,
+            spot,
+            s=46,
+            facecolor="#ffffff",
+            edgecolor=rep.INK_2,
+            linewidth=1.3,
+            zorder=3,
+        )
+        axis.scatter(equal, spot, s=58, color=color, zorder=4)
+        axis.text(
+            equal + (0.6 if equal >= same else -0.6),
+            spot,
+            f"{equal:+.1f}%",
+            ha="left" if equal >= same else "right",
+            va="center",
+            fontsize=9,
+            color=rep.INK,
+        )
+    axis.set_yticks(range(len(rows)))
+    axis.set_yticklabels([f"{NAME[m]}  {d}" for _, _, d, m in rows], fontsize=9)
+    axis.invert_yaxis()
+    axis.axvline(0, color=rep.INK, linewidth=0.9)
+    axis.set_xlim(min(r[1] for r in rows) - 2.5, max(r[0] for r in rows) + 4)
+    axis.set_xlabel("CRPS change of grouped sampling, 4 draws (%, mean of 3 seeds)")
+    held = sum(r[0] <= -rep.BAR for r in rows)
+    figure.suptitle(
+        f"Equal compute: {held} of {len(rows)} jobs still improve by 2% or more",
+        fontsize=13,
+        fontweight="bold",
+        x=0.02,
+        ha="left",
+    )
+    figure.text(
+        0.02,
+        0.012,
+        "Hollow: against one-shot with 4 draws (grouped uses 3 times the model runs). "
+        "Filled: against one-shot with 12 draws\n(equal model runs). Fully trained "
+        "models, span grouping. Left of zero is better.",
+        fontsize=8.5,
+        color=rep.INK_2,
+    )
+    figure.tight_layout(rect=(0, 0.06, 1, 0.94))
     figure.savefig(path, dpi=200, facecolor="#ffffff")
     plt.close(figure)
     print(path.relative_to(REPO) if path.is_relative_to(REPO) else path)
@@ -1472,6 +1554,9 @@ def main() -> None:
         plt,
     )
     figure_wins(everything, figures / "wins_before_after.png", plt)
+    figure_equal_compute_all(
+        spans, args.results, figures / "equal_compute_all.png", plt
+    )
 
 
 if __name__ == "__main__":
