@@ -1,0 +1,26 @@
+{
+ "model": "pristi",
+ "fill": "noise",
+ "commit": "8a695ac6d4b8f0cb4b32a4a5e4c2aba1eb56f49a",
+ "gpu": "L4",
+ "quick": false,
+ "volume": "densiffusion-forecast-suite:/samplers_pristi_noise_l4",
+ "arguments": [
+  "--preset",
+  "electricity_mixed",
+  "--mask-strategy",
+  "even_mix",
+  "--block-length",
+  "13",
+  "--observe-length",
+  "12",
+  "--sample-batch-size",
+  "64",
+  "--device",
+  "cuda",
+  "--imputer",
+  "pristi",
+  "--unavailable-fill",
+  "noise"
+ ]
+}

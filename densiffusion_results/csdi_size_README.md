@@ -241,8 +241,8 @@ cells hidden). Run on the cluster rather than Modal
 `99b4b50`), same model size, even mix, noise fill, 3 groups, 4 draws, seeds
 0, 1, 2, 200 epochs, as `docs/grouped_suite.md` describes. This is one of
 four new block-missing data sets added alongside the suite's six
-(`pems_bay_block` and `intel_lab_block` haven't been run yet; `aqi36_block`
-has but isn't included in this section).
+(`pems_bay_block` is in the next section; `intel_lab_block` hasn't been run;
+`aqi36_block` has but isn't included in this section).
 
 | Model | One-shot CRPS | Grouped CRPS | Change | Seeds | 2% in every seed? |
 | --- | ---: | ---: | --- | --- | --- |
@@ -255,13 +255,98 @@ most of the suite's six where SSSD's grouped-sampling gains are small or
 mixed. CSDI and PriSTI are both close to flat, same as several of the six
 suite data sets.
 
+## PEMS-BAY with the block-missing mask
+
+`pems_bay_block_csdi_size/`, `pems_bay_block_pristi_csdi_size/` and
+`pems_bay_block_sssd_csdi_size/`: PEMS-BAY traffic speed (325 sensors,
+5-minute steps) with the same block-missing mask as `metr_la_block`. Run on
+Modal L4 GPUs with `scripts/modal_csdi_size.py --dataset pems_bay_block
+[--model pristi|sssd]` at commit `6b10d0a`. The lab arguments are the ones
+`scripts/run_csdi_size.py` gives for this data set, so the setup matches the
+METR-LA runs above: same model size, even mix, noise fill, 3 groups, 4 draws,
+seeds 0, 1, 2, 200 epochs (75,000 steps). 325 windows and 233,023 cells are
+scored.
+
+| Model | One-shot CRPS | Grouped CRPS | Change | Seeds | 2% in every seed? |
+| --- | ---: | ---: | --- | --- | --- |
+| CSDI | 0.0139 | 0.0139 | -0.1% | (-0.5, -0.4, +0.6); 2/3 better | no |
+| PriSTI | 0.0285 | 0.0283 | -0.6% | (-0.4, 0.0, -1.4); 2/3 better | no |
+| SSSD | 0.0862 | 0.0763 | -11.4% | (-11.4, -12.1, -10.7); 3/3 better | yes |
+
+The pattern is the one METR-LA shows: SSSD gains about a tenth in every seed,
+CSDI and PriSTI are flat. SSSD is also the least accurate model here by a wide
+margin; its grouped CRPS is still more than five times CSDI's one-shot CRPS.
+
+Notes on these runs:
+
+- The DCRNN file of PEMS-BAY has 52,116 rows on a 52,128-step grid: one hour
+  is left out at the clock change of March 2017. `scripts/prepare_pems_bay.py`
+  puts those 12 rows back as missing readings.
+- The `commit` of `pems_bay_block_csdi_size/run.json` ends in `-dirty`. The
+  code was commit `6b10d0a`; the results were collected after other result
+  folders had been copied into the checkout, and those untracked folders are
+  what the flag records.
+- Training on an L4 took about 10.5 hours a seed for CSDI, 5 hours for PriSTI
+  and 1 hour for SSSD.
+- `intel_lab_block` was not run. Its scored period (the last 15% of the
+  series) has readings in 0.8% of its cells, and 35 of the 62 test windows
+  have none, so the lab stops with "mask must select entries".
+
+## Forecast: grouped against one-shot fills, through Chronos-2
+
+`samplers_pristi_noise_l4/` and `samplers_pristi_zeros_l4/`: does the change
+in the fill reach the forecast? `scripts/modal_forecast_samplers.py` trains
+one PriSTI model per seed with the forecast runner
+(`scripts/run_csdi_chronos2_bandit.py`), fills the series once with one-shot
+sampling and once with 3 groups from the same checkpoint, and gives each fill
+to Chronos-2. Setup: `electricity_mixed` with the drifting gap (13 hidden
+hours after every 12 observed), even mix, model 64 wide with 4 layers and 8
+heads, 200 epochs, 16 draws with the median as the fill, context 168 hours,
+horizon 24 hours, 158 forecast origins, seeds 0 to 3, L4 GPUs, commit
+`8a695ac`. Each folder holds `summary.md`, `run.json` and one `results.json`
+for each sampler and seed.
+
+Change of grouped against one-shot, in percent; negative means grouped is
+better.
+
+| Fill of the natural gaps | Metric | Seed 0 | Seed 1 | Seed 2 | Seed 3 | Mean |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Noise | Fill CRPS, test weeks | -11.2% | -16.5% | -15.2% | -16.8% | -14.9% |
+| Noise | Forecast MAE | -5.2% | -12.5% | -7.7% | -9.8% | -8.8% |
+| Zeros | Fill CRPS, test weeks | -11.2% | -14.6% | -8.2% | -10.8% | -11.2% |
+| Zeros | Forecast MAE | -8.6% | -12.2% | -1.7% | -12.1% | -8.6% |
+
+Forecast MAE, one-shot to grouped:
+
+| Seed | Noise fill | Zero fill | Dense series | Sparse series | Linear fill |
+| ---: | --- | --- | ---: | ---: | ---: |
+| 0 | 2617 to 2482 | 2865 to 2620 | 1544 | 4061 | 9175 |
+| 1 | 3383 to 2961 | 3554 to 3119 | 1544 | 4400 | 9372 |
+| 2 | 3028 to 2796 | 2632 to 2588 | 1544 | 4192 | 9157 |
+| 3 | 2909 to 2623 | 3333 to 2929 | 1544 | 4241 | 9186 |
+
+With the noise fill, grouped sampling lowers the forecast error by at least 2%
+in all four seeds. With the zero fill it does in three of four (seed 2 is
+-1.7%). MASE moves with MAE to the digit and WQL is within a point of it
+(`summary.md`).
+
+Two limits. Four seeds is a small sample: a t-interval on the mean change of
+the forecast MAE is -13.7% to -3.8% for the noise fill and -16.5% to -0.8%
+for the zero fill. And PriSTI is not the best imputer on this task: the
+CSDI runs of the same setup on the volume `densiffusion-forecast-suite`
+(`drift13_noise_l4` and `drift13_noise_grouped3_l4`, not in this folder) have
+a one-shot forecast MAE of 2,114 to 2,270, below every grouped PriSTI number
+above, and grouping changes them by -0.8% on average (+1.3, -1.1, -3.2,
+-0.3).
+
 ## Checkpoints
 
 `seed<k>.pt` in each folder is the trained model of that seed
 (`torch.save(model.state_dict())`, written by `--save-model`). They are here
 for the 18 CSDI-size models at 200 epochs, the 18 at 2,000 steps, the 18
 PriSTI and the 18 SSSD models at this size, the 18 zero-fill models, the 3
-CSDI/PriSTI/SSSD models of `metr_la_block`, and the 18 SSSD models of the
+CSDI/PriSTI/SSSD models of `metr_la_block`, the 9 of `pems_bay_block`, and
+the 18 SSSD models of the
 suite (`grouped_suite/<dataset>/sssd/`). The suite's CSDI
 and PriSTI checkpoints are in `outputs/grouped_suite/` on
 `claude/optimal-masking`. The draws (`seed<k>_draws.npz`) are not here; they
