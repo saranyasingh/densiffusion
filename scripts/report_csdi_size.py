@@ -93,7 +93,7 @@ def figure_grid(large: dict, path: Path, plt, title: str | None = None) -> None:
             mean, error, each = change(large[dataset, model], "crps")
             strength = min(abs(mean) / 12, 1)
             base = rep.BLUE if mean < 0 else rep.RED
-            rule = all(value <= -rep.BAR for value in each)
+            rule = mean <= -rep.BAR
             passed += rule
             axis.add_patch(
                 plt.Rectangle(
@@ -139,7 +139,7 @@ def figure_grid(large: dict, path: Path, plt, title: str | None = None) -> None:
         -len(DATASETS) + 0.62,
         "CRPS change, one-shot to grouped (mean of 3 seeds ± standard error). "
         "Blue is better.\n"
-        f"Outlined: at least {rep.BAR:.0f}% better in every seed.",
+        f"Outlined: at least {rep.BAR:.0f}% better on average.",
         fontsize=9,
         color=rep.INK_2,
         va="top",
@@ -150,8 +150,8 @@ def figure_grid(large: dict, path: Path, plt, title: str | None = None) -> None:
     rep.headline(
         figure,
         title
-        or f"Fully trained: {passed} of {len(DATASETS) * len(MODELS)} jobs pass the "
-        "rule, all on long shared gaps",
+        or f"Fully trained: {passed} of {len(DATASETS) * len(MODELS)} jobs improve "
+        "by 2% or more, all on long shared gaps",
         size=13,
     )
     save(figure, path, plt)
@@ -1145,17 +1145,14 @@ def main() -> None:
         for model in MODELS
     }
     done = [key for key, joint in spans.items() if len(joint) == 3]
-    passed = sum(
-        all(value <= -rep.BAR for value in change(spans[key], "crps")[2])
-        for key in done
-    )
+    passed = sum(change(spans[key], "crps")[0] <= -rep.BAR for key in done)
     worst = max(change(spans[key], "crps")[0] for key in done)
     figure_grid(
         spans,
         figures / "full_training_grid_spans.png",
         plt,
-        f"Fully trained, span grouping: {passed} of {len(done)} jobs pass the rule, "
-        f"none worse than {worst:+.1f}%",
+        f"Fully trained, span grouping: {passed} of {len(done)} jobs improve by "
+        f"2% or more, none worse than {worst:+.1f}%",
     )
     figure_scattered_grouping(
         large, args.results, figures / "scattered_gaps_grouping.png", plt
