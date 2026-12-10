@@ -70,11 +70,21 @@ def save(figure, path: Path, plt, top: float = 0.93) -> None:
     print(path.relative_to(REPO) if path.is_relative_to(REPO) else path)
 
 
-def figure_grid(large: dict, path: Path, plt, title: str | None = None) -> None:
-    """Mean CRPS change of every fully trained job, as a coloured grid."""
-    figure, axis = plt.subplots(figsize=(8.4, 4.6))
+BLOCK_SETS = ("metr_la_block", "pems_bay_block", "intel_lab_block", "aqi36_block")
+
+
+def figure_grid(
+    large: dict, path: Path, plt, title: str | None = None, extra: tuple = ()
+) -> None:
+    """Mean CRPS change of every fully trained job, as a coloured grid.
+
+    ``extra``: data sets with the block-missing mask, drawn as rows after the
+    suite's six.
+    """
+    rows = (*DATASETS, *extra)
+    figure, axis = plt.subplots(figsize=(8.4, 4.6 + 0.62 * len(extra)))
     passed = 0
-    for row, dataset in enumerate(DATASETS):
+    for row, dataset in enumerate(rows):
         for column, model in enumerate(MODELS):
             if len(large.get((dataset, model), ())) != 3:
                 axis.add_patch(
@@ -136,22 +146,28 @@ def figure_grid(large: dict, path: Path, plt, title: str | None = None) -> None:
         )
     axis.text(
         0,
-        -len(DATASETS) + 0.62,
+        -len(rows) + 0.62,
         "CRPS change, one-shot to grouped (mean of 3 seeds ± standard error). "
         "Blue is better.\n"
-        f"Outlined: at least {rep.BAR:.0f}% better on average.",
+        f"Outlined: at least {rep.BAR:.0f}% better on average."
+        + (
+            "\n_block: PriSTI's block-missing mask (1 to 4 hours per sensor)."
+            if extra
+            else ""
+        ),
         fontsize=9,
         color=rep.INK_2,
         va="top",
     )
     axis.set_xlim(-1.35, 3.05)
-    axis.set_ylim(-len(DATASETS) + 0.1, 1.45)
+    axis.set_ylim(-len(rows) + (-0.15 if extra else 0.1), 1.45)
     axis.axis("off")
     rep.headline(
         figure,
         title
-        or f"Fully trained: {passed} of {len(DATASETS) * len(MODELS)} jobs improve "
-        "by 2% or more, all on long shared gaps",
+        or f"Fully trained: {passed} of {len(rows) * len(MODELS)} jobs improve "
+        "by 2% or more"
+        + ("" if extra else ", all on long shared gaps"),
         size=13,
     )
     save(figure, path, plt)
@@ -1106,7 +1122,15 @@ def main() -> None:
     )
     figures = args.out / "figures"
     figures.mkdir(parents=True, exist_ok=True)
-    figure_grid(large, figures / "full_training_grid.png", plt)
+    blocks = {
+        (d, m): seeds(args.results / f"{d}{FOLDER[m]}")
+        for d in BLOCK_SETS
+        for m in MODELS
+    }
+    extra = tuple(d for d in BLOCK_SETS if any(len(blocks[d, m]) == 3 for m in MODELS))
+    figure_grid(
+        {**large, **blocks}, figures / "full_training_grid.png", plt, extra=extra
+    )
     figure_tally(large, figures / "full_training_tally.png", plt)
     figure_training(stages, figures / "csdi_training_length.png", plt)
     figure_pristi(large, figures / "pristi_full_training.png", plt)
@@ -1141,7 +1165,7 @@ def main() -> None:
     figure_grouping_grid(large, args.results, figures / "csdi_grouping_grid.png", plt)
     spans = {
         (dataset, model): seeds(args.results / f"{dataset}{FOLDER[model]}_spans")
-        for dataset in DATASETS
+        for dataset in (*DATASETS, *extra)
         for model in MODELS
     }
     done = [key for key, joint in spans.items() if len(joint) == 3]
@@ -1153,6 +1177,7 @@ def main() -> None:
         plt,
         f"Fully trained, span grouping: {passed} of {len(done)} jobs improve by "
         f"2% or more, none worse than {worst:+.1f}%",
+        extra=extra,
     )
     figure_scattered_grouping(
         large, args.results, figures / "scattered_gaps_grouping.png", plt
