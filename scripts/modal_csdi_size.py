@@ -212,7 +212,11 @@ def run_seed(job: dict, seed: int) -> dict:
     out = Path(VOLUME_DIR) / "outputs" / job["name"]
     out.mkdir(parents=True, exist_ok=True)
     result = out / f"seed{seed}.json"
+    weights = out / f"seed{seed}.pt"
     if not result.exists():
+        # A seed whose model is already trained (the container was stopped
+        # while sampling) is sampled from that model and not trained again.
+        trained = weights.exists()
         try:
             _python(
                 f"{REMOTE_ROOT}/scripts/run_mask_design_lab.py",
@@ -221,8 +225,8 @@ def run_seed(job: dict, seed: int) -> dict:
                 *job["arguments"],
                 "--seed",
                 str(seed),
-                "--save-model",
-                str(out / f"seed{seed}.pt"),
+                "--load-model" if trained else "--save-model",
+                str(weights),
                 "--save-draws",
                 str(out / f"seed{seed}_draws.npz"),
                 "--out",
