@@ -229,13 +229,40 @@ column is the comparison at equal cost.
 | `aqi36` | +0.3% (+1.6, -2.0, +1.3) | +14.9% (+13.7, +14.3, +16.7) | +0.8% (+1.0, +1.5, +0.1) |
 | `beijing_air` | -1.6% (-0.7, -3.4, -0.8) | +8.4% (+8.5, +8.1, +8.6) | -0.7% (-1.0, -0.6, -0.3) |
 
+## METR-LA with the block-missing mask
+
+`metr_la_block_csdi_size/`, `metr_la_block_pristi_csdi_size/` and
+`metr_la_block_sssd_csdi_size/`: not one of the suite's six data sets.
+`metr_la_block` is METR-LA traffic speed (207 sensors, 5-minute steps) with
+GRIN/PriSTI's block-missing mask instead of the suite's own (each sensor
+loses stretches of 12 to 48 steps, plus 5% single-reading noise; ~9% of
+cells hidden). Run on the cluster rather than Modal
+(`scripts/run_csdi_size.py` via `scripts/cluster/csdi_size.sbatch`, commit
+`99b4b50`), same model size, even mix, noise fill, 3 groups, 4 draws, seeds
+0, 1, 2, 200 epochs, as `docs/grouped_suite.md` describes. This is one of
+four new block-missing data sets added alongside the suite's six
+(`pems_bay_block` and `intel_lab_block` haven't been run yet; `aqi36_block`
+has but isn't included in this section).
+
+| Model | One-shot CRPS | Grouped CRPS | Change | Seeds | 2% in every seed? |
+| --- | ---: | ---: | --- | --- | --- |
+| CSDI | 0.0298 | 0.0297 | -0.2% | (+0.5, -0.7, -0.3); 2/3 better | no |
+| PriSTI | 0.0510 | 0.0515 | +1.0% | (+2.5, +1.1, -0.5); 1/3 better | no |
+| SSSD | 0.0821 | 0.0750 | -8.5% | (-8.8, -7.6, -9.2); 3/3 better | yes |
+
+SSSD is the standout here — a consistent, large win on this data set, unlike
+most of the suite's six where SSSD's grouped-sampling gains are small or
+mixed. CSDI and PriSTI are both close to flat, same as several of the six
+suite data sets.
+
 ## Checkpoints
 
 `seed<k>.pt` in each folder is the trained model of that seed
 (`torch.save(model.state_dict())`, written by `--save-model`). They are here
 for the 18 CSDI-size models at 200 epochs, the 18 at 2,000 steps, the 18
-PriSTI and the 18 SSSD models at this size, the 18 zero-fill models, and the
-18 SSSD models of the suite (`grouped_suite/<dataset>/sssd/`). The suite's CSDI
+PriSTI and the 18 SSSD models at this size, the 18 zero-fill models, the 3
+CSDI/PriSTI/SSSD models of `metr_la_block`, and the 18 SSSD models of the
+suite (`grouped_suite/<dataset>/sssd/`). The suite's CSDI
 and PriSTI checkpoints are in `outputs/grouped_suite/` on
 `claude/optimal-masking`. The draws (`seed<k>_draws.npz`) are not here; they
 are on the Modal volume `densiffusion-grouped-suite` and can be drawn again
