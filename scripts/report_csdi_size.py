@@ -1467,6 +1467,87 @@ def figure_equal_compute_all(spans: dict, results: Path, path: Path, plt) -> Non
     print(path.relative_to(REPO) if path.is_relative_to(REPO) else path)
 
 
+def figure_three_ways(spans: dict, third: dict, equal: dict, path: Path, plt) -> None:
+    """Every job under the three comparisons: equal draws, and equal compute twice."""
+    rows = sorted(
+        (change(third[key], "crps")[0], key)
+        for key in third
+        if len(third[key]) == 3 and len(spans.get(key, ())) == 3
+    )
+    if not rows:
+        return
+    figure, axis = plt.subplots(figsize=(9.2, 0.36 * len(rows) + 2.3))
+    rep.style(axis)
+    axis.grid(False)
+    marks = (
+        ("Equal draws (grouped: 3 times the model calls)", "o", "#ffffff", rep.INK_2),
+        ("Equal compute: grouped takes a third of the steps", "o", rep.BLUE, rep.BLUE),
+        ("Equal compute: one-shot takes 3 times the draws", "D", rep.RED, rep.RED),
+    )
+    for spot, (by_steps, key) in enumerate(rows):
+        values = [change(spans[key], "crps")[0], by_steps]
+        if key in equal:
+            values.append(equal[key][0])
+        axis.plot(
+            [min(values), max(values)],
+            [spot, spot],
+            color="#d6d6d6",
+            linewidth=1.6,
+            zorder=1,
+        )
+        for value, (_, shape, face, edge) in zip(values, marks, strict=False):
+            axis.scatter(
+                value,
+                spot,
+                s=44,
+                marker=shape,
+                facecolor=face,
+                edgecolor=edge,
+                linewidth=1.3,
+                zorder=3,
+            )
+    for label, shape, face, edge in marks:
+        axis.scatter(
+            [],
+            [],
+            s=44,
+            marker=shape,
+            facecolor=face,
+            edgecolor=edge,
+            linewidth=1.3,
+            label=label,
+        )
+    axis.set_yticks(range(len(rows)))
+    axis.set_yticklabels([f"{NAME[m]}  {d}" for _, (d, m) in rows], fontsize=9)
+    axis.invert_yaxis()
+    axis.axvline(0, color=rep.INK, linewidth=0.9)
+    axis.set_xlabel(
+        "CRPS change of grouped sampling against one-shot (%, mean of 3 seeds)"
+    )
+    axis.legend(
+        loc="lower center", bbox_to_anchor=(0.4, 1.0), ncol=1, frameon=False, fontsize=9
+    )
+    figure.suptitle(
+        "Whether grouped sampling wins at equal compute depends on how the compute "
+        "is equalised",
+        fontsize=12.5,
+        fontweight="bold",
+        x=0.02,
+        ha="left",
+    )
+    figure.text(
+        0.02,
+        0.012,
+        "Fully trained models, span grouping, 4 grouped draws. Left of zero is better.",
+        fontsize=8.5,
+        color=rep.INK_2,
+    )
+    figure.tight_layout(rect=(0, 0.03, 1, 0.95))
+    figure.savefig(path, dpi=200, facecolor="#ffffff")
+    plt.close(figure)
+    print(path.relative_to(REPO) if path.is_relative_to(REPO) else path)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--results", type=Path, default=REPO / "densiffusion_results")
@@ -1596,8 +1677,8 @@ def main() -> None:
         worse = sum(v[0] >= rep.BAR for v in equal.values())
         figure_sorted(
             {},
-            f"On equal compute: {better} of {len(equal)} jobs improve by 2% or "
-            f"more, {worse} get worse by 2% or more",
+            f"Equal compute by more one-shot draws: {better} of {len(equal)} jobs "
+            f"improve by 2% or more, {worse} get worse",
             figures / "sorted_equal_compute.png",
             plt,
             values=equal,
@@ -1609,11 +1690,48 @@ def main() -> None:
             {},
             figures / "equal_compute_grid.png",
             plt,
-            f"On equal compute: {better} of {len(equal)} jobs improve by 2% or more",
+            f"Equal compute by more one-shot draws: {better} of {len(equal)} jobs "
+            "improve by 2% or more",
             values=equal,
             note="CRPS change, grouped with 4 draws against one-shot with 12 draws "
             "(mean of 3 seeds ± standard error\nover seeds). Fully trained, span "
             "grouping. Blue is better. ",
+        )
+    third = {
+        (dataset, model): seeds(args.results / f"{dataset}{FOLDER[model]}_spans_third")
+        for dataset in DATASETS
+        for model in MODELS
+    }
+    done = [key for key, joint in third.items() if len(joint) == 3]
+    if done:
+        means = [change(third[key], "crps")[0] for key in done]
+        better = sum(v <= -rep.BAR for v in means)
+        worse = sum(v >= rep.BAR for v in means)
+        how = (
+            "Grouped with a third of the diffusion steps against one-shot with all "
+            "of them, 4 draws each (equal model calls)."
+        )
+        figure_grid(
+            third,
+            figures / "equal_steps_grid.png",
+            plt,
+            f"Equal compute by fewer grouped steps: {better} of {len(done)} jobs "
+            "improve by 2% or more",
+            note="CRPS change (mean of 3 seeds ± standard error). Grouped with a "
+            "third of the diffusion steps\nagainst one-shot with all of them, 4 draws "
+            "each (equal model calls). Fully trained,\nspan grouping. Blue is better. ",
+        )
+        figure_sorted(
+            {key: third[key] for key in done},
+            f"Equal compute by fewer grouped steps: {better} of {len(done)} jobs "
+            f"improve by 2% or more, {worse} get worse",
+            figures / "sorted_equal_steps.png",
+            plt,
+            note=f"{how} Fully trained, span grouping.\nBlue: 2% or more better. "
+            "Grey: within 2%. Red: 2% or more worse.",
+        )
+        figure_three_ways(
+            spans, third, equal, figures / "equal_compute_three_ways.png", plt
         )
 
 
