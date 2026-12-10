@@ -992,6 +992,69 @@ def figure_gap_kind_simple(large: dict, path: Path, plt, blocks: tuple = ()) -> 
     save(figure, path, plt, top=0.9)
 
 
+def figure_one_job(joint: list[dict], name: str, path: Path, plt) -> None:
+    """Two bars for one job: the CRPS of one-shot and of grouped sampling."""
+    figure, axis = plt.subplots(figsize=(7.2, 4.6))
+    rep.style(axis)
+    axis.grid(False)
+    mean, _, each = change(joint, "crps")
+    values = (score(joint, "one_shot"), score(joint, "grouped"))
+    colors = (rep.INK_2, rep.BLUE if mean < 0 else rep.RED)
+    for spot, (value, color, sampler) in enumerate(
+        zip(values, colors, ("one_shot", "grouped"), strict=True)
+    ):
+        axis.bar(spot, value, width=0.58, color=color)
+        axis.scatter(
+            [spot] * 3,
+            [j[sampler]["crps"] for j in joint],
+            s=16,
+            color=rep.INK,
+            zorder=4,
+        )
+        axis.text(
+            spot,
+            value / 2,
+            f"{value:.4f}",
+            ha="center",
+            va="center",
+            fontsize=15,
+            color="#ffffff",
+            fontweight="bold",
+        )
+    axis.annotate(
+        "",
+        xy=(1, values[1] * 1.03),
+        xytext=(0, values[0] * 1.03),
+        arrowprops={
+            "arrowstyle": "->",
+            "color": colors[1],
+            "linewidth": 1.6,
+            "connectionstyle": "arc3,rad=-0.25",
+        },
+    )
+    axis.text(
+        0.5,
+        max(values) * 1.22,
+        rep.signed(mean),
+        ha="center",
+        fontsize=20,
+        fontweight="bold",
+        color=colors[1],
+    )
+    axis.set_xticks((0, 1), ("One-shot", "Grouped"))
+    axis.tick_params(axis="x", labelsize=11.5, labelcolor=rep.INK)
+    axis.set_ylim(0, max(values) * 1.42)
+    axis.set_ylabel("CRPS (lower is better)", fontsize=9.5, color=rep.INK_2)
+    seeds_text = ", ".join(rep.signed(value) for value in each)
+    axis.set_xlabel(
+        f"Fully trained, mean of 3 seeds (dots). Change per seed: {seeds_text}.",
+        color=rep.INK_2,
+        fontsize=9,
+    )
+    rep.headline(figure, f"{name}: grouping lowers CRPS by {abs(mean):.1f}%")
+    save(figure, path, plt, top=0.9)
+
+
 def figure_block(blocks: dict, dataset: str, path: Path, plt) -> None:
     """One block-missing data set: the CRPS change of each model, with its seeds."""
     figure, axis = plt.subplots(figsize=(8.2, 4.2))
@@ -1210,6 +1273,13 @@ def main() -> None:
     figure_grid(large, figures / "full_training_grid.png", plt)
     for dataset in extra:
         figure_block(blocks, dataset, figures / f"{dataset}.png", plt)
+        if len(blocks[dataset, "sssd"]) == 3:
+            figure_one_job(
+                blocks[dataset, "sssd"],
+                f"SSSD on {dataset}",
+                figures / f"{dataset}_sssd.png",
+                plt,
+            )
     figure_tally(large, figures / "full_training_tally.png", plt)
     figure_training(stages, figures / "csdi_training_length.png", plt)
     figure_pristi(large, figures / "pristi_full_training.png", plt)
