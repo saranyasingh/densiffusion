@@ -992,18 +992,26 @@ def figure_gap_kind_simple(large: dict, path: Path, plt, blocks: tuple = ()) -> 
     save(figure, path, plt, top=0.9)
 
 
-def figure_one_job(joint: list[dict], name: str, path: Path, plt) -> None:
-    """Two bars for one job: the CRPS of one-shot and of grouped sampling."""
+def figure_one_job(
+    joint: list[dict], name: str, path: Path, plt, zoom: bool = False
+) -> None:
+    """Two bars for one job: the CRPS of one-shot and of grouped sampling.
+
+    ``zoom``: the axis starts just below the lower bar, and says so.
+    """
     figure, axis = plt.subplots(figsize=(7.2, 4.6))
     rep.style(axis)
     axis.grid(False)
     mean, _, each = change(joint, "crps")
     values = (score(joint, "one_shot"), score(joint, "grouped"))
     colors = (rep.INK_2, rep.BLUE if mean < 0 else rep.RED)
+    gap = abs(values[0] - values[1])
+    floor = np.floor((min(values) - 0.7 * gap) * 200) / 200 if zoom else 0.0
+    span = max(values) - floor
     for spot, (value, color, sampler) in enumerate(
         zip(values, colors, ("one_shot", "grouped"), strict=True)
     ):
-        axis.bar(spot, value, width=0.58, color=color)
+        axis.bar(spot, value - floor, width=0.58, color=color, bottom=floor)
         axis.scatter(
             [spot] * 3,
             [j[sampler]["crps"] for j in joint],
@@ -1013,7 +1021,7 @@ def figure_one_job(joint: list[dict], name: str, path: Path, plt) -> None:
         )
         axis.text(
             spot,
-            value / 2,
+            floor + (value - floor) / 2,
             f"{value:.4f}",
             ha="center",
             va="center",
@@ -1023,8 +1031,8 @@ def figure_one_job(joint: list[dict], name: str, path: Path, plt) -> None:
         )
     axis.annotate(
         "",
-        xy=(1, values[1] * 1.03),
-        xytext=(0, values[0] * 1.03),
+        xy=(1, values[1] + 0.04 * span),
+        xytext=(0, values[0] + 0.04 * span),
         arrowprops={
             "arrowstyle": "->",
             "color": colors[1],
@@ -1034,7 +1042,7 @@ def figure_one_job(joint: list[dict], name: str, path: Path, plt) -> None:
     )
     axis.text(
         0.5,
-        max(values) * 1.22,
+        max(values) + 0.2 * span,
         rep.signed(mean),
         ha="center",
         fontsize=20,
@@ -1043,8 +1051,12 @@ def figure_one_job(joint: list[dict], name: str, path: Path, plt) -> None:
     )
     axis.set_xticks((0, 1), ("One-shot", "Grouped"))
     axis.tick_params(axis="x", labelsize=11.5, labelcolor=rep.INK)
-    axis.set_ylim(0, max(values) * 1.42)
-    axis.set_ylabel("CRPS (lower is better)", fontsize=9.5, color=rep.INK_2)
+    axis.set_ylim(floor, max(values) + 0.42 * span)
+    axis.set_ylabel(
+        "CRPS (lower is better)" + (f"; axis starts at {floor:.3f}" if zoom else ""),
+        fontsize=9.5,
+        color=rep.INK_2,
+    )
     seeds_text = ", ".join(rep.signed(value) for value in each)
     axis.set_xlabel(
         f"Fully trained, mean of 3 seeds (dots). Change per seed: {seeds_text}.",
@@ -1279,6 +1291,13 @@ def main() -> None:
                 f"SSSD on {dataset}",
                 figures / f"{dataset}_sssd.png",
                 plt,
+            )
+            figure_one_job(
+                blocks[dataset, "sssd"],
+                f"SSSD on {dataset}",
+                figures / f"{dataset}_sssd_zoom.png",
+                plt,
+                zoom=True,
             )
     figure_tally(large, figures / "full_training_tally.png", plt)
     figure_training(stages, figures / "csdi_training_length.png", plt)
