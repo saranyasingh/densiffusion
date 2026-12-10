@@ -16,7 +16,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 import time
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import numpy as np
@@ -194,6 +196,41 @@ def month_windows(test_steps: np.ndarray, length: int, stride: int, eval_stride:
     )
 
 
+def block_missing_mask(
+    steps: int,
+    channels: int,
+    *,
+    fault_rate: float,
+    point_rate: float,
+    fault_min: int,
+    fault_max: int,
+    seed: int,
+) -> np.ndarray:
+    """The cells hidden by the block-missing setting of GRIN and PriSTI.
+
+    Follows ``sample_mask`` of the GRIN code (Cini et al., 2022), which PriSTI
+    uses for METR-LA and PEMS-BAY with ``p=0.0015``, ``p_noise=0.05`` and
+    stretches of 12 to 48 five-minute steps: each cell starts a fault with
+    probability ``fault_rate``; every fault of a sensor lasts one length drawn
+    for that sensor from ``fault_min`` up to, not including, ``fault_max``;
+    single cells are hidden on top with probability ``point_rate``.
+    """
+    if not 1 <= fault_min <= fault_max:
+        raise SystemExit("--fault-min must be at least 1 and at most --fault-max")
+    rng = np.random.default_rng(seed + 173)
+    hidden = rng.random((steps, channels)) < fault_rate
+    for channel in range(channels):
+        starts = np.flatnonzero(hidden[:, channel])
+        if not len(starts):
+            continue
+        length = fault_min
+        if fault_max > fault_min:
+            length += int(rng.integers(fault_max - fault_min))
+        cells = (starts[:, None] + np.arange(length)[None]).ravel()
+        hidden[np.clip(cells, 0, steps - 1), channel] = True
+    return hidden | (rng.random((steps, channels)) < point_rate)
+
+
 class Lab:
     def __init__(self, args: argparse.Namespace):
         self.args = args
@@ -230,6 +267,17 @@ class Lab:
                 raise SystemExit("--file-test-cells: the file has no eval_mask")
             known = recorded | (held & np.isfinite(values))
             observed = recorded & ~held
+        elif args.block_missing:
+            observed = ~block_missing_mask(
+                steps,
+                channels,
+                fault_rate=args.fault_rate,
+                point_rate=args.point_rate,
+                fault_min=args.fault_min,
+                fault_max=args.fault_max,
+                seed=args.mask_seed,
+            )
+            observed = observed & recorded
         elif args.missing_rate is None:
             observed = artificial_observation_mask(
                 steps,
@@ -453,6 +501,19 @@ def denoising_error(
     return (prediction - noise.to(device)).square()
 
 
+BEGAN = time.time()
+# Largest grouped-sampling pass, in draws x steps x channels squared. The
+# largest pass of the runs before this limit existed was 1.4e8 (physionet).
+PASS_LIMIT = 2.0e8
+
+
+def note(text: str) -> None:
+    """A progress line on stderr, with the minutes since the start. No result."""
+    print(
+        f"[{(time.time() - BEGAN) / 60:7.1f} min] {text}", file=sys.stderr, flush=True
+    )
+
+
 def train(lab: Lab, model, config: TrainingConfig, probs, design, args) -> list[float]:
     rng = np.random.default_rng(args.seed)
     generator = torch.Generator().manual_seed(args.seed)
@@ -464,6 +525,7 @@ def train(lab: Lab, model, config: TrainingConfig, probs, design, args) -> list[
     availability, values = lab.avail["train"], lab.z["train"]
     history, running = [], 0.0
     model.train()
+    every, began = max(100, args.steps // 100 // 100 * 100), time.time()
     for step in range(args.steps):
         indices = rng.integers(0, len(availability), size=args.batch_size)
         avail = availability[indices]
@@ -515,6 +577,14 @@ def train(lab: Lab, model, config: TrainingConfig, probs, design, args) -> list[
         if (step + 1) % 100 == 0:
             history.append(running / 100)
             running = 0.0
+        if (step + 1) % every == 0 or step == 9:
+            pace = (time.time() - began) / (step + 1)
+            note(
+                f"training step {step + 1:,} of {args.steps:,}"
+                + (f", loss {history[-1]:.4f}" if history else "")
+                + f", {pace:.3f} s a step, "
+                f"about {pace * (args.steps - step - 1) / 60:.0f} min left"
+            )
     return history
 
 
@@ -597,6 +667,65 @@ def proxy_scores(lab: Lab, model, config, split: str, fill: str, seed: int = 7) 
     return out
 
 
+@dataclass(frozen=True)
+class RespacedConfig(TrainingConfig):
+    """The schedule of a chain that visits only ``keep`` of ``full_steps`` steps.
+
+    The betas are those of the shorter chain, so that its cumulative alphas are
+    the full chain's at the kept steps (the respacing of Nichol and Dhariwal,
+    2021). ``diffusion_steps`` is the number of kept steps.
+    """
+
+    full_steps: int = 0
+    keep: tuple[int, ...] = ()
+
+    def betas(self, *, dtype, device):
+        full = TrainingConfig(
+            diffusion_steps=self.full_steps,
+            beta_start=self.beta_start,
+            beta_end=self.beta_end,
+            schedule=self.schedule,
+        ).betas(dtype=torch.float64, device="cpu")
+        alpha_bar = (1 - full).cumprod(0)[list(self.keep)]
+        previous = torch.cat((alpha_bar.new_ones(1), alpha_bar[:-1]))
+        return (1 - alpha_bar / previous).to(dtype=dtype, device=device)
+
+
+class RespacedModel(torch.nn.Module):
+    """Call the denoiser with the full chain's index of each kept step."""
+
+    def __init__(self, model, keep):
+        super().__init__()
+        self.model = model
+        device = next(model.parameters()).device
+        self.register_buffer(
+            "keep", torch.as_tensor(keep, device=device), persistent=False
+        )
+
+    def forward(self, noisy, steps, **kwargs):
+        return self.model(noisy, self.keep[steps], **kwargs)
+
+
+def respace(model, config, sample_steps: int):
+    """The model and schedule for sampling with ``sample_steps`` evenly spaced steps."""
+    if not 1 <= sample_steps <= config.diffusion_steps:
+        raise ValueError("--sample-steps must be between 1 and --diffusion-steps")
+    keep = np.unique(
+        np.linspace(0, config.diffusion_steps - 1, sample_steps).round().astype(int)
+    )
+    short = RespacedConfig(
+        diffusion_steps=len(keep),
+        beta_start=config.beta_start,
+        beta_end=config.beta_end,
+        schedule=config.schedule,
+        batch_size=config.batch_size,
+        unavailable_fill=config.unavailable_fill,
+        full_steps=config.diffusion_steps,
+        keep=tuple(int(k) for k in keep),
+    )
+    return RespacedModel(model, keep), short
+
+
 def sample_missing(model, config, availability, truth, args, groups: int):
     """Draw the missing cells at once, or ``groups`` groups of them at a time.
 
@@ -607,14 +736,19 @@ def sample_missing(model, config, availability, truth, args, groups: int):
     rng = np.random.default_rng(
         args.seed + 99 if args.sample_seed is None else args.sample_seed
     )
+    if args.sample_steps is not None:
+        model, config = respace(model, config, args.sample_steps)
     if groups <= 1:
         return DDPMSampler(model, config).sample(observed, rng=rng, **kwargs), None
-    whole = TrainingConfig(
-        diffusion_steps=config.diffusion_steps,
-        beta_start=config.beta_start,
-        beta_end=config.beta_end,
-        schedule=config.schedule,
-        batch_size=len(availability) * args.n_samples,
+    # All windows in one pass, as every earlier run did, unless that would not
+    # fit in memory: attention over the channels grows with their square.
+    windows, length, channels = availability.shape
+    fits = max(1, int(PASS_LIMIT // (args.n_samples * length * channels**2)))
+    if windows > fits:
+        note(f"grouped sampling in passes of {fits} windows")
+    whole = replace(
+        config,
+        batch_size=min(windows, fits) * args.n_samples,
         unavailable_fill="zeros" if args.fill == "zeros" else "noise",
     )
     sampler = GroupedDDPMSampler(
@@ -846,6 +980,18 @@ def main() -> None:
         ),
     )
     parser.add_argument(
+        "--block-missing",
+        action="store_true",
+        help="the block-missing mask of GRIN and PriSTI in place of the block "
+        "pattern: each sensor loses stretches of --fault-min to --fault-max "
+        "steps, started with probability --fault-rate at each step, plus "
+        "single values with probability --point-rate",
+    )
+    parser.add_argument("--fault-rate", type=float, default=0.0015)
+    parser.add_argument("--point-rate", type=float, default=0.05)
+    parser.add_argument("--fault-min", type=int, default=12)
+    parser.add_argument("--fault-max", type=int, default=48)
+    parser.add_argument(
         "--file-test-cells",
         action="store_true",
         help="hide and score the test cells the data file names (eval_mask; "
@@ -885,6 +1031,16 @@ def main() -> None:
     parser.add_argument("--design-draws", type=int, default=4)
     parser.add_argument("--weight-cap", type=float, default=10.0)
     parser.add_argument("--steps", type=int, default=2000)
+    parser.add_argument(
+        "--epochs",
+        type=int,
+        default=None,
+        help="train for this many passes over the training windows, rounded "
+        "down to a thousand steps, in place of --steps",
+    )
+    parser.add_argument(
+        "--min-steps", type=int, default=0, help="with --epochs: never fewer steps"
+    )
     parser.add_argument("--batch-size", type=int, default=16)
     parser.add_argument("--lr", type=float, default=1e-3)
     parser.add_argument(
@@ -923,6 +1079,12 @@ def main() -> None:
         type=int,
         default=3,
         help="thinning steps of the telescoping chain (--policy chain)",
+    )
+    parser.add_argument(
+        "--sample-steps",
+        type=int,
+        default=None,
+        help="sample with this many evenly spaced diffusion steps (default: all)",
     )
     parser.add_argument(
         "--sample-seed",
@@ -998,9 +1160,19 @@ def main() -> None:
     torch.set_num_threads(args.threads)
     torch.manual_seed(args.seed)
     lab = Lab(args)
+    if args.epochs is not None:
+        passes = args.epochs * len(lab.avail["train"]) // args.batch_size
+        args.steps = max(passes // 1000 * 1000, args.min_steps, 1000)
+        print(f"{args.epochs} epochs: {args.steps} training steps", flush=True)
+    note(
+        f"data ready: {lab.observed.shape[0]:,} steps, "
+        f"{lab.observed.shape[1]} channels, "
+        f"{len(lab.avail['train']):,} training windows, device {args.device}"
+    )
     audit = {k: v for k, v in lab.audit.items() if k != "learnable"}
     probs, _ = policy_probs(lab, args.policy)
     design = lab.design("train", arm_probs=probs)
+    note(f"masks ready; training for {args.steps:,} steps")
     results = {
         "args": {
             k: (str(v) if isinstance(v, Path) else v) for k, v in vars(args).items()
@@ -1070,8 +1242,13 @@ def main() -> None:
     if not args.proxy_only:
         split = "all" if args.whole_series else "test"
         kept_one, kept_grouped = ({}, {}) if args.joint else (None, None)
+        note(
+            f"sampling one-shot: {len(lab.avail[split]):,} windows, "
+            f"{args.n_samples} draws"
+        )
         results[split] = impute_scores(lab, model, config, split, args, keep=kept_one)
         if args.groups > 1:
+            note(f"sampling grouped ({args.groups} groups)")
             results[f"{split}_grouped"] = impute_scores(
                 lab, model, config, split, args, args.groups, keep=kept_grouped
             )
@@ -1079,11 +1256,13 @@ def main() -> None:
                 results[split], results[f"{split}_grouped"]
             )
         if args.joint:
+            note("scoring")
             results[f"{split}_joint"] = joint_report(lab, kept_one, kept_grouped, args)
         if args.save_draws is not None:
             save_draws(args.save_draws, lab, kept_one, kept_grouped)
         summary = {k: results[split][k] for k in ("crps", "mae", "linear_mae")}
     results["eval_seconds"] = time.time() - started
+    note("done")
     text = json.dumps(results, indent=1)
     if args.out is not None:
         args.out.parent.mkdir(parents=True, exist_ok=True)

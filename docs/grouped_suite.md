@@ -280,3 +280,78 @@ uv run --with modal modal run --env Densiffusion scripts/modal_csdi_size.py --da
   on `jeffrey/grouped-suite-results`.
 - PriSTI and SSSD at this size have run only at toy size on a CPU. Run with
   `--smoke` first.
+
+### The same run on the cluster, and four block-missing data sets
+
+`scripts/run_csdi_size.py` is that procedure without Modal, and
+`scripts/cluster/csdi_size.sbatch` submits it: three array tasks, one seed
+each, one GPU each. Give the data set and the model:
+
+```bash
+DATASET=metr_la_block MODEL=pristi sbatch scripts/cluster/csdi_size.sbatch
+```
+
+`MODEL` is `csdi`, `pristi` or `sssd`. `DATASET` is one of the suite's six, or
+one of four new ones with the block-missing mask of GRIN and PriSTI: each
+sensor loses stretches of 1 to 4 hours, plus 5% of single readings.
+
+| `DATASET` | Data | Sensors | Step | Hidden stretches |
+| --- | --- | ---: | --- | --- |
+| `metr_la_block` | METR-LA traffic speed, real gaps kept | 207 | 5 min | 12 to 48 steps |
+| `pems_bay_block` | PEMS-BAY traffic speed | 325 | 5 min | 12 to 48 steps |
+| `intel_lab_block` | Intel Berkeley Lab temperature, real outages kept | 20 | 5 min | 12 to 48 steps |
+| `aqi36_block` | AQI-36, real gaps kept, CSDI's test months | 36 | 1 hour | 1 to 4 steps |
+
+- Mask: `sample_mask` of the GRIN code with PriSTI's values for METR-LA and
+  PEMS-BAY (`p=0.0015`, `p_noise=0.05`, 12 to 48 steps). It hides about 9% of
+  the cells. It covers the whole series; the hidden readings of the last 15%
+  of time are scored (for `aqi36_block`: of months 3, 6, 9, 12).
+- Windows: 24 steps for the three five-minute sets, as PriSTI uses; 36 for
+  `aqi36_block`. Training windows start every 6 steps (every step for
+  `aqi36_block`).
+- Training: 200 epochs, by the lab's `--epochs 200`, which gives the step
+  numbers listed above for the six suite data sets.
+- Everything else is as on Modal: same size, even mix, noise fill, 3 groups,
+  4 draws, seeds 0, 1, 2, same tables. For the six suite data sets the
+  arguments equal the Modal script's (`tests/test_csdi_size.py`).
+
+One-time setup on a login node:
+
+```bash
+for d in metr_la_block pems_bay_block aqi36_block intel_lab_block; do uv run --with h5py python scripts/run_csdi_size.py --dataset $d --model csdi --prepare-only; done
+```
+
+PEMS-BAY is not downloaded for you: put `pems-bay.h5` of the DCRNN release in
+`data/pems_bay_cache/` first.
+
+A few-minute test of one seed (numbers mean nothing):
+
+```bash
+DATASET=metr_la_block MODEL=csdi sbatch --array=0 scripts/cluster/csdi_size.sbatch --smoke
+```
+
+Not yet run on a GPU or on the real METR-LA, PEMS-BAY or Intel Lab files; they
+were checked on stand-in files of the same shape. Differences from PriSTI's
+own protocol: the suite's 70/15/15 split in time and its scoring, 4 draws, and
+on `aqi36_block` the block mask in place of PriSTI's simulated-failure mask.
+On hourly data the stretches are 1 to 4 steps, so `aqi36_block` is close to
+scattered gaps.
+
+### Sampling again from the trained models with another grouping
+
+`scripts/cluster/csdi_size_sample.sbatch` is the cluster form of
+`scripts/modal_csdi_size_sample.py`: it loads the trained model of every seed
+(no training) and repeats the comparison with one sampler setting changed.
+`VARIANT` defaults to `spans`.
+
+```bash
+DATASET=electricity MODEL=pristi sbatch scripts/cluster/csdi_size_sample.sbatch
+```
+
+The trained models are in `densiffusion_results/` on the branch
+`jeffrey/grouped-suite-results`; the setup lines at the top of the script copy
+them into the working tree. Results go to
+`outputs/<run folder>_<VARIANT>/summary.md`. Its lab arguments equal those
+recorded for all 30 re-sampling runs in `densiffusion_results/`, and on CPU it
+reproduces `electricity_mixed_csdi_size_spans` seed 0 to six digits. It has
+not been run on a GPU or with the PriSTI and SSSD checkpoints.

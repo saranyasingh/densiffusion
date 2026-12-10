@@ -252,3 +252,32 @@ def test_even_mix_is_over_five_arms(tmp_path):
     probs, _ = lab.policy_probs(made, "even_mix")
     assert len(made.arm_names()) == 5
     assert np.allclose(probs, 0.2)
+
+
+def test_respaced_chain_has_the_full_chains_noise_levels():
+    config = lab.TrainingConfig(
+        diffusion_steps=50, beta_start=1e-4, beta_end=0.5, schedule="quadratic"
+    )
+    seen = []
+
+    class Recorder(torch.nn.Linear):
+        def forward(self, noisy, steps, **_):
+            seen.append(steps)
+            return noisy
+
+    model = Recorder(1, 1)
+    wrapped, short = lab.respace(model, config, 10)
+    assert short.diffusion_steps == 10
+    assert short.keep[0] == 0 and short.keep[-1] == 49
+    full = (1 - config.betas(dtype=torch.float64, device="cpu")).cumprod(0)
+    kept = (1 - short.betas(dtype=torch.float64, device="cpu")).cumprod(0)
+    assert torch.allclose(kept, full[list(short.keep)])
+    # The denoiser is called with the full chain's step index.
+    wrapped(torch.zeros(2, 1), torch.tensor([0, 9]))
+    assert seen[0].tolist() == [0, 49]
+    # All steps kept: the schedule is the original one.
+    _, same = lab.respace(model, config, 50)
+    assert torch.allclose(
+        same.betas(dtype=torch.float64, device="cpu"),
+        config.betas(dtype=torch.float64, device="cpu"),
+    )
