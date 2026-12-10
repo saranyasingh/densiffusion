@@ -74,7 +74,13 @@ BLOCK_SETS = ("metr_la_block", "pems_bay_block", "intel_lab_block", "aqi36_block
 
 
 def figure_grid(
-    large: dict, path: Path, plt, title: str | None = None, extra: tuple = ()
+    large: dict,
+    path: Path,
+    plt,
+    title: str | None = None,
+    extra: tuple = (),
+    values: dict | None = None,
+    note: str | None = None,
 ) -> None:
     """Mean CRPS change of every fully trained job, as a coloured grid.
 
@@ -86,7 +92,12 @@ def figure_grid(
     passed = 0
     for row, dataset in enumerate(rows):
         for column, model in enumerate(MODELS):
-            if len(large.get((dataset, model), ())) != 3:
+            known = (
+                (dataset, model) in values
+                if values is not None
+                else len(large.get((dataset, model), ())) == 3
+            )
+            if not known:
                 axis.add_patch(
                     plt.Rectangle((column, -row), 0.94, 0.9, color=rep.AXIS, alpha=0.35)
                 )
@@ -100,7 +111,10 @@ def figure_grid(
                     color=rep.INK_2,
                 )
                 continue
-            mean, error, each = change(large[dataset, model], "crps")
+            if values is not None:
+                mean, error = values[dataset, model]
+            else:
+                mean, error, _ = change(large[dataset, model], "crps")
             strength = min(abs(mean) / 12, 1)
             base = rep.BLUE if mean < 0 else rep.RED
             rule = mean <= -rep.BAR
@@ -147,9 +161,12 @@ def figure_grid(
     axis.text(
         0,
         -len(rows) + 0.62,
-        "CRPS change, one-shot to grouped (mean of 3 seeds ± standard error). "
-        "Blue is better.\n"
-        f"Outlined: at least {rep.BAR:.0f}% better on average."
+        (
+            note
+            or "CRPS change, one-shot to grouped (mean of 3 seeds ± standard error). "
+            "Blue is better.\n"
+        )
+        + f"Outlined: at least {rep.BAR:.0f}% better on average."
         + (
             "\n_block: PriSTI's block-missing mask (1 to 4 hours per sensor)."
             if extra
@@ -1248,15 +1265,25 @@ def figure_totals_bars(large: dict, path: Path, plt) -> None:
     save(figure, path, plt, top=0.93)
 
 
-def figure_sorted(jobs: dict, title: str, path: Path, plt) -> None:
+def figure_sorted(
+    jobs: dict,
+    title: str,
+    path: Path,
+    plt,
+    values: dict | None = None,
+    note: str | None = None,
+) -> None:
     """Every job as one bar, sorted from the largest gain to the largest loss."""
-    rows = sorted(
-        (
-            (change(joint, "crps")[0], key)
-            for key, joint in jobs.items()
-            if len(joint) == 3
+    if values is not None:
+        rows = sorted((values[key][0], key) for key in values)
+    else:
+        rows = sorted(
+            (
+                (change(joint, "crps")[0], key)
+                for key, joint in jobs.items()
+                if len(joint) == 3
+            )
         )
-    )
     figure, axis = plt.subplots(figsize=(8.6, 0.32 * len(rows) + 1.7))
     rep.style(axis)
     axis.grid(False)
@@ -1279,13 +1306,14 @@ def figure_sorted(jobs: dict, title: str, path: Path, plt) -> None:
     axis.invert_yaxis()
     axis.axvline(0, color=rep.INK, linewidth=0.9)
     low = min(r[0] for r in rows)
-    axis.set_xlim(low * 1.18, max(4.0, max(r[0] for r in rows) * 1.6))
+    axis.set_xlim(min(low * 1.18, low - 3.5), max(4.0, max(r[0] for r in rows) * 1.2))
     axis.set_xlabel("CRPS change against one-shot (%, mean of 3 seeds)")
     figure.suptitle(title, fontsize=13, fontweight="bold", x=0.02, ha="left")
     figure.text(
         0.02,
         0.012,
-        "Blue: 2% or more better. Grey: within 2%. Red: 2% or more worse. "
+        note
+        or "Blue: 2% or more better. Grey: within 2%. Red: 2% or more worse. "
         "Span grouping (block data sets: run grouping).",
         fontsize=8.5,
         color=rep.INK_2,
@@ -1547,7 +1575,7 @@ def main() -> None:
     rows = [change(j, "crps")[0] for j in everything.values() if len(j) == 3]
     figure_sorted(
         everything,
-        f"Fully trained: {sum(r <= -rep.BAR for r in rows)} of {len(rows)} jobs "
+        f"Equal draws: {sum(r <= -rep.BAR for r in rows)} of {len(rows)} jobs "
         f"improve by 2% or more, {sum(r >= rep.BAR for r in rows)} get worse by "
         "2% or more",
         figures / "sorted_all_jobs.png",
@@ -1557,6 +1585,36 @@ def main() -> None:
     figure_equal_compute_all(
         spans, args.results, figures / "equal_compute_all.png", plt
     )
+    equal = {}
+    for (dataset, model), joint in spans.items():
+        more = seeds(args.results / f"{dataset}{FOLDER[model]}_draws12")
+        if len(joint) == 3 and len(more) == 3:
+            mean, each = equal_compute(joint, more)
+            equal[dataset, model] = (mean, float(np.std(each, ddof=1) / np.sqrt(3)))
+    if equal:
+        better = sum(v[0] <= -rep.BAR for v in equal.values())
+        worse = sum(v[0] >= rep.BAR for v in equal.values())
+        figure_sorted(
+            {},
+            f"On equal compute: {better} of {len(equal)} jobs improve by 2% or "
+            f"more, {worse} get worse by 2% or more",
+            figures / "sorted_equal_compute.png",
+            plt,
+            values=equal,
+            note="Grouped with 4 draws against one-shot with 12 draws (equal model "
+            "runs). Fully trained, span grouping.\nBlue: 2% or more better. Grey: "
+            "within 2%. Red: 2% or more worse.",
+        )
+        figure_grid(
+            {},
+            figures / "equal_compute_grid.png",
+            plt,
+            f"On equal compute: {better} of {len(equal)} jobs improve by 2% or more",
+            values=equal,
+            note="CRPS change, grouped with 4 draws against one-shot with 12 draws "
+            "(mean of 3 seeds ± standard error\nover seeds). Fully trained, span "
+            "grouping. Blue is better. ",
+        )
 
 
 if __name__ == "__main__":
