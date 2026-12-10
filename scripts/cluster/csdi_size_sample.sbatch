@@ -12,6 +12,16 @@
 #            physionet (or a block-missing data set trained on the cluster)
 #   MODEL    csdi | pristi | sssd
 #   VARIANT  spans (default) | steps | cells | below30 | steps_below30 | draws12
+#            | third | spans_third
+#
+# Equal compute at equal draws: third (run grouping) and spans_third give
+# grouped sampling a third of the diffusion steps and leave one-shot at all of
+# them, so both make 4 draws with the same number of model calls:
+#   for m in csdi pristi sssd; do
+#     for d in electricity_mixed electricity traffic beijing_air aqi36 physionet; do
+#       DATASET=$d MODEL=$m VARIANT=spans_third sbatch scripts/cluster/csdi_size_sample.sbatch
+#     done
+#   done
 #
 # All 12 jobs that the span grid still needs:
 #   for m in pristi sssd; do

@@ -736,8 +736,12 @@ def sample_missing(model, config, availability, truth, args, groups: int):
     rng = np.random.default_rng(
         args.seed + 99 if args.sample_seed is None else args.sample_seed
     )
-    if args.sample_steps is not None:
-        model, config = respace(model, config, args.sample_steps)
+    steps = args.sample_steps
+    if groups > 1 and args.grouped_sample_steps is not None:
+        # Fewer steps for grouped sampling only, to match one-shot's model calls.
+        steps = args.grouped_sample_steps
+    if steps is not None:
+        model, config = respace(model, config, steps)
     if groups <= 1:
         return DDPMSampler(model, config).sample(observed, rng=rng, **kwargs), None
     # All windows in one pass, as every earlier run did, unless that would not
@@ -1085,6 +1089,13 @@ def main() -> None:
         type=int,
         default=None,
         help="sample with this many evenly spaced diffusion steps (default: all)",
+    )
+    parser.add_argument(
+        "--grouped-sample-steps",
+        type=int,
+        default=None,
+        help="diffusion steps of grouped sampling only (default: as one-shot); "
+        "a third of one-shot's steps makes 3 groups cost the same model calls",
     )
     parser.add_argument(
         "--sample-seed",

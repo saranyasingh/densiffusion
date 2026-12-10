@@ -18,6 +18,10 @@ variant; nothing else changes a result:
 - ``below30``: groups only at the diffusion steps below 30; CSDI and PriSTI.
 - ``steps_below30``: both of the two above.
 - ``draws12``: 12 draws for every sampler instead of 4.
+- ``third``: grouped sampling with a third of the diffusion steps (17 of 50;
+  67 of 200 for SSSD), one-shot with all of them: 3 passes of grouped sampling
+  then cost the model calls of one pass of one-shot, at the same 4 draws.
+- ``spans_third``: the same with the span grouping.
 
 The checkpoints are ``seed<k>.pt`` in ``<checkpoints>/<run folder>/``, where
 the run folder is ``<dataset>_csdi_size`` for CSDI and
@@ -51,8 +55,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import run_csdi_size as size  # noqa: E402
 import run_grouped_suite as suite  # noqa: E402
 
+THIRD = object()  # stands for a third of the run's diffusion steps
+
 # What each variant changes in the lab arguments of the run: the VARIANTS of
-# scripts/modal_csdi_size_sample.py.
+# scripts/modal_csdi_size_sample.py, and the two equal-compute ones.
 VARIANTS = {
     "below30": {"--group-below": "30"},
     "steps": {"--group-mode": "steps"},
@@ -60,14 +66,33 @@ VARIANTS = {
     "spans": {"--group-mode": "spans"},
     "cells": {"--group-mode": "cells"},
     "draws12": {"--n-samples": "12"},
+    # Equal compute at equal draws: grouped sampling takes a third of the
+    # diffusion steps (17 of 50, 67 of 200), so its 3 passes cost what one-shot's
+    # single pass at all the steps costs. One-shot is unchanged.
+    "third": {"--grouped-sample-steps": THIRD},
+    "spans_third": {"--group-mode": "spans", "--grouped-sample-steps": THIRD},
 }
 SMOKE = ("--eval-max-windows", "4")
+
+
+def third_of_steps(arguments: list) -> str:
+    """A third of the run's diffusion steps, rounded up."""
+    steps = int(arguments[arguments.index("--diffusion-steps") + 1])
+    return str(-(-steps // 3))
+
+
+def variant_flags(arguments: list, variant: str) -> dict:
+    """The flags the variant sets, with a third of the steps worked out."""
+    return {
+        flag: third_of_steps(arguments) if value is THIRD else value
+        for flag, value in VARIANTS[variant].items()
+    }
 
 
 def with_variant(arguments: list, variant: str) -> list:
     """The run's lab arguments with the variant's values put in."""
     out = list(arguments)
-    for flag, value in VARIANTS[variant].items():
+    for flag, value in variant_flags(arguments, variant).items():
         if flag in out:
             out[out.index(flag) + 1] = value
         else:
@@ -137,7 +162,7 @@ def main() -> None:
                 "model": args.model,
                 "checkpoints": str(source),
                 "variant": args.variant,
-                "changed": VARIANTS[args.variant],
+                "changed": variant_flags(arguments, args.variant),
                 "commit": suite.git_commit(),
                 "smoke": args.smoke,
                 "arguments": arguments,
@@ -181,7 +206,8 @@ def main() -> None:
             if process.wait() != 0:
                 raise SystemExit(f"seed {seed} failed: see {out / f'seed{seed}.log'}")
     changed = ", ".join(
-        f"{flag} {value}" for flag, value in VARIANTS[args.variant].items()
+        f"{flag} {value}"
+        for flag, value in variant_flags(arguments, args.variant).items()
     )
     suite.summarise_folder(
         out,

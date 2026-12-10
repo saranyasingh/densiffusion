@@ -93,3 +93,16 @@ def test_sample_variant_changes_only_its_flags():
     assert spans[:at] + spans[at + 1 :] == trained[:at] + trained[at + 1 :]
     late = sample.with_variant(trained, "below30")
     assert late == [*trained, "--group-below", "30"]
+
+
+def test_third_variants_give_grouped_a_third_of_the_steps():
+    import run_csdi_size_sample as sample
+
+    for model, steps in (("csdi", "17"), ("pristi", "17"), ("sssd", "67")):
+        trained = runner.job_arguments("traffic", model, "cuda")
+        third = sample.with_variant(trained, "third")
+        assert third == [*trained, "--grouped-sample-steps", steps]
+        both = sample.with_variant(trained, "spans_third")
+        assert both[both.index("--group-mode") + 1] == "spans"
+        assert both[both.index("--grouped-sample-steps") + 1] == steps
+        assert "--sample-steps" not in both

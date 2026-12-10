@@ -344,6 +344,17 @@ scattered gaps.
 (no training) and repeats the comparison with one sampler setting changed.
 `VARIANT` defaults to `spans`.
 
+**Equal compute at equal draws.** `VARIANT=spans_third` (span grouping) and
+`VARIANT=third` (run grouping) give grouped sampling a third of the diffusion
+steps (17 of 50; 67 of 200 for SSSD) and leave one-shot at all of them. Both
+samplers then make 4 draws with the same number of model calls (3 passes of
+17 steps against 1 pass of 50), so `summary.md` is the equal-compute
+comparison directly. One-shot repeats the original run's scores.
+
+```bash
+for m in csdi pristi sssd; do for d in electricity_mixed electricity traffic beijing_air aqi36 physionet; do DATASET=$d MODEL=$m VARIANT=spans_third sbatch scripts/cluster/csdi_size_sample.sbatch; done; done
+```
+
 ```bash
 DATASET=electricity MODEL=pristi sbatch scripts/cluster/csdi_size_sample.sbatch
 ```
