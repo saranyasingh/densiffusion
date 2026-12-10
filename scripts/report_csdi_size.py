@@ -915,17 +915,31 @@ def figure_scattered_grouping(large: dict, results: Path, path: Path, plt) -> No
     plt.close(figure)
 
 
-def figure_gap_kind_simple(large: dict, path: Path, plt) -> None:
-    """Two bars: the mean CRPS change on long shared gaps and on scattered gaps."""
-    figure, axis = plt.subplots(figsize=(8.4, 3.6))
-    rep.style(axis)
-    axis.grid(False)
-    labels = (
+def figure_gap_kind_simple(large: dict, path: Path, plt, blocks: tuple = ()) -> None:
+    """One bar per kind of gap: the mean CRPS change over its jobs.
+
+    ``blocks``: data sets with the block-missing mask (finished jobs only),
+    drawn as a third bar.
+    """
+    labels = [
         "Long shared gaps\nelectricity_mixed, electricity,\ntraffic, beijing_air",
         "Scattered gaps\naqi36, physionet",
-    )
-    for row, (_, sets) in zip((1, 0), KINDS, strict=True):
-        values = [change(large[d, m], "crps")[0] for d in sets for m in MODELS]
+    ]
+    kinds = [sets for _, sets in KINDS]
+    if blocks:
+        labels.append("Blocks per sensor\n" + ", ".join(blocks))
+        kinds.append(blocks)
+    spots = tuple(range(len(kinds) - 1, -1, -1))
+    figure, axis = plt.subplots(figsize=(8.4, 1.5 * len(kinds) + 0.6))
+    rep.style(axis)
+    axis.grid(False)
+    for row, sets in zip(spots, kinds, strict=True):
+        values = [
+            change(large[d, m], "crps")[0]
+            for d in sets
+            for m in MODELS
+            if len(large[d, m]) == 3
+        ]
         mean = float(np.mean(values))
         better = sum(value < 0 for value in values)
         color = rep.BLUE if mean < 0 else rep.RED
@@ -943,16 +957,28 @@ def figure_gap_kind_simple(large: dict, path: Path, plt) -> None:
         axis.text(
             0.3 if mean < 0 else -0.3,
             row,
-            f"grouped better in\n{better} of {len(values)} jobs",
+            f"grouped better in\n{better} of {len(values)} jobs"
+            + (
+                "\n("
+                + ", ".join(
+                    f"{NAME[m]} {rep.signed(change(large[d, m], 'crps')[0])}"
+                    for d in sets
+                    for m in MODELS
+                    if len(large[d, m]) == 3
+                )
+                + ")"
+                if sets is blocks and len(sets) == 1
+                else ""
+            ),
             ha="left" if mean < 0 else "right",
             va="center",
             fontsize=11,
             color=rep.INK,
         )
     axis.axvline(0, color=rep.INK, linewidth=1.2)
-    axis.set_yticks((1, 0), labels)
+    axis.set_yticks(spots, labels)
     axis.tick_params(axis="y", labelsize=10.5, labelcolor=rep.INK)
-    axis.set_ylim(-0.55, 1.55)
+    axis.set_ylim(-0.55, len(kinds) - 0.45)
     axis.set_xlim(-9.5, 9.5)
     axis.set_xlabel(
         "Mean CRPS change, one-shot to grouped. Left of zero is better.\n"
@@ -962,6 +988,59 @@ def figure_gap_kind_simple(large: dict, path: Path, plt) -> None:
     )
     rep.headline(
         figure, "Grouped sampling helps on long shared gaps, not on scattered ones"
+    )
+    save(figure, path, plt, top=0.9)
+
+
+def figure_block(blocks: dict, dataset: str, path: Path, plt) -> None:
+    """One block-missing data set: the CRPS change of each model, with its seeds."""
+    figure, axis = plt.subplots(figsize=(8.2, 4.2))
+    rep.style(axis)
+    axis.grid(False)
+    models = [m for m in MODELS if len(blocks[dataset, m]) == 3]
+    for spot, model in enumerate(models):
+        joint = blocks[dataset, model]
+        mean, error, each = change(joint, "crps")
+        color = rep.BLUE if mean < 0 else rep.RED
+        axis.bar(spot, mean, width=0.6, color=color)
+        axis.errorbar(spot, mean, yerr=error, color=rep.INK, linewidth=1.2, capsize=3)
+        axis.scatter([spot] * 3, each, s=16, color=rep.INK, zorder=4)
+        edge = min(mean - error, *each) if mean < 0 else max(mean + error, *each)
+        axis.text(
+            spot,
+            edge + (-0.4 if mean < 0 else 0.4),
+            rep.signed(mean),
+            ha="center",
+            va="top" if mean < 0 else "bottom",
+            fontsize=15,
+            fontweight="bold",
+            color=color,
+        )
+        axis.text(
+            spot,
+            5.4,
+            f"CRPS {score(joint, 'one_shot'):.3f} → {score(joint, 'grouped'):.3f}",
+            ha="center",
+            fontsize=9,
+            color=rep.INK_2,
+        )
+    axis.axhline(0, color=rep.INK, linewidth=1.2)
+    axis.set_xticks(range(len(models)), [NAME[m] for m in models])
+    axis.tick_params(axis="x", labelsize=11, labelcolor=rep.INK)
+    axis.set_ylim(-11.5, 6.3)
+    axis.set_ylabel(
+        "CRPS change, one-shot to grouped (%)", fontsize=9.5, color=rep.INK_2
+    )
+    axis.set_xlabel(
+        "Fully trained, 3 seeds (dots), mean ± standard error. Below zero is better.\n"
+        "Each sensor loses stretches of 1 to 4 hours, plus 5% of single readings.",
+        color=rep.INK_2,
+        fontsize=9,
+    )
+    best = min(models, key=lambda m: change(blocks[dataset, m], "crps")[0])
+    rep.headline(
+        figure,
+        f"{dataset} (PriSTI's own mask): grouping helps {NAME[best]} only",
     )
     save(figure, path, plt, top=0.9)
 
@@ -1128,9 +1207,9 @@ def main() -> None:
         for m in MODELS
     }
     extra = tuple(d for d in BLOCK_SETS if any(len(blocks[d, m]) == 3 for m in MODELS))
-    figure_grid(
-        {**large, **blocks}, figures / "full_training_grid.png", plt, extra=extra
-    )
+    figure_grid(large, figures / "full_training_grid.png", plt)
+    for dataset in extra:
+        figure_block(blocks, dataset, figures / f"{dataset}.png", plt)
     figure_tally(large, figures / "full_training_tally.png", plt)
     figure_training(stages, figures / "csdi_training_length.png", plt)
     figure_pristi(large, figures / "pristi_full_training.png", plt)
@@ -1141,7 +1220,9 @@ def main() -> None:
     figure_coherence_models(large, figures / "coherence_by_model.png", plt)
     figure_repair_totals(large, figures / "repair_crps_sum.png", plt)
     figure_gap_kind(large, figures / "wins_by_gap_kind.png", plt)
-    figure_gap_kind_simple(large, figures / "wins_by_gap_kind_simple.png", plt)
+    figure_gap_kind_simple(
+        {**large, **blocks}, figures / "wins_by_gap_kind_simple.png", plt, blocks=extra
+    )
     figure_equal_cost(large, args.results, figures / "pristi_equal_cost.png", plt)
     figure_variant(
         large,
@@ -1165,7 +1246,7 @@ def main() -> None:
     figure_grouping_grid(large, args.results, figures / "csdi_grouping_grid.png", plt)
     spans = {
         (dataset, model): seeds(args.results / f"{dataset}{FOLDER[model]}_spans")
-        for dataset in (*DATASETS, *extra)
+        for dataset in DATASETS
         for model in MODELS
     }
     done = [key for key, joint in spans.items() if len(joint) == 3]
@@ -1177,7 +1258,6 @@ def main() -> None:
         plt,
         f"Fully trained, span grouping: {passed} of {len(done)} jobs improve by "
         f"2% or more, none worse than {worst:+.1f}%",
-        extra=extra,
     )
     figure_scattered_grouping(
         large, args.results, figures / "scattered_gaps_grouping.png", plt
