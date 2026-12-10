@@ -1145,13 +1145,17 @@ def main() -> None:
         for model in MODELS
     }
     done = [key for key, joint in spans.items() if len(joint) == 3]
-    worse = sum(change(spans[key], "crps")[0] > 0.5 for key in done)
+    passed = sum(
+        all(value <= -rep.BAR for value in change(spans[key], "crps")[2])
+        for key in done
+    )
+    worst = max(change(spans[key], "crps")[0] for key in done)
     figure_grid(
         spans,
         figures / "full_training_grid_spans.png",
         plt,
-        f"Fully trained, span grouping: {len(done)} of 18 jobs run, "
-        f"{worse} worse than one-shot by more than 0.5%",
+        f"Fully trained, span grouping: {passed} of {len(done)} jobs pass the rule, "
+        f"none worse than {worst:+.1f}%",
     )
     figure_scattered_grouping(
         large, args.results, figures / "scattered_gaps_grouping.png", plt
