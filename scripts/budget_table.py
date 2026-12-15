@@ -87,7 +87,7 @@ def changes(results: Path) -> dict[tuple[str, str], list[float]]:
 
 def cell(value: float) -> str:
     shown = round(value, 1) + 0.0  # no "-0.0"
-    text = f"{shown:+.1f}".replace("-", "-")
+    text = "0.0" if shown == 0 else f"{shown:+.1f}".replace("-", "-")
     if shown <= -10:
         return f"\\cellcolor{{better!42}}$\\mathbf{{{text}}}$"
     if shown <= -2:
@@ -103,10 +103,11 @@ def latex(table: dict[tuple[str, str], list[float]]) -> str:
         "    grouped is better), mean of three seeds, span grouping, all diffusion",
         "    steps. Column headings give grouped v.\\ one-shot draws; the first and",
         "    last columns are equal-draw comparisons. No column was sampled at its",
-        "    budget: all are computed from the stored 4-draw runs with the expected-score",
-        "    formula of \\cref{sec:equal-compute}. This table uses the energy form of",
-        "    the CRPS on standardised values, so its first column differs from",
-        "    \\cref{tab:main}. Bold: grouped sampling is at least 2\\% better. Shading",
+        "    budget: all are computed from the stored 4-draw runs with the",
+        "    expected-score formula of \\cref{sec:equal-compute}. This table uses",
+        "    the energy form of the CRPS on standardised values, so its first",
+        "    column differs from \\cref{tab:main}. Bold: grouped sampling is at",
+        "    least 2\\% better. Shading",
         "    gives the size of that gain: \\colorbox{better!18}{2--10\\%},",
         "    \\colorbox{better!42}{10\\% or more}. Cells where one-shot sampling is",
         "    better are not marked.}",
