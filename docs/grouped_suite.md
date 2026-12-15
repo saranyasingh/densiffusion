@@ -366,3 +366,26 @@ them into the working tree. Results go to
 recorded for all 30 re-sampling runs in `densiffusion_results/`, and on CPU it
 reproduces `electricity_mixed_csdi_size_spans` seed 0 to six digits. It has
 not been run on a GPU or with the PriSTI and SSSD checkpoints.
+
+## 11. Tables and figures
+
+Both report scripts read the results kept in the repository, so anyone can
+regenerate every table and figure. Neither trains or samples anything.
+
+```bash
+PYTHONPATH=src python scripts/report_csdi_size.py
+```
+
+reads `densiffusion_results/` (the fully trained runs: equal draws, 12 draws,
+a third of the steps, the groupings and the block-missing data sets) and
+writes the figures to `outputs/csdi_size/figures/`.
+
+```bash
+PYTHONPATH=src python scripts/report_grouped_suite.py
+```
+
+reads `outputs/grouped_suite/` (the 2,000-step suite) and writes
+`SUMMARY.md`, `all_results.csv` and the figures next to the results.
+
+To report on results kept elsewhere, pass `--results` (first script) or
+`--root` (second script).
