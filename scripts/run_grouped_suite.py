@@ -180,7 +180,7 @@ METRICS = (
     ("rmse", "RMSE"),
     ("crps_sum", "CRPS-sum"),
 )
-# The paired totals behind each metric's change (densiffusion.joint_scores).
+# The paired totals behind each metric's change (divide_and_impute.joint_scores).
 CHANGE_OF = {
     "crps": "crps",
     "mae": "abs_error",

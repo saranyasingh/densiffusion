@@ -1,4 +1,4 @@
-"""Build a densiffusion dataset from a GluonTS multivariate forecasting set.
+"""Build a dataset for this package from a GluonTS multivariate forecasting set.
 
     uv run python scripts/prepare_gluonts.py --dataset solar --output data/solar.npz
 

@@ -13,8 +13,8 @@ from collections.abc import Sequence
 
 import numpy as np
 
-from densiffusion.contracts import positive_int
-from densiffusion.datasets import (  # noqa: F401
+from divide_and_impute.contracts import positive_int
+from divide_and_impute.datasets import (  # noqa: F401
     ELECTRICITY_N_CLIENTS,
     ELECTRICITY_START,
     ELECTRICITY_URL,

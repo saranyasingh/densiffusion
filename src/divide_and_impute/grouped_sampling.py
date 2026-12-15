@@ -20,10 +20,10 @@ import numpy as np
 import torch
 from torch import Tensor, nn
 
-from densiffusion.conditioning import prepare_observations
-from densiffusion.contracts import Array, Mask, positive_int
-from densiffusion.samplers import DDPMSampler
-from densiffusion.training import TrainingConfig
+from divide_and_impute.conditioning import prepare_observations
+from divide_and_impute.contracts import Array, Mask, positive_int
+from divide_and_impute.samplers import DDPMSampler
+from divide_and_impute.training import TrainingConfig
 
 
 def group_labels(
@@ -75,7 +75,7 @@ def window_score_totals(draws: Array, target: Array, cells: Mask) -> np.ndarray:
 
     ``draws`` is ``(windows, draws, time, channels)`` and ``target`` and
     ``cells`` are ``(windows, time, channels)``. The score of a cell is the one
-    :func:`densiffusion.metrics.crps` averages. ``target`` is read at the
+    :func:`divide_and_impute.metrics.crps` averages. ``target`` is read at the
     cells of ``cells`` only, so scoring held-out observed cells never touches
     a value that was not observed.
     """

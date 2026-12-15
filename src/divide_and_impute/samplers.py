@@ -4,9 +4,9 @@ import numpy as np
 import torch
 from torch import nn
 
-from densiffusion.conditioning import prepare_observations
-from densiffusion.contracts import Array, Mask, has_regular_spacing, positive_int
-from densiffusion.training import TrainingConfig
+from divide_and_impute.conditioning import prepare_observations
+from divide_and_impute.contracts import Array, Mask, has_regular_spacing, positive_int
+from divide_and_impute.training import TrainingConfig
 
 
 class DDPMSampler:

@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from densiffusion.pipeline import impute
+from divide_and_impute.pipeline import impute
 
 
 class StubDensifier:

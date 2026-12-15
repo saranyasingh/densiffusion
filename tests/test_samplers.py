@@ -3,9 +3,9 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from densiffusion.pipeline import impute  # noqa: E402
-from densiffusion.samplers import DDPMSampler  # noqa: E402
-from densiffusion.training import TrainingConfig  # noqa: E402
+from divide_and_impute.pipeline import impute  # noqa: E402
+from divide_and_impute.samplers import DDPMSampler  # noqa: E402
+from divide_and_impute.training import TrainingConfig  # noqa: E402
 
 
 class Denoiser(torch.nn.Module):

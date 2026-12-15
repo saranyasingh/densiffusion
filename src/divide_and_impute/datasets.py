@@ -14,7 +14,7 @@ from pathlib import Path
 
 import numpy as np
 
-from densiffusion.contracts import Array, validate_array
+from divide_and_impute.contracts import Array, validate_array
 
 FX_START = np.datetime64("1990-01-01")
 

@@ -1,6 +1,6 @@
 import numpy as np
 
-from densiffusion.contracts import Array, Mask, validate_array, validate_mask
+from divide_and_impute.contracts import Array, Mask, validate_array, validate_mask
 
 
 def evaluate(

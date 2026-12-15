@@ -27,36 +27,36 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from densiffusion.architectures.csdi import CSDIDenoiser
-from densiffusion.architectures.pristi import PriSTIDenoiser, PriSTIEncoder
-from densiffusion.architectures.sssd import SSSDDenoiser
-from densiffusion.datasets import (
+from divide_and_impute.architectures.csdi import CSDIDenoiser
+from divide_and_impute.architectures.pristi import PriSTIDenoiser, PriSTIEncoder
+from divide_and_impute.architectures.sssd import SSSDDenoiser
+from divide_and_impute.datasets import (
     fit_normalizer,
     linear_fill,
     load_multivariate_dataset,
 )
-from densiffusion.grouped_sampling import (
+from divide_and_impute.grouped_sampling import (
     GroupedDDPMSampler,
     group_labels,
     paired_score_change,
     window_score_totals,
 )
-from densiffusion.joint_scores import (
+from divide_and_impute.joint_scores import (
     compare_scores,
     rank_repair,
     score_draws,
     shuffle_groups,
 )
-from densiffusion.metrics import crps
-from densiffusion.models import ImputationModel
-from densiffusion.observation_masks import (
+from divide_and_impute.metrics import crps
+from divide_and_impute.models import ImputationModel
+from divide_and_impute.observation_masks import (
     artificial_observation_mask,
     positivity_audit,
     task_codes,
 )
-from densiffusion.samplers import DDPMSampler
-from densiffusion.training import TrainingConfig
-from densiffusion.training_masks import (
+from divide_and_impute.samplers import DDPMSampler
+from divide_and_impute.training import TrainingConfig
+from divide_and_impute.training_masks import (
     DEFAULT_FAMILY_ARMS,
     MaskSampler,
     sample_with_arm,

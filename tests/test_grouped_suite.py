@@ -9,7 +9,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from densiffusion.joint_scores import paper_scores, rank_repair
+from divide_and_impute.joint_scores import paper_scores, rank_repair
 
 torch = pytest.importorskip("torch")
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"

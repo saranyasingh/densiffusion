@@ -5,7 +5,7 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from densiffusion.training import (  # noqa: E402
+from divide_and_impute.training import (  # noqa: E402
     TrainingConfig,
     train_densifier,
 )

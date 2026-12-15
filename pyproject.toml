@@ -3,7 +3,7 @@ requires = ["hatchling>=1.27,<2"]
 build-backend = "hatchling.build"
 
 [project]
-name = "densiffusion"
+name = "divide-and-impute"
 version = "0.1.0"
 description = "Diffusion-based time-series imputation research."
 readme = "README.md"

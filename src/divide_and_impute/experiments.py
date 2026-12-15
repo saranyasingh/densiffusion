@@ -5,8 +5,8 @@ import numpy as np
 import torch
 from torch import nn
 
-from densiffusion.conditioning import prepare_targets
-from densiffusion.contracts import (
+from divide_and_impute.conditioning import prepare_targets
+from divide_and_impute.contracts import (
     Array,
     Densifier,
     Forecaster,
@@ -16,10 +16,10 @@ from densiffusion.contracts import (
     validate_array,
     validate_times,
 )
-from densiffusion.metrics import evaluate
-from densiffusion.objectives import Objective, noise_mse
-from densiffusion.pipeline import impute
-from densiffusion.training import TrainingConfig, train_densifier
+from divide_and_impute.metrics import evaluate
+from divide_and_impute.objectives import Objective, noise_mse
+from divide_and_impute.pipeline import impute
+from divide_and_impute.training import TrainingConfig, train_densifier
 
 
 def run_experiment[T: nn.Module](

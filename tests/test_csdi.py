@@ -3,13 +3,13 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from densiffusion.architectures.csdi import CSDIDenoiser  # noqa: E402
-from densiffusion.experiments import run_experiment  # noqa: E402
-from densiffusion.models import ImputationModel  # noqa: E402
-from densiffusion.objectives import DenoisingBatch, noise_mse  # noqa: E402
-from densiffusion.pipeline import impute  # noqa: E402
-from densiffusion.samplers import DDPMSampler  # noqa: E402
-from densiffusion.training import TrainingConfig  # noqa: E402
+from divide_and_impute.architectures.csdi import CSDIDenoiser  # noqa: E402
+from divide_and_impute.experiments import run_experiment  # noqa: E402
+from divide_and_impute.models import ImputationModel  # noqa: E402
+from divide_and_impute.objectives import DenoisingBatch, noise_mse  # noqa: E402
+from divide_and_impute.pipeline import impute  # noqa: E402
+from divide_and_impute.samplers import DDPMSampler  # noqa: E402
+from divide_and_impute.training import TrainingConfig  # noqa: E402
 
 
 @pytest.fixture(autouse=True, scope="module")

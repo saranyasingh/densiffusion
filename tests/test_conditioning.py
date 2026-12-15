@@ -1,9 +1,9 @@
 import numpy as np
 import pytest
 
-from densiffusion.conditioning import prepare_availability, prepare_targets
-from densiffusion.metrics import evaluate
-from densiffusion.pipeline import impute
+from divide_and_impute.conditioning import prepare_availability, prepare_targets
+from divide_and_impute.metrics import evaluate
+from divide_and_impute.pipeline import impute
 
 
 def test_explicit_mask_hides_targets_and_preserves_observations():

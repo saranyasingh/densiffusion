@@ -5,11 +5,11 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from densiffusion.experiments import run_experiment  # noqa: E402
-from densiffusion.models import ImputationModel  # noqa: E402
-from densiffusion.objectives import noise_mse, reconstruction_mse  # noqa: E402
-from densiffusion.samplers import DDPMSampler  # noqa: E402
-from densiffusion.training import TrainingConfig  # noqa: E402
+from divide_and_impute.experiments import run_experiment  # noqa: E402
+from divide_and_impute.models import ImputationModel  # noqa: E402
+from divide_and_impute.objectives import noise_mse, reconstruction_mse  # noqa: E402
+from divide_and_impute.samplers import DDPMSampler  # noqa: E402
+from divide_and_impute.training import TrainingConfig  # noqa: E402
 
 
 class Encoder(torch.nn.Module):

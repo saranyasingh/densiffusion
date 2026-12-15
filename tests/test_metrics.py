@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from densiffusion.metrics import crps, evaluate
+from divide_and_impute.metrics import crps, evaluate
 
 
 @pytest.mark.parametrize("n_samples", [1, 2, 7])

@@ -3,13 +3,13 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from densiffusion.grouped_sampling import (  # noqa: E402
+from divide_and_impute.grouped_sampling import (  # noqa: E402
     GroupedDDPMSampler,
     group_labels,
     paired_score_change,
 )
-from densiffusion.pipeline import impute  # noqa: E402
-from densiffusion.training import TrainingConfig  # noqa: E402
+from divide_and_impute.pipeline import impute  # noqa: E402
+from divide_and_impute.training import TrainingConfig  # noqa: E402
 
 
 class Recorder(torch.nn.Module):

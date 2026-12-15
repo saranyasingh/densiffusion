@@ -1,4 +1,4 @@
-"""Download LSTNet hourly electricity and save a densiffusion dataset.
+"""Download LSTNet hourly electricity and save a dataset for this package.
 
     uv run python scripts/prepare_electricity.py --output data/electricity.npz
 
@@ -19,7 +19,7 @@ from pathlib import Path
 
 import numpy as np
 
-from densiffusion.datasets import (
+from divide_and_impute.datasets import (
     ELECTRICITY_N_CLIENTS,
     ELECTRICITY_START,
     ELECTRICITY_URL,

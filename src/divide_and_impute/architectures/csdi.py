@@ -11,7 +11,7 @@ import torch
 from torch import Tensor, nn
 from torch.nn import functional as F
 
-from densiffusion.contracts import positive_int
+from divide_and_impute.contracts import positive_int
 
 
 def _projection(inputs: int, outputs: int) -> nn.Linear:

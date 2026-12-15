@@ -5,17 +5,17 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from densiffusion.architectures.pristi import (  # noqa: E402
+from divide_and_impute.architectures.pristi import (  # noqa: E402
     PriSTIContext,
     PriSTIDenoiser,
     PriSTIEncoder,
     _StepEmbedding,
     interpolate,
 )
-from densiffusion.experiments import run_experiment  # noqa: E402
-from densiffusion.models import ImputationModel  # noqa: E402
-from densiffusion.samplers import DDPMSampler  # noqa: E402
-from densiffusion.training import TrainingConfig  # noqa: E402
+from divide_and_impute.experiments import run_experiment  # noqa: E402
+from divide_and_impute.models import ImputationModel  # noqa: E402
+from divide_and_impute.samplers import DDPMSampler  # noqa: E402
+from divide_and_impute.training import TrainingConfig  # noqa: E402
 
 SIZES = dict(width=8, heads=2, feedforward=8, time_dim=8, channel_dim=4)
 

@@ -1,7 +1,7 @@
 import numpy as np
 
-from densiffusion.conditioning import prepare_observations
-from densiffusion.contracts import (
+from divide_and_impute.conditioning import prepare_observations
+from divide_and_impute.contracts import (
     Array,
     Densifier,
     Forecaster,

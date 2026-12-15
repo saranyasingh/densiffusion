@@ -5,15 +5,15 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from densiffusion.architectures.sssd import (  # noqa: E402
+from divide_and_impute.architectures.sssd import (  # noqa: E402
     S4D,
     SSSDDenoiser,
     _StepEmbedding,
 )
-from densiffusion.experiments import run_experiment  # noqa: E402
-from densiffusion.models import ImputationModel  # noqa: E402
-from densiffusion.samplers import DDPMSampler  # noqa: E402
-from densiffusion.training import TrainingConfig  # noqa: E402
+from divide_and_impute.experiments import run_experiment  # noqa: E402
+from divide_and_impute.models import ImputationModel  # noqa: E402
+from divide_and_impute.samplers import DDPMSampler  # noqa: E402
+from divide_and_impute.training import TrainingConfig  # noqa: E402
 
 SIZES = dict(width=8, layers=2, state_size=4, step_dim=8)
 

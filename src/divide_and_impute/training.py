@@ -9,9 +9,15 @@ import numpy as np
 import torch
 from torch import Tensor, nn
 
-from densiffusion.conditioning import prepare_availability, prepare_targets
-from densiffusion.contracts import Array, Densifier, Mask, positive_int, validate_array
-from densiffusion.objectives import DenoisingBatch, Objective, noise_mse
+from divide_and_impute.conditioning import prepare_availability, prepare_targets
+from divide_and_impute.contracts import (
+    Array,
+    Densifier,
+    Mask,
+    positive_int,
+    validate_array,
+)
+from divide_and_impute.objectives import DenoisingBatch, Objective, noise_mse
 
 logger = logging.getLogger(__name__)
 

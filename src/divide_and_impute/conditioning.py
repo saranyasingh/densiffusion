@@ -1,6 +1,6 @@
 import numpy as np
 
-from densiffusion.contracts import (
+from divide_and_impute.contracts import (
     Array,
     Mask,
     positive_int,

@@ -18,7 +18,7 @@ the control: the same draws with the link between groups of cells removed.
 
 Every function takes ``draws`` shaped ``(windows, draws, time, channels)`` and
 ``target``, ``cells`` and ``labels`` shaped ``(windows, time, channels)``, as
-:mod:`densiffusion.grouped_sampling` does. ``target`` is read at ``cells``
+:mod:`divide_and_impute.grouped_sampling` does. ``target`` is read at ``cells``
 only. See docs/optimal_masking.md, section 2.10.
 """
 
@@ -26,8 +26,8 @@ from __future__ import annotations
 
 import numpy as np
 
-from densiffusion.contracts import Array, Mask
-from densiffusion.grouped_sampling import paired_score_change
+from divide_and_impute.contracts import Array, Mask
+from divide_and_impute.grouped_sampling import paired_score_change
 
 QUANTILE_LEVELS = np.arange(1, 20) / 20.0  # 0.05 ... 0.95, CSDI appendix E.3
 

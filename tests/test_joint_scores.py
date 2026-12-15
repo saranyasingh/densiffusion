@@ -3,7 +3,7 @@ import pytest
 
 pytest.importorskip("torch")
 
-from densiffusion.joint_scores import (  # noqa: E402
+from divide_and_impute.joint_scores import (  # noqa: E402
     QUANTILE_LEVELS,
     compare_scores,
     joint_scores,
