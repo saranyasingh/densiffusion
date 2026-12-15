@@ -46,7 +46,7 @@ CSDI is available as `densiffusion.architectures.csdi.CSDIDenoiser`. Run the sma
 univariate GP training-and-sampling example locally with:
 
 ```sh
-uv run python scripts/train_csdi_gp.py --output outputs/csdi-gp
+uv run python archive/scripts/train_csdi_gp.py --output outputs/csdi-gp
 ```
 
 See [docs/csdi.md](docs/csdi.md) for the held-out refinement comparison with
@@ -71,7 +71,7 @@ oracle contexts (plus seasonal naive). See
 ```sh
 uv sync --extra research --extra chronos
 uv run python scripts/prepare_electricity.py --output data/electricity.npz
-uv run --extra research --extra chronos python scripts/run_csdi_chronos2.py \
+uv run --extra research --extra chronos python archive/scripts/run_csdi_chronos2.py \
     --data data/electricity.npz --output outputs/electricity_csdi_chronos2 \
     --device cuda
 ```

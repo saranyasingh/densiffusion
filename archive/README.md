@@ -1,0 +1,21 @@
+# Archive: experiments before grouped sampling
+
+These scripts, Slurm files and tests belong to earlier lines of work in this
+repository: the mask bandit, self-supervised mask sweeps, the CSDI to Chronos-2
+forecast pipeline, the forecast suite, image imputation and the GP examples.
+They are kept for reference and are not maintained.
+
+- They were moved here unchanged from `scripts/`, `scripts/cluster/` and
+  `tests/`. Paths inside them still say `scripts/...`, so most will not run
+  from this folder.
+- To run one, check out the tag `pre-cleanup`, where every file is in its
+  original place and the tests pass.
+- The library code they use is still in `src/densiffusion/`
+  (`bandit_masking.py`, `fx.py`, `mask_design.py`, `chronos_probe.py`,
+  `iscores.py`, `ssl_masks.py`, `gp/`).
+- Their write-ups are in `docs/` (`optimal_masking.md`, `forecast_suite*.md`,
+  `fx_csdi_chronos2.md`, `csdi.md`, `gp_sampling.md`).
+- Linting and the test run skip this folder.
+
+The current work, grouped sampling, is in `scripts/` and is described in
+`docs/grouped_suite.md`.
