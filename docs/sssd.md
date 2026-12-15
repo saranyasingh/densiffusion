@@ -7,9 +7,9 @@ denoiser-only network (no encoder). Layer layouts follow the
 module is an independent reimplementation.
 
 ```python
-from densiffusion.architectures.sssd import SSSDDenoiser
-from densiffusion.models import ImputationModel
-from densiffusion.training import TrainingConfig
+from divide_and_impute.architectures.sssd import SSSDDenoiser
+from divide_and_impute.models import ImputationModel
+from divide_and_impute.training import TrainingConfig
 
 model = ImputationModel(SSSDDenoiser(channels=1))
 # Paper schedule: 200 linear steps from 1e-4 to 0.02.

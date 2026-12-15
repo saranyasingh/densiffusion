@@ -8,17 +8,15 @@ They are kept for reference and are not maintained.
 - They were moved here unchanged from `scripts/`, `scripts/cluster/` and
   `tests/`. Paths inside them still say `scripts/...`, so most will not run
   from this folder.
-- To run one, check out the tag `pre-cleanup`, where every file is in its
-  original place and the tests pass.
-- The library code they use is still in `src/densiffusion/`
+- To run one, check out commit `64ec56c` (tagged `pre-cleanup` locally), where
+  every file is in its original place and the tests pass.
+- The library code they use is in `archive/src/densiffusion/`
   (`bandit_masking.py`, `fx.py`, `mask_design.py`, `chronos_probe.py`,
-  `iscores.py`, `ssl_masks.py`, `gp/`).
-- Their write-ups are in `docs/` (`optimal_masking.md`, `forecast_suite*.md`,
-  `fx_csdi_chronos2.md`, `csdi.md`, `gp_sampling.md`).
-- Linting and the test run skip this folder.
-
-The current work, grouped sampling, is in `scripts/` and is described in
-`docs/grouped_suite.md`.
+  `iscores.py`, `ssl_masks.py`, `gp/` and others).
+- Their write-ups are in `archive/docs/` (`optimal_masking.md`,
+  `forecast_suite*.md`, `fx_csdi_chronos2.md`, `gp_sampling.md`, `csdi.md`,
+  `training.md`).
+- Their results are in `archive/results/`.
 
 `archive/src/`, `archive/docs/`, `archive/results/` and `archive/configs/`
 hold the modules, write-ups, results and example configs of that earlier
