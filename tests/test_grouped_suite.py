@@ -249,7 +249,7 @@ def test_even_mix_is_over_five_arms(tmp_path):
     path = tmp_path / "gappy.npz"
     gappy_file(path)
     made = lab.Lab(arguments("--data", str(path), "--n-channels", "4"))
-    probs, _ = lab.policy_probs(made, "even_mix")
+    probs = lab.policy_probs(made, "even_mix")
     assert len(made.arm_names()) == 5
     assert np.allclose(probs, 0.2)
 

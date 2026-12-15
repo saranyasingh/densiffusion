@@ -1,15 +1,18 @@
-"""Small CPU lab: does a self-supervised mask policy change true imputation error?
+"""Train a diffusion imputer on a sparse series and score how it fills the gaps.
 
-Trains a small CSDI on a sparse copy of a dense series and scores the fill of
-the truly missing cells. The dense values are used for scoring only: the mask
-policy, the importance weights and the proxy scores read the observation mask
-and observed values and nothing else.
+The engine of the grouped-sampling suite. It hides cells of a series (or uses
+the file's own test cells), trains one model with the even mix of training
+masks, fills the hidden cells of the test windows by one-shot sampling and,
+with ``--groups``, by grouped sampling from the same model, and scores both on
+the same cells. The model never sees a scored cell, in training or as input.
 
     uv run python scripts/run_imputation.py --data data/electricity.npz \
-        --policy design --iw --fill noise --out outputs/lab/design_seed0.json
+        --fill noise --groups 3 --group-mode spans --joint \
+        --out outputs/example/seed0.json
 
-``--design-only`` prints the mask-space report and exits without training.
-See docs/optimal_masking.md.
+For results that go in a table, do not call this script yourself: use
+``scripts/run_grouped_suite.py``, which fixes every argument.
+See docs/grouped_suite.md.
 """
 
 from __future__ import annotations
@@ -27,10 +30,6 @@ import torch
 from densiffusion.architectures.csdi import CSDIDenoiser
 from densiffusion.architectures.pristi import PriSTIDenoiser, PriSTIEncoder
 from densiffusion.architectures.sssd import SSSDDenoiser
-from densiffusion.architectures.timeautodiff import (
-    TimeAutoDiffDenoiser,
-    TimeAutoDiffEncoder,
-)
 from densiffusion.datasets import (
     fit_normalizer,
     linear_fill,
@@ -48,7 +47,6 @@ from densiffusion.joint_scores import (
     score_draws,
     shuffle_groups,
 )
-from densiffusion.mask_design import fit_mask_design, telescoping_tasks
 from densiffusion.metrics import crps
 from densiffusion.models import ImputationModel
 from densiffusion.observation_masks import (
@@ -64,8 +62,7 @@ from densiffusion.training_masks import (
     sample_with_arm,
 )
 
-EXTRA_ARMS = ("dilate", "carve")
-ARCHITECTURES = ("csdi", "pristi", "sssd", "timeautodiff")
+ARCHITECTURES = ("csdi", "pristi", "sssd")
 
 
 def windows(array: np.ndarray, starts: np.ndarray, length: int) -> np.ndarray:
@@ -80,83 +77,6 @@ def gap_lengths(observed: np.ndarray) -> np.ndarray:
         edges = np.flatnonzero(hidden[1:] != hidden[:-1])
         lengths.extend((edges[1::2] - edges[::2]).tolist())
     return np.asarray(lengths or [1], dtype=np.int64)
-
-
-def dilate(
-    availability: np.ndarray, rng: np.random.Generator, depth: int, band: int
-) -> np.ndarray:
-    """Grow the natural gaps inside one random time band by up to ``depth`` steps.
-
-    The targets sit next to a natural gap and everything outside the band keeps
-    its natural pattern, so the task looks like the real one: a slightly longer
-    gap with natural surroundings.
-    """
-    hidden = ~availability
-    out = np.zeros_like(availability)
-    length = availability.shape[1]
-    for i in range(len(availability)):
-        left, right = rng.integers(0, depth + 1, size=2)
-        if left == 0 and right == 0:
-            left = 1
-        grown = np.zeros_like(hidden[i])
-        for shift in range(1, left + 1):
-            grown[: length - shift] |= hidden[i, shift:]
-        for shift in range(1, right + 1):
-            grown[shift:] |= hidden[i, : length - shift]
-        start = int(rng.integers(0, max(1, length - band + 1)))
-        grown[:start] = False
-        grown[start + band :] = False
-        out[i] = grown & availability[i]
-    return out
-
-
-def carve(
-    availability: np.ndarray, rng: np.random.Generator, max_run: int
-) -> np.ndarray:
-    """Hide one short run of whole time steps (all channels) per window."""
-    n, length, _ = availability.shape
-    out = np.zeros_like(availability)
-    for i in range(n):
-        run = int(rng.integers(2, max_run + 1))
-        start = int(rng.integers(0, length - run + 1))
-        out[i, start : start + run] = True
-    return out & availability
-
-
-def repair(
-    targets: np.ndarray, availability: np.ndarray, rng: np.random.Generator
-) -> np.ndarray:
-    for window, avail in zip(targets, availability, strict=True):
-        if not window.any():
-            window.flat[rng.choice(np.flatnonzero(avail))] = True
-        if not (avail & ~window).any():
-            window.flat[rng.choice(np.flatnonzero(window))] = False
-    return targets
-
-
-def chain_step(
-    availability: np.ndarray, donors: np.ndarray, rng: np.random.Generator, depth: int
-) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """One random step of a telescoping chain for every window.
-
-    The chain thins a window ``depth`` times with the missing pattern of a
-    random training window (rolled in time, as the historical arm does); see
-    ``telescoping_tasks``. Returns ``(targets, visible, n_steps)``: the cells to
-    predict, the cells the step may use at all, and how many steps of the
-    window's chain have a target (the weight that keeps the sum over steps
-    unbiased when one step is drawn).
-    """
-    n, length, _ = availability.shape
-    pick = rng.integers(0, len(donors), size=(depth, n))
-    shift = rng.integers(0, length, size=(depth, n))
-    time = (np.arange(length)[None, None, :] - shift[:, :, None]) % length
-    hides = ~donors[pick[:, :, None], time]
-    targets, visible = telescoping_tasks(availability, hides)
-    usable = targets.any(axis=(2, 3))  # (depth + 1, n)
-    n_steps = usable.sum(axis=0)
-    step = np.array([rng.choice(np.flatnonzero(usable[:, i])) for i in range(n)])
-    rows = np.arange(n)
-    return targets[step, rows], visible[step, rows], n_steps
 
 
 def month_windows(test_steps: np.ndarray, length: int, stride: int, eval_stride: int):
@@ -349,9 +269,7 @@ class Lab:
             for store in (self.avail, self.z, self.known, self.scored, self.starts):
                 store[name] = store[name][keep]
         self.lengths = gap_lengths(observed[train_steps])
-        self.arms = list(DEFAULT_FAMILY_ARMS) + (
-            list(EXTRA_ARMS) if args.menu == "plus" else []
-        )
+        self.arms = list(DEFAULT_FAMILY_ARMS)
         self.masks = {
             k: MaskSampler(a, donors=self.avail["train"]) for k, a in self.avail.items()
         }
@@ -367,59 +285,34 @@ class Lab:
         )
 
     def sample_arm(self, split: str, arm: int, indices: np.ndarray, rng) -> np.ndarray:
-        spec = self.arms[arm]
-        availability = self.avail[split][indices]
-        if spec == "dilate":
-            return repair(
-                dilate(availability, rng, self.args.dilate_depth, self.args.period),
-                availability,
-                rng,
-            )
-        if spec == "carve":
-            return repair(
-                carve(availability, rng, self.args.carve_run), availability, rng
-            )
-        return sample_with_arm(self.masks[split], spec, indices, rng, self.lengths)
-
-    def arm_names(self) -> list[str]:
-        return [a if isinstance(a, str) else a.family for a in self.arms]
-
-    def design(self, split: str, *, arm_probs=None, objective="coverage"):
-        return fit_mask_design(
-            lambda arm, idx, rng: self.sample_arm(split, arm, idx, rng),
-            len(self.arms),
-            self.avail[split],
-            arm_probs=arm_probs,
-            objective=objective,
-            draws=self.args.design_draws,
-            weight_cap=self.args.weight_cap,
-            seed=1000 + self.args.mask_seed,
+        """The cells one training mask arm hides in windows ``indices``."""
+        return sample_with_arm(
+            self.masks[split], self.arms[arm], indices, rng, self.lengths
         )
 
+    def arm_names(self) -> list[str]:
+        return [arm.family for arm in self.arms]
 
-def policy_probs(lab: Lab, policy: str) -> tuple[np.ndarray, object]:
+
+def policy_probs(lab: Lab, policy: str) -> np.ndarray:
+    """The share of training steps each mask arm gets.
+
+    ``even_mix`` gives every arm the same share (the suite's training); the
+    name of one arm trains on that arm alone.
+    """
     names = lab.arm_names()
-    if policy in ("even_mix", "chain"):  # chain draws its own tasks in ``train``
-        probs = np.full(len(names), 1.0 / len(names))
-    elif policy in ("design", "design_renyi2", "design_max"):
-        objective = {
-            "design": "coverage",
-            "design_renyi2": "renyi2",
-            "design_max": "max",
-        }[policy]
-        return lab.design("train", objective=objective).arm_probs, None
-    elif policy in names:
-        probs = np.eye(len(names))[names.index(policy)]
-    else:
-        raise SystemExit(f"unknown policy {policy!r}; arms are {names}")
-    return probs, None
+    if policy == "even_mix":
+        return np.full(len(names), 1.0 / len(names))
+    if policy in names:
+        return np.eye(len(names))[names.index(policy)]
+    raise SystemExit(f"unknown policy {policy!r}; give even_mix or one of {names}")
 
 
-def build_model(args: argparse.Namespace, diffusion_steps: int) -> torch.nn.Module:
+def build_model(args: argparse.Namespace) -> torch.nn.Module:
     """The denoiser of ``--arch``, sized by ``--hidden``, ``--layers``, ``--heads``.
 
-    Every architecture takes the same call, so training, the proxy scores and
-    both samplers are the same code for all of them.
+    Every architecture takes the same call, so training and both samplers are
+    the same code for all of them.
     """
     if args.arch == "pristi":
         return ImputationModel(
@@ -436,16 +329,6 @@ def build_model(args: argparse.Namespace, diffusion_steps: int) -> torch.nn.Modu
                 layers=args.layers,
                 state_size=args.hidden,
             )
-        )
-    if args.arch == "timeautodiff":
-        return ImputationModel(
-            TimeAutoDiffDenoiser(
-                channels=args.n_channels,
-                hidden=args.hidden,
-                layers=args.layers,
-                diffusion_steps=diffusion_steps,
-            ),
-            encoder=TimeAutoDiffEncoder(channels=args.n_channels, hidden=args.hidden),
         )
     return CSDIDenoiser(
         args.n_channels,
@@ -513,7 +396,7 @@ def note(text: str) -> None:
     )
 
 
-def train(lab: Lab, model, config: TrainingConfig, probs, design, args) -> list[float]:
+def train(lab: Lab, model, config: TrainingConfig, probs, args) -> list[float]:
     rng = np.random.default_rng(args.seed)
     generator = torch.Generator().manual_seed(args.seed)
     alpha_bar = (1 - config.betas(dtype=torch.float32, device="cpu")).cumprod(0)
@@ -528,18 +411,11 @@ def train(lab: Lab, model, config: TrainingConfig, probs, design, args) -> list[
     for step in range(args.steps):
         indices = rng.integers(0, len(availability), size=args.batch_size)
         avail = availability[indices]
-        example_weight = None
-        if args.policy == "chain":
-            targets, avail, n_steps = chain_step(
-                avail, availability, rng, args.chain_depth
-            )
-            example_weight = torch.as_tensor(n_steps, dtype=torch.float32)
-        else:
-            arms = rng.choice(len(probs), size=args.batch_size, p=probs)
-            targets = np.zeros((args.batch_size, *availability.shape[1:]), dtype=bool)
-            for arm in np.unique(arms):
-                rows = np.flatnonzero(arms == arm)
-                targets[rows] = lab.sample_arm("train", int(arm), indices[rows], rng)
+        arms = rng.choice(len(probs), size=args.batch_size, p=probs)
+        targets = np.zeros((args.batch_size, *availability.shape[1:]), dtype=bool)
+        for arm in np.unique(arms):
+            rows = np.flatnonzero(arms == arm)
+            targets[rows] = lab.sample_arm("train", int(arm), indices[rows], rng)
         target = torch.as_tensor(
             np.where(avail, values[indices], 0.0), dtype=torch.float32
         )
@@ -557,16 +433,7 @@ def train(lab: Lab, model, config: TrainingConfig, probs, design, args) -> list[
             args.fill,
         )
         mask = mask.to(error.device)
-        if example_weight is not None:
-            weights = example_weight[:, None, None].expand_as(error).to(error.device)
-            loss = (error * weights)[mask].sum() / weights[mask].sum()
-        elif design is None:
-            loss = error[mask].mean()
-        else:
-            weights = torch.as_tensor(
-                design.cell_weights(avail & ~targets, targets), dtype=torch.float32
-            ).to(error.device)
-            loss = (error * weights)[mask].sum() / weights[mask].sum()
+        loss = error[mask].mean()
         optimizer.zero_grad()
         loss.backward()
         torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
@@ -585,85 +452,6 @@ def train(lab: Lab, model, config: TrainingConfig, probs, design, args) -> list[
                 f"about {pace * (args.steps - step - 1) / 60:.0f} min left"
             )
     return history
-
-
-@torch.no_grad()
-def proxy_scores(lab: Lab, model, config, split: str, fill: str, seed: int = 7) -> dict:
-    """Scores that need no dense data, next to the true task loss they stand in for.
-
-    ``ssl``: mean denoising error on held-out observed cells hidden by even-mix
-    masks. ``iw_ssl``: the same cells weighted by the mask-space density ratio
-    to the real task. ``ssl_sampler``: the same cells again, with scaled noise
-    at the natural gaps, which is what the sampler shows the model (equal to
-    ``ssl`` for a model trained with ``--fill noise``). ``true``: denoising
-    error on the truly missing cells with ideal inputs (needs the dense series;
-    reported for comparison only).
-    """
-    model.eval()
-    alpha_bar = (1 - config.betas(dtype=torch.float32, device="cpu")).cumprod(0)
-    availability = lab.avail[split]
-    n = len(availability)
-    even = np.full(len(lab.arms), 1.0 / len(lab.arms))
-    design = lab.design(split, arm_probs=even)
-    rng = np.random.default_rng(seed)
-    generator = torch.Generator().manual_seed(seed)
-    truth = torch.as_tensor(lab.z[split], dtype=torch.float32)
-    avail_t = torch.as_tensor(availability)
-    # The same relative noise levels for every schedule length.
-    levels = [
-        round(level * config.diffusion_steps / 50) for level in (2, 10, 20, 30, 40)
-    ]
-    by_level = {"ssl": [], "iw_ssl": [], "ssl_sampler": [], "true": []}
-    for level in levels:
-        steps_t = torch.full((n,), level, dtype=torch.long)
-        noise = torch.randn(truth.shape, generator=generator)
-        # Real task: every missing cell is a target, every observed cell conditions.
-        alpha = alpha_bar[steps_t, None, None]
-        observed = torch.where(avail_t, truth, torch.zeros_like(truth))
-        noisy = torch.where(
-            avail_t, truth, alpha.sqrt() * truth + (1 - alpha).sqrt() * noise
-        )
-        prediction = model(noisy, steps_t, observed=observed, mask=~avail_t, dt=1.0)
-        cells = torch.as_tensor(lab.cells(split))
-        by_level["true"].append(float((prediction - noise).square()[cells].mean()))
-        total = {"ssl": 0.0, "iw_ssl": 0.0, "ssl_sampler": 0.0}
-        weight = {"ssl": 0.0, "iw_ssl": 0.0, "ssl_sampler": 0.0}
-        for _ in range(2):
-            arms = rng.integers(0, len(lab.arms), size=n)
-            targets = np.zeros_like(availability)
-            for arm in np.unique(arms):
-                rows = np.flatnonzero(arms == arm)
-                targets[rows] = lab.sample_arm(split, int(arm), rows, rng)
-            mask = torch.as_tensor(targets)
-            masked_truth = torch.where(avail_t, truth, torch.zeros_like(truth))
-            error = denoising_error(
-                model, alpha_bar, masked_truth, avail_t, mask, steps_t, noise, fill
-            )
-            weights = torch.as_tensor(
-                design.cell_weights(availability & ~targets, targets),
-                dtype=torch.float32,
-            )
-            total["ssl"] += float(error[mask].sum())
-            weight["ssl"] += float(mask.sum())
-            total["iw_ssl"] += float((error * weights)[mask].sum())
-            weight["iw_ssl"] += float(weights[mask].sum())
-            as_sampled = denoising_error(
-                model, alpha_bar, masked_truth, avail_t, mask, steps_t, noise, "noise"
-            )
-            total["ssl_sampler"] += float(as_sampled[mask].sum())
-            weight["ssl_sampler"] += float(mask.sum())
-        for key in total:
-            by_level[key].append(total[key] / weight[key])
-    out = {key: float(np.mean(values)) for key, values in by_level.items()}
-    # In data units the error of the model's clean-value guess is the noise error
-    # times (1 - alpha_bar) / alpha_bar; the high-noise levels carry the coarse shape.
-    scale = ((1 - alpha_bar) / alpha_bar)[levels].tolist()
-    for key, values in by_level.items():
-        out[f"{key}_by_level"] = dict(zip(map(str, levels), values, strict=True))
-        out[f"{key}_x0"] = float(
-            np.mean([v * w for v, w in zip(values[2:], scale[2:], strict=True)])
-        )
-    return out
 
 
 @dataclass(frozen=True)
@@ -845,45 +633,6 @@ def impute_scores(
     return scores
 
 
-def ssl_impute_scores(
-    lab: Lab, model, config, split: str, args, seed: int = 11, groups: int = 1
-):
-    """Sampled score that needs no dense data: hide observed cells, sample, compare.
-
-    Even-mix masks hide observed cells of ``split``; the sampler then fills
-    them together with the natural gaps, exactly as it will at test time, and
-    the draws are scored on the hidden observed cells only. ``groups`` selects
-    the sampler, so one-shot and grouped sampling can be compared on the same
-    hidden cells without the dense series. ``--ssl-arm`` hides with one arm
-    instead of the even mix; ``historical`` gives gaps shaped like the real
-    ones.
-    """
-    availability, values = lab.avail[split], lab.z[split]
-    rng = np.random.default_rng(seed)
-    arms = rng.integers(0, len(lab.arms), size=len(availability))
-    if args.ssl_arm is not None:
-        arms = np.full(len(availability), lab.arm_names().index(args.ssl_arm))
-    targets = np.zeros_like(availability)
-    for arm in np.unique(arms):
-        rows = np.flatnonzero(arms == arm)
-        targets[rows] = lab.sample_arm(split, int(arm), rows, rng)
-    conditioning = availability & ~targets
-    known = np.where(availability, values, 0.0)  # values at natural gaps never used
-    draws, _ = sample_missing(model, config, conditioning, known, args, groups)
-    median = np.median(draws, axis=1)
-    count = draws.shape[1]
-    order = 2 * np.arange(1, count + 1) - count - 1
-    pairs = np.sum(np.sort(draws, axis=1) * order[None, :, None, None], axis=1)
-    return {
-        "n_cells": int(targets.sum()),
-        "crps": float(crps(draws, known, mask=targets)),
-        "mae": float(np.abs(median - known)[targets].mean()),
-        "abs_error": float(np.abs(draws - known[:, None]).mean(axis=1)[targets].mean()),
-        "pair_distance": float(2 * pairs[targets].mean() / max(count * (count - 1), 1)),
-        "window_crps": window_crps(draws, known, targets),
-    }
-
-
 def save_draws(path: Path, lab: Lab, one_shot: dict, grouped: dict) -> None:
     """Write the draws of both samplers, so that they can be scored again.
 
@@ -1023,16 +772,23 @@ def main() -> None:
     parser.add_argument("--stride", type=int, default=24)
     parser.add_argument("--eval-stride", type=int, default=72)
     parser.add_argument("--eval-max-windows", type=int, default=0)
-    parser.add_argument("--policy", default="even_mix")
-    parser.add_argument("--menu", choices=("family", "plus"), default="family")
     parser.add_argument(
-        "--iw", action="store_true", help="weight targets by the mask-space ratio"
+        "--policy",
+        default="even_mix",
+        help="training masks: even_mix (every arm the same share) or one arm's name",
     )
-    parser.add_argument("--fill", choices=("zeros", "noise", "linear"), default="zeros")
-    parser.add_argument("--dilate-depth", type=int, default=4)
-    parser.add_argument("--carve-run", type=int, default=10)
-    parser.add_argument("--design-draws", type=int, default=4)
-    parser.add_argument("--weight-cap", type=float, default=10.0)
+    parser.add_argument(
+        "--menu",
+        choices=("family",),
+        default="family",
+        help="the set of training mask arms; there is one, the five-arm family",
+    )
+    parser.add_argument(
+        "--fill",
+        choices=("zeros", "noise", "linear"),
+        default="zeros",
+        help="what the model is shown at hidden cells it is not predicting",
+    )
     parser.add_argument("--steps", type=int, default=2000)
     parser.add_argument(
         "--epochs",
@@ -1050,7 +806,7 @@ def main() -> None:
         "--arch",
         choices=ARCHITECTURES,
         default="csdi",
-        help="denoiser: CSDI (default), PriSTI, SSSD or TimeAutoDiff",
+        help="denoiser: CSDI (default), PriSTI or SSSD",
     )
     parser.add_argument(
         "--diffusion-steps",
@@ -1073,15 +829,7 @@ def main() -> None:
     parser.add_argument(
         "--device",
         default="cpu",
-        help="where the model trains and samples (cpu or cuda); with cuda, "
-        "give --no-proxy",
-    )
-    parser.add_argument("--design-only", action="store_true")
-    parser.add_argument(
-        "--chain-depth",
-        type=int,
-        default=3,
-        help="thinning steps of the telescoping chain (--policy chain)",
+        help="where the model trains and samples (cpu or cuda)",
     )
     parser.add_argument(
         "--sample-steps",
@@ -1103,30 +851,15 @@ def main() -> None:
         help="seed of the sampling noise at evaluation (default: seed + 99)",
     )
     parser.add_argument(
-        "--ssl-sampled",
-        action="store_true",
-        help="also sample held-out observed cells of the validation split",
-    )
-    parser.add_argument(
-        "--ssl-arm",
-        default=None,
-        help="hide the cells of --ssl-sampled with this arm only (default: even mix)",
-    )
-    parser.add_argument(
         "--whole-series",
         action="store_true",
-        help="sample --ssl-sampled and the dense scores on every window of the "
-        "series instead of the validation and the test split",
-    )
-    parser.add_argument(
-        "--proxy-only",
-        action="store_true",
-        help="skip sampling; report the proxy scores only",
+        help="score the hidden cells of every window of the series instead of "
+        "the test split",
     )
     parser.add_argument(
         "--no-proxy",
         action="store_true",
-        help="skip the proxy scores (diagnostics that steer nothing)",
+        help="does nothing; accepted because the suite's recorded commands give it",
     )
     parser.add_argument(
         "--group-mode", choices=("cells", "runs", "spans", "steps"), default="cells"
@@ -1158,14 +891,10 @@ def main() -> None:
         help="with --joint: write the draws of both samplers to this .npz",
     )
     args = parser.parse_args()
-    if args.joint and (args.groups <= 1 or args.proxy_only):
-        parser.error(
-            "--joint compares the two samplers: give --groups, no --proxy-only"
-        )
+    if args.joint and args.groups <= 1:
+        parser.error("--joint compares the two samplers: give --groups")
     if args.save_draws is not None and not args.joint:
         parser.error("--save-draws needs --joint")
-    if args.device != "cpu" and not args.no_proxy:
-        parser.error("the proxy scores run on the CPU only: give --no-proxy")
 
     torch.set_num_threads(args.threads)
     torch.manual_seed(args.seed)
@@ -1180,37 +909,17 @@ def main() -> None:
         f"{len(lab.avail['train']):,} training windows, device {args.device}"
     )
     audit = {k: v for k, v in lab.audit.items() if k != "learnable"}
-    probs, _ = policy_probs(lab, args.policy)
-    design = lab.design("train", arm_probs=probs)
+    probs = policy_probs(lab, args.policy)
     note(f"masks ready; training for {args.steps:,} steps")
     results = {
         "args": {
             k: (str(v) if isinstance(v, Path) else v) for k, v in vars(args).items()
         },
         "arms": lab.arm_names(),
-        "arm_probs": None if args.policy == "chain" else np.asarray(probs).tolist(),
+        "arm_probs": np.asarray(probs).tolist(),
         "audit": audit,
-        "design": {
-            **design.report,
-            "even_mix": vars(
-                lab.design(
-                    "train", arm_probs=np.full(len(lab.arms), 1 / len(lab.arms))
-                ).shift_design
-            ),
-            "this_policy": (
-                None if args.policy == "chain" else vars(design.shift_design)
-            ),
-        },
         "windows": {k: int(len(v)) for k, v in lab.avail.items()},
     }
-    if args.design_only:
-        per_arm = {}
-        for i, name in enumerate(lab.arm_names()):
-            one = lab.design("train", arm_probs=np.eye(len(lab.arms))[i])
-            per_arm[name] = vars(one.shift_design)
-        results["per_arm"] = per_arm
-        print(json.dumps(results, indent=1))
-        return
 
     config = TrainingConfig(
         diffusion_steps=args.diffusion_steps,
@@ -1219,58 +928,39 @@ def main() -> None:
         schedule=args.schedule,
         batch_size=256,
     )
-    model = build_model(args, config.diffusion_steps).to(args.device)
+    model = build_model(args).to(args.device)
     results["parameters"] = sum(p.numel() for p in model.parameters())
     started = time.time()
     if args.load_model is not None:
         model.load_state_dict(torch.load(args.load_model, map_location=args.device))
         results["train_loss"] = [float("nan")]
     else:
-        results["train_loss"] = train(
-            lab, model, config, probs, design if args.iw else None, args
-        )
+        results["train_loss"] = train(lab, model, config, probs, args)
     if args.save_model is not None:
         args.save_model.parent.mkdir(parents=True, exist_ok=True)
         torch.save(model.state_dict(), args.save_model)
     results["train_seconds"] = time.time() - started
-    if not args.no_proxy:
-        results["proxy_val"] = proxy_scores(lab, model, config, "val", args.fill)
-        results["proxy_test"] = proxy_scores(lab, model, config, "test", args.fill)
-    if args.ssl_sampled:
-        split = "all" if args.whole_series else "val"
-        key = f"ssl_sampled_{split}"
-        results[key] = ssl_impute_scores(lab, model, config, split, args)
-        if args.groups > 1:
-            results[f"{key}_grouped"] = ssl_impute_scores(
-                lab, model, config, split, args, groups=args.groups
-            )
-            results[f"{key}_change"] = paired_change(
-                results[key], results[f"{key}_grouped"]
-            )
     started = time.time()
-    summary = {}
-    if not args.proxy_only:
-        split = "all" if args.whole_series else "test"
-        kept_one, kept_grouped = ({}, {}) if args.joint else (None, None)
-        note(
-            f"sampling one-shot: {len(lab.avail[split]):,} windows, "
-            f"{args.n_samples} draws"
+    split = "all" if args.whole_series else "test"
+    kept_one, kept_grouped = ({}, {}) if args.joint else (None, None)
+    note(
+        f"sampling one-shot: {len(lab.avail[split]):,} windows, {args.n_samples} draws"
+    )
+    results[split] = impute_scores(lab, model, config, split, args, keep=kept_one)
+    if args.groups > 1:
+        note(f"sampling grouped ({args.groups} groups)")
+        results[f"{split}_grouped"] = impute_scores(
+            lab, model, config, split, args, args.groups, keep=kept_grouped
         )
-        results[split] = impute_scores(lab, model, config, split, args, keep=kept_one)
-        if args.groups > 1:
-            note(f"sampling grouped ({args.groups} groups)")
-            results[f"{split}_grouped"] = impute_scores(
-                lab, model, config, split, args, args.groups, keep=kept_grouped
-            )
-            results[f"{split}_change"] = paired_change(
-                results[split], results[f"{split}_grouped"]
-            )
-        if args.joint:
-            note("scoring")
-            results[f"{split}_joint"] = joint_report(lab, kept_one, kept_grouped, args)
-        if args.save_draws is not None:
-            save_draws(args.save_draws, lab, kept_one, kept_grouped)
-        summary = {k: results[split][k] for k in ("crps", "mae", "linear_mae")}
+        results[f"{split}_change"] = paired_change(
+            results[split], results[f"{split}_grouped"]
+        )
+    if args.joint:
+        note("scoring")
+        results[f"{split}_joint"] = joint_report(lab, kept_one, kept_grouped, args)
+    if args.save_draws is not None:
+        save_draws(args.save_draws, lab, kept_one, kept_grouped)
+    summary = {k: results[split][k] for k in ("crps", "mae", "linear_mae")}
     results["eval_seconds"] = time.time() - started
     note("done")
     text = json.dumps(results, indent=1)
@@ -1281,15 +971,9 @@ def main() -> None:
         json.dumps(
             {
                 "policy": args.policy,
-                "iw": args.iw,
                 "fill": args.fill,
                 "seed": args.seed,
                 **summary,
-                "proxy_val": {
-                    k: v
-                    for k, v in results.get("proxy_val", {}).items()
-                    if "by_level" not in k
-                },
             }
         )
     )
