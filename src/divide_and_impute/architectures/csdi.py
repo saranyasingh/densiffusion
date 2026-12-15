@@ -2,7 +2,7 @@
 
 Architecture: https://arxiv.org/abs/2107.03502 (Section 5, Appendix E.1).
 Reference implementation: https://github.com/ermongroup/CSDI.
-See docs/csdi.md for conventions and reproduction differences.
+See archive/docs/csdi.md for conventions and reproduction differences.
 """
 
 import math

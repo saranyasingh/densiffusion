@@ -15,7 +15,7 @@ keeps pages whose variance is one day's spike (97% to 100% of it for 6 of the
 first 8), and the interquartile range keeps pages that vary on ordinary days.
 
 ``--source`` accepts a URL, a local ``.tar.gz`` or a folder it was extracted
-to. Used by docs/optimal_masking.md, section 2.10.
+to. Used by archive/docs/optimal_masking.md, section 2.10.
 """
 
 from __future__ import annotations

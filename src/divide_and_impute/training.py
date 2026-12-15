@@ -41,7 +41,7 @@ class TrainingConfig:
     # Noisy-plane input at cells with no value (natural gaps) during training.
     # "zeros" is the historical behaviour; "noise" puts sqrt(1 - alpha_bar) * noise
     # there, as CSDI does, so training inputs look like sampling inputs
-    # (docs/optimal_masking.md, section 2). Neither reads a hidden value.
+    # (archive/docs/optimal_masking.md, section 2). Neither reads a hidden value.
     unavailable_fill: Literal["zeros", "noise"] = "zeros"
 
     def __post_init__(self) -> None:

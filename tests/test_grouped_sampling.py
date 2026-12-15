@@ -258,7 +258,7 @@ class ExactGaussianDenoiser(torch.nn.Module):
 
 @pytest.mark.parametrize("group_below", [None, 60])
 def test_grouped_sampler_is_exact_per_cell_with_an_exact_denoiser(group_below):
-    # Proposition 5(b) of docs/optimal_masking.md on a Gaussian window.
+    # Proposition 5(b) of archive/docs/optimal_masking.md on a Gaussian window.
     length, channels, n_samples = 10, 2, 4000
     lag = np.abs(np.subtract.outer(np.arange(length), np.arange(length)))
     cov = np.kron(np.exp(-lag / 4.0), np.array([[1.0, 0.6], [0.6, 1.0]]))

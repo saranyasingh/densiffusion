@@ -19,7 +19,7 @@ the control: the same draws with the link between groups of cells removed.
 Every function takes ``draws`` shaped ``(windows, draws, time, channels)`` and
 ``target``, ``cells`` and ``labels`` shaped ``(windows, time, channels)``, as
 :mod:`divide_and_impute.grouped_sampling` does. ``target`` is read at ``cells``
-only. See docs/optimal_masking.md, section 2.10.
+only. See archive/docs/optimal_masking.md, section 2.10.
 """
 
 from __future__ import annotations

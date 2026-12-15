@@ -1,6 +1,6 @@
 # SSSD
 
-`src/densiffusion/architectures/sssd.py` implements the SSSD^S4 imputer of
+`src/divide_and_impute/architectures/sssd.py` implements the SSSD^S4 imputer of
 [Alcaraz & Strodthoff (TMLR 2023)](https://arxiv.org/abs/2208.09399) as a
 denoiser-only network (no encoder). Layer layouts follow the
 [reference code](https://github.com/AI4HealthUOL/SSSD) (MIT licence); the

@@ -19,3 +19,8 @@ They are kept for reference and are not maintained.
 
 The current work, grouped sampling, is in `scripts/` and is described in
 `docs/grouped_suite.md`.
+
+`archive/src/`, `archive/docs/`, `archive/results/` and `archive/configs/`
+hold the modules, write-ups, results and example configs of that earlier
+work. The archived code imports the package under its old name,
+`densiffusion`.

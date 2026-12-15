@@ -5,6 +5,10 @@ and a **model**. Every other setting is fixed in
 `scripts/run_grouped_suite.py`, so runs by different people are the same
 experiment.
 
+Sections 1 to 8 cover the suite with small models trained for 2,000 steps.
+Section 9 covers the fully trained models, which are the ones reported in
+[results.md](results.md). Section 10 regenerates the tables and figures.
+
 ## 1. What to run
 
 Pick one row of section 3 and one model of section 4. Then use one of these.
@@ -199,7 +203,8 @@ set and model, and say so.
 
 ## 7. Output and how to check that two runs are the same experiment
 
-`outputs/grouped_suite/<dataset>/<model>/`:
+A run writes to `outputs/grouped_suite/<dataset>/<model>/`, which Git ignores.
+The finished suite is kept in `results/suite_2000_steps/`.
 
 | File | Content |
 | --- | --- |
@@ -230,19 +235,11 @@ arithmetic is not bit-identical across processors.
 
 ## 8. The run list
 
-18 jobs, each with seeds 0, 1 and 2. Write your name next to a job before you
-start it.
+All 18 jobs (six data sets, three models, seeds 0, 1 and 2) are done. Their
+results are in `results/suite_2000_steps/`, and a separate run of the same
+18 jobs on Modal is in `results/suite_2000_steps_modal/`.
 
-| Data set | `csdi` | `pristi` | `sssd` |
-| --- | --- | --- | --- |
-| `electricity_mixed` | Jeffrey (done) | Jeffrey (done) | Jeffrey (done) |
-| `electricity` | Jeffrey (done) | Jeffrey (done) | Jeffrey (done) |
-| `traffic` | Jeffrey (done) | Jeffrey (done) | Jeffrey (done) |
-| `physionet` | Jeffrey (done) | Jeffrey (done) | Jeffrey (done) |
-| `aqi36` | Jeffrey (done) | Jeffrey (done) | Jeffrey (done) |
-| `beijing_air` | Jeffrey (done) | Jeffrey (done) | Jeffrey (done) |
-
-## 9. Outside the suite: AQI-36 with a CSDI-size model
+## 9. Fully trained models at CSDI's size
 
 The suite's small model is weak on AQI-36 (worse than straight-line
 interpolation after 2,000 steps). `scripts/modal_aqi36_csdi_size.py` runs the
@@ -277,9 +274,9 @@ uv run --with modal modal run --env Densiffusion scripts/modal_csdi_size.py --da
 - Output: `outputs/<dataset>_csdi_size/` for CSDI and
   `outputs/<dataset>_<model>_csdi_size/` for the other two.
 - With `--model csdi` the arguments are exactly those of the CSDI-size results
-  on `jeffrey/grouped-suite-results`.
-- PriSTI and SSSD at this size have run only at toy size on a CPU. Run with
-  `--smoke` first.
+  in `results/fully_trained/`.
+- All three models have been run this way on all six data sets. Run with
+  `--smoke` first on a new machine.
 
 ### The same run on the cluster, and four block-missing data sets
 
@@ -330,8 +327,9 @@ A few-minute test of one seed (numbers mean nothing):
 DATASET=metr_la_block MODEL=csdi sbatch --array=0 scripts/cluster/csdi_size.sbatch --smoke
 ```
 
-Not yet run on a GPU or on the real METR-LA, PEMS-BAY or Intel Lab files; they
-were checked on stand-in files of the same shape. Differences from PriSTI's
+`metr_la_block` and `pems_bay_block` have been run for all three models
+(`results/fully_trained/`). `intel_lab_block` and `aqi36_block` have only been
+checked on stand-in files of the same shape. Differences from PriSTI's
 own protocol: the suite's 70/15/15 split in time and its scoring, 4 draws, and
 on `aqi36_block` the block mask in place of PriSTI's simulated-failure mask.
 On hourly data the stretches are 1 to 4 steps, so `aqi36_block` is close to
@@ -363,8 +361,9 @@ The trained models come with the repository, in `results/fully_trained/`.
 Results go to
 `outputs/<run folder>_<VARIANT>/summary.md`. Its lab arguments equal those
 recorded for all 30 re-sampling runs in `results/fully_trained/`, and on CPU it
-reproduces `electricity_mixed_csdi_size_spans` seed 0 to six digits. It has
-not been run on a GPU or with the PriSTI and SSSD checkpoints.
+reproduces `electricity_mixed_csdi_size_spans` seed 0 to six digits. The
+`spans`, `spans_third` and `draws12` results of all three models were made
+with it.
 
 ## 10. Tables and figures
 

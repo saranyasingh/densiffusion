@@ -1,6 +1,6 @@
 # PriSTI: known shortcomings and future improvements
 
-Open issues in `src/densiffusion/architectures/pristi.py` (temporal-only PriSTI).
+Open issues in `src/divide_and_impute/architectures/pristi.py` (temporal-only PriSTI).
 
 1. **Observation mask as a network input**
    - Both `forward` methods receive `mask`, but use it only in fixed operations:

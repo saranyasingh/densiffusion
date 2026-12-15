@@ -1,77 +1,116 @@
-# Densiffusion
+# Divide and Impute
 
-Diffusion-based time-series imputation research.
+Grouped sampling for diffusion imputation on multivariate time series.
 
-Python 3.12+ and [uv](https://docs.astral.sh/uv/):
+A diffusion imputer such as CSDI is trained by hiding some recorded values and
+learning to restore them. At test time it fills every real gap in one pass,
+which is a harder task than any it trained on. **Grouped sampling** splits the
+missing cells into a few groups and fills one group per pass, while the other
+missing cells stay as noise. Each pass then looks like a training input. It
+changes only the sampler: no retraining, and it works with any trained model.
 
-```sh
-uv sync --locked
-uv run pytest
-uv run ruff check .
-uv run ruff format --check .
-```
+This repository holds the sampler, three imputers to run it on (CSDI, PriSTI,
+SSSD), the experiments that compare it with standard one-shot sampling, and
+their results.
 
-Use `uv sync --locked --extra research` to include SciPy and PyTorch.
-Dependencies live in `pyproject.toml`; commit `uv.lock` after dependency changes.
+## Results in brief
 
-Generators expose `generate(*, n_series, n_steps, dt, rng, **params)` and return
-finite arrays shaped `(series, time, channels)`, including a channel axis for
-univariate data. Times start at zero with spacing `dt`; use the supplied NumPy
-`rng` for randomness. Put implementations in `src/densiffusion/generators/` or
-any importable module.
+Change in CRPS of grouped against one-shot sampling, fully trained models,
+4 draws each, mean of three seeds. Negative means grouped is better.
 
-Once a generator is available, copy `configs/generate.example.toml`, set its
-`generator = "module:function"` and parameters, then run:
+| Data set | CSDI | PriSTI | SSSD |
+| --- | ---: | ---: | ---: |
+| `electricity_mixed` | -1.5% | **-12.3%** | **-11.2%** |
+| `electricity` | **-5.1%** | **-17.0%** | +0.7% |
+| `traffic` | -0.8% | **-2.8%** | +1.1% |
+| `beijing_air` | -1.2% | -1.3% | **-3.8%** |
+| `aqi36` | **-3.9%** | -0.8% | -0.6% |
+| `physionet` | +0.4% | +0.3% | +0.5% |
 
-```sh
-uv run densiffusion generate configs/local.toml --output data/train.npz
-```
+- Grouped sampling is at least 2% better on 7 of the 18 pairs and never more
+  than 1.1% worse.
+- The large gains are on the two electricity data sets.
+- A grouped draw costs three one-shot draws. What happens at equal compute,
+  how coherent the draws are, and the other data sets are in
+  [docs/results.md](docs/results.md).
 
-The `.npz` contains `values`, `times`, and a JSON `config` (including the seed),
-readable with `numpy.load(path, allow_pickle=False)`. Existing files are not
-overwritten; `data/` and `outputs/` are ignored by Git.
+## Layout
 
-`contracts.py` defines generator and imputation sampler interfaces.
-`pipeline.impute` samples intermediate points and checks observation preservation.
-Generator implementations are supplied separately; the example config is a template.
+| Path | Contents |
+| --- | --- |
+| `src/divide_and_impute/` | The package: the three models, the one-shot and grouped samplers, scores, data sets, masks and training |
+| `scripts/` | Runners, report scripts, data preparation, and Slurm and Modal launchers |
+| `results/fully_trained/` | Results and trained models of the full-size runs |
+| `results/suite_2000_steps/` | Results of the earlier small-model suite |
+| `results/figures/` | Figures made from the results |
+| `docs/` | The run guide, the results page and notes on the models |
+| `archive/` | Earlier work on training masks, forecasting and other models. Not maintained. |
 
-Use `data.split_data` before `data.make_windows` to keep partitions separate.
-`ImputationModel` supports a denoiser with an optional encoder. `run_experiment`
-trains with a supplied objective, samples held-out imputations, and reports CRPS.
-Supply the networks and use `DDPMSampler` or a custom sampler; see
-[docs/training.md](docs/training.md) for the interfaces. Run
-`uv run --extra research pytest` for the full test suite.
+## Setup
 
-CSDI is available as `densiffusion.architectures.csdi.CSDIDenoiser`. Run the small
-univariate GP training-and-sampling example locally with:
-
-```sh
-uv run python archive/scripts/train_csdi_gp.py --output outputs/csdi-gp
-```
-
-See [docs/csdi.md](docs/csdi.md) for the held-out refinement comparison with
-interpolation and the exact GP posterior, configuration, and differences from
-the paper. Use a fresh output directory; this example evaluates the training
-resolution only.
-
-A [stronger training comparison](docs/csdi.md#stronger-training-comparison) uses
-more independent GP paths, quadratic noise scheduling, learning-rate decay,
-and validation-only selection before scoring fresh test trajectories.
-
-Future forecasting interfaces are reserved in `Forecaster`, `make_forecast_windows`,
-`train_forecaster`, `forecast`, and `run_forecast_experiment`; the functions are stubs.
-
-### Sparse electricity → CSDI → Chronos-2
-
-Impute block-sparsified hourly electricity with CSDI, then zero-shot
-[Chronos-2](https://arxiv.org/abs/2610.41956) on sparse / CSDI / linear / dense
-oracle contexts (plus seasonal naive). See
-[docs/fx_csdi_chronos2.md](docs/fx_csdi_chronos2.md).
+Python 3.12 or later and [uv](https://docs.astral.sh/uv/):
 
 ```sh
-uv sync --extra research --extra chronos
-uv run python scripts/prepare_electricity.py --output data/electricity.npz
-uv run --extra research --extra chronos python archive/scripts/run_csdi_chronos2.py \
-    --data data/electricity.npz --output outputs/electricity_csdi_chronos2 \
-    --device cuda
+uv sync --locked --extra research
 ```
+
+```sh
+uv run --extra research pytest
+```
+
+## Run an experiment
+
+Choose a data set and a model. Everything else is fixed, so that runs by
+different people are the same experiment.
+
+The small-model suite, on 4 CPU cores:
+
+```sh
+uv run python scripts/run_grouped_suite.py --dataset traffic --model csdi
+```
+
+The full-size model, on a Slurm GPU:
+
+```sh
+DATASET=traffic MODEL=csdi sbatch scripts/cluster/csdi_size.sbatch
+```
+
+- Data sets: `electricity_mixed`, `electricity`, `traffic`, `physionet`,
+  `aqi36`, `beijing_air`.
+- Models: `csdi`, `pristi`, `sssd`.
+
+[docs/grouped_suite.md](docs/grouped_suite.md) is the full guide: setup, the
+data sets, the fixed settings, Modal, and the block-missing data sets.
+
+## Sample again from a trained model
+
+The trained models are in `results/fully_trained/`. This repeats the
+comparison with span grouping, without training:
+
+```sh
+DATASET=electricity MODEL=pristi VARIANT=spans sbatch scripts/cluster/csdi_size_sample.sbatch
+```
+
+Other variants are listed in the guide, including `spans_third`, which gives
+grouped sampling a third of the diffusion steps so that both samplers cost
+the same.
+
+## Regenerate the figures
+
+Both scripts read the results kept in the repository and sample nothing.
+
+```sh
+PYTHONPATH=src python scripts/report_csdi_size.py
+```
+
+```sh
+PYTHONPATH=src python scripts/report_grouped_suite.py
+```
+
+## Use the sampler in code
+
+`GroupedDDPMSampler` in `src/divide_and_impute/grouped_sampling.py` takes the
+same model and noise schedule as the one-shot `DDPMSampler` in
+`src/divide_and_impute/samplers.py`. The groups are computed from the mask
+alone, never from data values. `scripts/run_imputation.py` shows both samplers
+used on one trained model.

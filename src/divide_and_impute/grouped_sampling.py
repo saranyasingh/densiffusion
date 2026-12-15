@@ -8,7 +8,7 @@ at once shows it something else: noise at every hidden cell.
 ``GroupedDDPMSampler`` samples one group of missing cells per pass and shows
 the other missing cells the way training showed natural gaps, so every pass is
 a task of the kind the model was trained on. It needs no retraining and reads
-nothing but the observed values. See docs/optimal_masking.md, section 2.
+nothing but the observed values. See archive/docs/optimal_masking.md, section 2.
 """
 
 from __future__ import annotations
@@ -106,7 +106,7 @@ def paired_score_change(first: Array, second: Array) -> dict[str, float]:
     where both totals are zero hold no scored cell and are left out.
 
     Scored on held-out observed cells this compares two samplers without a
-    dense value. See docs/optimal_masking.md, section 2.8.
+    dense value. See archive/docs/optimal_masking.md, section 2.8.
     """
     a = np.asarray(first, dtype=np.float64).ravel()
     b = np.asarray(second, dtype=np.float64).ravel()

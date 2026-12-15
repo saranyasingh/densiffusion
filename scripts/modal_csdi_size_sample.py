@@ -11,7 +11,7 @@ sampler changed:
 Variants:
 
 - ``below30``: grouped sampling groups only at the diffusion steps below 30
-  (``--group-below 30``), the variant of docs/optimal_masking.md section 2.3
+  (``--group-below 30``), the variant of archive/docs/optimal_masking.md section 2.3
   for noise-fill models. For CSDI and PriSTI, which have 50 diffusion steps.
 - ``steps``: the groups are whole time steps (``--group-mode steps``), the
   grouping for values missing at scattered single cells.
