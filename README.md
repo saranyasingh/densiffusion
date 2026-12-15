@@ -44,6 +44,7 @@ Change in CRPS of grouped against one-shot sampling, fully trained models,
 | `results/suite_2000_steps/` | Results of the earlier small-model suite |
 | `results/figures/` | Figures made from the results |
 | `docs/` | The run guide, the results page and notes on the models |
+| `docs/slides/` | Presentation slides. |
 | `archive/` | Earlier work on training masks, forecasting and other models. Not maintained. |
 
 ## Setup

@@ -171,49 +171,90 @@ Run grouping for all three models, for comparison with section 1:
 ## 4. Coherence and re-pairing
 
 CRPS scores each cell alone. Groups are drawn independently, so cells in
-different groups may stop moving together. Two checks look at that.
+different groups may stop moving together. Three measures look at that:
 
-**Scores of the whole window, span grouping.** Window-sum is the CRPS of the
-sum of all imputed cells of a window; the energy score is the multivariate
-form of CRPS. Each cell shows grouped / re-paired.
+- **Window-sum CRPS:** the CRPS of the sum of all imputed cells of a window.
+- **Energy score:** the multivariate form of CRPS over a window's cells.
+- **Pair agreement:** for two cells in different groups, the share of draws in
+  which both lie on the same side of their own median. Independent draws give
+  50%.
 
-| Data set | Model | CRPS | Window-sum | Energy |
+Rank re-pairing gives each cell its grouped values in the order of the
+one-shot draws. It leaves every per-cell score unchanged and needs the
+one-shot draws, so it costs one more pass.
+
+### 4.1 Span grouping
+
+Change of grouped against one-shot. Pair agreement is in points, on pairs in
+different groups; negative means less coherent.
+
+| Data set | Model | CRPS | Window-sum | Pair agreement |
 | --- | --- | ---: | ---: | ---: |
-| `electricity_mixed` | CSDI | -1.5% | -4.3% / -2.1% | -1.1% / -1.1% |
-| `electricity` | CSDI | -5.1% | -8.9% / -8.7% | -4.3% / -4.2% |
-| `aqi36` | CSDI | -3.9% | -16.0% / -16.0% | -2.1% / -2.3% |
-| `electricity_mixed` | PriSTI | -12.3% | -20.2% / -19.7% | -6.3% / -6.3% |
-| `electricity` | PriSTI | -17.0% | -21.6% / -21.0% | -9.1% / -9.1% |
-| `electricity_mixed` | SSSD | -11.2% | -11.7% / -10.7% | -9.0% / -9.0% |
-| `beijing_air` | SSSD | -3.8% | -4.9% / -3.6% | -4.4% / -3.3% |
-| `traffic` | SSSD | +1.1% | +2.1% / +3.6% | +1.7% / +1.3% |
+| `electricity_mixed` | CSDI | -1.5% | -4.3% | -0.2 |
+| `electricity` | CSDI | -5.1% | -8.9% | -0.5 |
+| `aqi36` | CSDI | -3.9% | -16.0% | +0.4 |
+| `electricity_mixed` | PriSTI | -12.3% | -20.2% | +0.2 |
+| `electricity` | PriSTI | -17.0% | -21.6% | -0.4 |
+| `electricity_mixed` | SSSD | -11.2% | -11.7% | -0.8 |
+| `beijing_air` | SSSD | -3.8% | -4.9% | -5.1 |
+| `traffic` | SSSD | +1.1% | +2.1% | +0.8 |
 
-- With span grouping the joint scores move with CRPS. On all seven pairs
-  where CRPS improves by at least 2%, the window-sum and energy score improve
-  too.
-- Re-pairing changes little here, so the grouped draws are reported as they
-  are.
+- **Span grouping never splits two cells at the same time step.** That count
+  is zero in every run. The pairs it splits lie in different outages at
+  different times.
+- **The window-sum follows CRPS,** and improves by more than CRPS on the seven
+  rows where CRPS improves. Over all 18 pairs it changes by -4.8%.
+- **Pair agreement stays within one point of one-shot's on seven of the eight
+  rows.** There is little to lose: one-shot's own agreement on these pairs is
+  50% to 53%. The exception is SSSD on `beijing_air` (-5.1 points; seeds -1.3,
+  -10.4, -3.6).
+- **On `physionet` there are no split pairs,** because the whole window is one
+  span.
 
-**Pair agreement, run grouping.** For two cells missing at the same time but
-drawn in different groups: the share of draws in which both lie on the same
-side of their own median. Independent draws give 50%.
+### 4.2 Run grouping
+
+Run grouping can put two sensors that are missing at the same time in
+different groups. Pair agreement on those pairs:
 
 | Data set | Model | Truth | One-shot | Grouped | Re-paired |
 | --- | --- | ---: | ---: | ---: | ---: |
 | `traffic` | CSDI | 66.8% | 74.1% | 51.1% | 74.1% |
 | `beijing_air` | CSDI | 72.5% | 69.4% | 49.9% | 69.4% |
-| `electricity` | CSDI | 61.2% | 59.0% | 49.8% | 59.0% |
+| `aqi36` | CSDI | 54.0% | 53.3% | 50.0% | 53.3% |
+| `physionet` | CSDI | 52.7% | 52.5% | 50.0% | 52.5% |
 | `traffic` | SSSD | 61.6% | 62.2% | 48.9% | 62.2% |
-| `beijing_air` | SSSD | 76.5% | 71.1% | 49.6% | 71.1% |
+| `aqi36` | SSSD | 55.4% | 55.5% | 50.5% | 55.5% |
 
-- Run grouping can put two sensors that are missing at the same time in
-  different groups, and their draws then become independent.
-- Rank re-pairing gives each cell its grouped values in the order of the
-  one-shot draws. It restores one-shot's agreement exactly and leaves every
-  per-cell score unchanged. It needs the one-shot draws, so it costs one more
-  pass.
-- Span grouping never splits two cells at the same time step, which is the
-  other reason it is the reported grouping.
+- **Grouped draws fall to chance.** For CSDI, the mean over the six data sets
+  is 50.3% grouped against 60.0% one-shot and 60.7% in the data.
+- **Re-paired draws have one-shot's agreement exactly.** This holds by
+  construction, because the measure depends only on each draw's rank at a
+  cell. Over all result files the largest difference is 0.005 points.
+- **The "Truth" column uses one-shot's medians.** The truth's share is measured
+  against a sampler's own medians, so it differs between samplers.
+
+### 4.3 What re-pairing does to the joint scores
+
+Change against one-shot, mean of all 18 model and data set pairs, grouped /
+re-paired:
+
+| Score | Run grouping | Span grouping |
+| --- | ---: | ---: |
+| CRPS | -1.8% / -1.8% | -3.3% / -3.3% |
+| CRPS-sum (over sensors) | -2.4% / -2.2% | -4.3% / -4.0% |
+| Time-sum | -2.2% / -1.3% | -4.0% / -2.9% |
+| Window-sum | -1.9% / -1.2% | -4.8% / -3.9% |
+| Energy score | -0.5% / -0.5% | -1.9% / -1.8% |
+
+- **Re-pairing restores pair agreement but does not improve the sums.** It
+  makes the window-sum worse than plain grouped draws on 15 of 18 pairs with
+  run grouping and 16 of 18 with span grouping, by up to about two points.
+- **The energy score barely moves.**
+- **CRPS-sum does not register the loss that re-pairing repairs.** For CSDI on
+  `beijing_air` with run grouping, pair agreement drops 19.5 points while
+  CRPS-sum is 6.6% better than one-shot. Re-pairing never moves CRPS-sum by
+  more than two points.
+- **Span grouping is the reported grouping,** with plain grouped draws.
 
 ## 5. Block-missing data sets
 
