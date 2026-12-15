@@ -2,8 +2,9 @@
 
 Source: the DCRNN release (Li et al., ICLR 2018, arXiv:1707.01926), file
 ``pems-bay.h5``: 325 loop detectors, 5-minute average speed (mph), Jan 1 to
-Jun 30 2017 (52,116 steps). Missing readings are stored as ``0`` mph (very
-few); they are kept as gaps in an ``observed`` mask.
+Jun 30 2017 (52,116 rows; one hour is left out, so the 5-minute grid has
+52,128 steps and the hour is put back as missing). Missing readings are stored
+as ``0`` mph (very few); they are kept as gaps in an ``observed`` mask.
 
 This script does not download: put ``pems-bay.h5`` from the DCRNN release
 (linked from https://github.com/liyaguang/DCRNN) in ``data/pems_bay_cache/``,
@@ -51,8 +52,21 @@ def load_h5(path: Path) -> tuple[np.ndarray, list[str], np.ndarray]:
         index_ns = np.asarray(frame["axis1"], dtype=np.int64)
     times = index_ns.astype("datetime64[ns]")
     gaps = np.diff(times).astype("timedelta64[m]").astype(np.int64)
-    if values.shape != (len(times), len(sensors)) or not np.all(gaps == 5):
-        raise ValueError("PEMS-BAY must be a regular 5-minute (T, C) grid")
+    if (
+        values.shape != (len(times), len(sensors))
+        or np.any(gaps <= 0)
+        or np.any(gaps % 5)
+    ):
+        raise ValueError("PEMS-BAY must be a (T, C) table on a 5-minute grid")
+    if np.any(gaps != 5):
+        # The DCRNN file leaves out one hour (the change to summer time,
+        # 12 March 2017): 52,116 rows on a grid of 52,128. The rows go back in
+        # as missing readings (0 mph), as GRIN and PriSTI reindex the table.
+        rows = np.concatenate(([0], np.cumsum(gaps // 5)))
+        full = np.zeros((rows[-1] + 1, values.shape[1]), dtype=np.float64)
+        full[rows] = values
+        values = full
+        times = times[0] + np.arange(len(full)) * np.timedelta64(5, "m")
     return values, sensors, times.astype("datetime64[m]")
 
 

@@ -31,6 +31,21 @@ Options: ``--seeds 0`` (a subset of 0,1,2); ``--draws 100`` (default 4, as in
 the suite; CSDI uses 100); ``--smoke`` (200 training steps, 4 windows, a few
 minutes, numbers mean nothing); ``--allow-dirty``; ``--out-dir``.
 
+``--steps 2000`` trains for that many steps instead of 200 epochs and writes
+to a folder ending in ``_s2000``: the CSDI-size model at the suite's training
+length, to separate the size of the model from the length of its training.
+With ``--steps``, ``aqi36`` is a data set for CSDI here too.
+
+``--fill zeros`` trains and samples with a zero at the cells that have no
+value, instead of noise, and writes to a folder ending in ``_zeros``. With
+it, ``aqi36`` is a data set for CSDI here too (70,000 steps).
+
+The data sets with the block-missing mask (``metr_la_block``,
+``pems_bay_block``, ``intel_lab_block``, ``aqi36_block``; see
+``run_grouped_suite.DATASETS``) take the arguments of scripts/run_csdi_size.py
+word for word, with the lab counting the 200 epochs (``--epochs 200``).
+Their data file has to be on the Volume under ``data/`` first.
+
 These are not suite results: they have their own settings and their own
 output folders, and the suite's numbers stay as they are.
 
@@ -81,6 +96,7 @@ STEPS = {
     "beijing_air": 12000,
 }
 AQI36_STEPS = 70000  # as in scripts/modal_aqi36_csdi_size.py
+EPOCHS = 200  # for a data set without a number above: the lab counts the steps
 SMOKE = ("--steps", "200", "--eval-max-windows", "4")
 
 app = modal.App("densiffusion-csdi-size")
@@ -113,27 +129,60 @@ def _python(*arguments: str, commit: str) -> None:
     )
 
 
-def _name(dataset: str, smoke: bool, draws: int, model: str = "csdi") -> str:
+def _name(
+    dataset: str,
+    smoke: bool,
+    draws: int,
+    model: str = "csdi",
+    steps: int = 0,
+    fill: str = "noise",
+) -> str:
     middle = "" if model == "csdi" else f"_{model}"
-    name = f"{dataset}{middle}_csdi_size" + ("_smoke" if smoke else "")
+    name = f"{dataset}{middle}_csdi_size" + (f"_s{steps}" if steps else "")
+    name += "" if fill == "noise" else f"_{fill}"
+    name += "_smoke" if smoke else ""
     return name if draws == 4 else f"{name}_d{draws}"
 
 
-def training_steps(dataset: str, model: str, suite) -> int:
-    """200 epochs at batch 16, and never fewer steps than the suite's."""
+def training_steps(dataset: str, model: str, suite, given: int = 0) -> int:
+    """200 epochs at batch 16, and never fewer steps than the suite's.
+
+    ``given`` (``--steps``) replaces both.
+    """
+    if given:
+        return given
+    if dataset != "aqi36" and dataset not in STEPS:
+        return 0  # counted by the lab from --epochs
     steps = AQI36_STEPS if dataset == "aqi36" else STEPS[dataset]
     own = suite.MODELS[model]
     return max(steps, int(own[own.index("--steps") + 1]))
 
 
-def job_arguments(dataset: str, model: str, draws: int, smoke: bool, suite) -> list:
+def job_arguments(
+    dataset: str,
+    model: str,
+    draws: int,
+    smoke: bool,
+    suite,
+    given: int = 0,
+    fill: str = "noise",
+) -> list:
     """The lab arguments of one job: data set, model, size, steps, draws."""
     own = list(suite.MODELS[model])
     at = own.index("--steps")
-    del own[at : at + 2]  # the suite's training length is replaced below
-    steps = SMOKE if smoke else ("--steps", str(training_steps(dataset, model, suite)))
+    least = own[at + 1]  # the suite's training length for this model
+    del own[at : at + 2]  # and it is replaced below
+    trained = training_steps(dataset, model, suite, given)
+    if smoke:
+        steps = SMOKE
+    elif trained:
+        steps = ("--steps", str(trained))
+    else:  # as scripts/run_csdi_size.py does
+        steps = ("--epochs", str(EPOCHS), "--min-steps", least)
     spec = suite.DATASETS[dataset]
-    return [*spec["lab"].split(), *own, *SIZE, *steps, "--n-samples", str(draws)]
+    size = list(SIZE)
+    size[size.index("--fill") + 1] = fill
+    return [*spec["lab"].split(), *own, *size, *steps, "--n-samples", str(draws)]
 
 
 @app.function(
@@ -163,7 +212,11 @@ def run_seed(job: dict, seed: int) -> dict:
     out = Path(VOLUME_DIR) / "outputs" / job["name"]
     out.mkdir(parents=True, exist_ok=True)
     result = out / f"seed{seed}.json"
+    weights = out / f"seed{seed}.pt"
     if not result.exists():
+        # A seed whose model is already trained (the container was stopped
+        # while sampling) is sampled from that model and not trained again.
+        trained = weights.exists()
         try:
             _python(
                 f"{REMOTE_ROOT}/scripts/run_mask_design_lab.py",
@@ -172,8 +225,8 @@ def run_seed(job: dict, seed: int) -> dict:
                 *job["arguments"],
                 "--seed",
                 str(seed),
-                "--save-model",
-                str(out / f"seed{seed}.pt"),
+                "--load-model" if trained else "--save-model",
+                str(weights),
                 "--save-draws",
                 str(out / f"seed{seed}_draws.npz"),
                 "--out",
@@ -206,6 +259,8 @@ def main(
     model: str = "csdi",
     seeds: str = "0,1,2",
     draws: int = 4,
+    steps: int = 0,
+    fill: str = "noise",
     smoke: bool = False,
     allow_dirty: bool = False,
     out_dir: str = "outputs",
@@ -214,12 +269,19 @@ def main(
     sys.path.insert(0, str(REPO / "scripts"))
     import run_grouped_suite as suite
 
+    if fill not in ("noise", "zeros"):
+        raise SystemExit("--fill takes noise or zeros")
     if model not in MODELS:
         raise SystemExit(f"--model takes one of {', '.join(MODELS)}")
-    if dataset == "aqi36" and model == "csdi":
+    if dataset == "aqi36" and model == "csdi" and not steps and fill == "noise":
         raise SystemExit("aqi36 has its own script: scripts/modal_aqi36_csdi_size.py")
-    if dataset not in (*STEPS, "aqi36"):
-        raise SystemExit(f"--dataset takes one of {', '.join(STEPS)}, aqi36")
+    blocks = [name for name in suite.DATASETS if name.endswith("_block")]
+    if dataset not in (*STEPS, "aqi36", *blocks):
+        raise SystemExit(
+            f"--dataset takes one of {', '.join((*STEPS, 'aqi36', *blocks))}"
+        )
+    if dataset in blocks and (steps or fill != "noise" or draws != 4):
+        raise SystemExit("the block-missing data sets take no --steps, --fill, --draws")
     git_state = _git_state()
     if git_state["dirty"] and not allow_dirty:
         raise SystemExit(
@@ -233,10 +295,10 @@ def main(
     if GPU.upper() != "L4":
         print(f"NOTE: GPU is {GPU}, not L4. Course rule: one line on Ed first.")
     spec = suite.DATASETS[dataset]
-    arguments = job_arguments(dataset, model, draws, smoke, suite)
-    trained = training_steps(dataset, model, suite)
+    arguments = job_arguments(dataset, model, draws, smoke, suite, steps, fill)
+    trained = training_steps(dataset, model, suite, steps)
     job = {
-        "name": _name(dataset, smoke, draws, model),
+        "name": _name(dataset, smoke, draws, model, steps, fill),
         "file": spec["file"],
         "prepare": spec["prepare"],
         "arguments": arguments,
@@ -254,7 +316,7 @@ def main(
         for name, data in files.items():
             (root / name).write_bytes(data)
         print(f"done   seed {seed}")
-    shown = SMOKE[1] if smoke else f"{trained:,}"
+    shown = SMOKE[1] if smoke else f"{trained:,}" if trained else f"{EPOCHS} epochs of"
     (root / "run.json").write_text(
         json.dumps(
             {
@@ -264,7 +326,7 @@ def main(
                 "gpu": GPU,
                 "draws": draws,
                 "smoke": smoke,
-                "steps": SMOKE[1] if smoke else trained,
+                "steps": SMOKE[1] if smoke else trained or f"{EPOCHS} epochs",
                 "arguments": arguments,
             },
             indent=1,
