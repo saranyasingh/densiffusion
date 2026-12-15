@@ -1,6 +1,5 @@
 import logging
 from collections.abc import Callable
-from copy import deepcopy
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -99,8 +98,7 @@ def train_densifier[T: nn.Module](
     validation_mask: Mask | None = None,
     train_availability: Mask | None = None,
     validation_availability: Mask | None = None,
-    train_mask_sampler: Callable[[np.ndarray, np.random.Generator], Mask]
-    | None = None,
+    train_mask_sampler: Callable[[np.ndarray, np.random.Generator], Mask] | None = None,
 ) -> T:
     """Fit masked imputation and return the final-epoch weights.
 
@@ -122,7 +120,8 @@ def train_densifier[T: nn.Module](
     validation = validate_array(validation, (None, *train.shape[1:]))
     if (train_availability is None) != (validation_availability is None):
         raise ValueError(
-            "train_availability and validation_availability must both be set or both omitted"
+            "train_availability and validation_availability must both be set "
+            "or both omitted"
         )
     mask_rng = np.random.default_rng([seed, 1])
     if train_mask_sampler is not None:
@@ -133,7 +132,9 @@ def train_densifier[T: nn.Module](
         train_mask = train_mask_sampler(np.arange(len(train)), mask_rng)
     if train_availability is not None:
         if train_mask is None or validation_mask is None:
-            raise ValueError("availability masks require explicit train/validation masks")
+            raise ValueError(
+                "availability masks require explicit train/validation masks"
+            )
         train, train_mask, train_availability = prepare_availability(
             train, train_mask, train_availability
         )

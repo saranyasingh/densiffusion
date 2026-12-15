@@ -46,7 +46,9 @@ def load_zip(cache: Path | None) -> bytes:
     return raw
 
 
-def read_table(archive: zipfile.ZipFile, member: str) -> tuple[list[str], list[str], np.ndarray]:
+def read_table(
+    archive: zipfile.ZipFile, member: str
+) -> tuple[list[str], list[str], np.ndarray]:
     """Return (timestamps, station ids, values (T, C) with NaN for blanks)."""
     with archive.open(member) as handle:
         reader = csv.reader(io.TextIOWrapper(handle, encoding="utf-8", newline=""))
@@ -59,9 +61,7 @@ def read_table(archive: zipfile.ZipFile, member: str) -> tuple[list[str], list[s
             if not row:
                 continue
             stamps.append(row[0])
-            rows.append(
-                [float(cell) if cell.strip() else np.nan for cell in row[1:]]
-            )
+            rows.append([float(cell) if cell.strip() else np.nan for cell in row[1:]])
     stations = header[1:]
     values = np.asarray(rows, dtype=np.float64)
     if values.shape[1] != len(stations):

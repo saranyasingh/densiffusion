@@ -26,9 +26,7 @@ from pathlib import Path
 
 import numpy as np
 
-H5_URL = (
-    "https://huggingface.co/datasets/jimmygao3218/METRLA/resolve/main/metr-la.h5"
-)
+H5_URL = "https://huggingface.co/datasets/jimmygao3218/METRLA/resolve/main/metr-la.h5"
 H5_SHA256 = "64784b76d6fb8ec9bff4b6decafb354da2bb37840468fdccee5044e511277c05"
 METR_LA_CITATION = (
     "Li, Y., Yu, R., Shahabi, C., Liu, Y. Diffusion Convolutional Recurrent "
@@ -182,9 +180,7 @@ def main() -> None:
     values, sensors, times_dt = load_h5(h5_path)
     print(f"Loaded {values.shape[0]} steps × {values.shape[1]} sensors")
     selected, names = select_sensors(values, sensors, n_channels=args.n_channels)
-    selected, times_dt = resample(
-        selected, times_dt, factor=args.resample_minutes // 5
-    )
+    selected, times_dt = resample(selected, times_dt, factor=args.resample_minutes // 5)
     print(f"Resampled to {args.resample_minutes} min: {selected.shape[0]} steps")
     values_out, observed = finalize(selected, channels=names)
     observed_fraction = float(observed.mean())
