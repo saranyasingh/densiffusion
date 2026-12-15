@@ -367,7 +367,7 @@ recorded for all 30 re-sampling runs in `densiffusion_results/`, and on CPU it
 reproduces `electricity_mixed_csdi_size_spans` seed 0 to six digits. It has
 not been run on a GPU or with the PriSTI and SSSD checkpoints.
 
-## 11. Tables and figures
+## 10. Tables and figures
 
 Both report scripts read the results kept in the repository, so anyone can
 regenerate every table and figure. Neither trains or samples anything.
