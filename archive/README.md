@@ -17,6 +17,9 @@ They are kept for reference and are not maintained.
   `forecast_suite*.md`, `fx_csdi_chronos2.md`, `gp_sampling.md`, `csdi.md`,
   `training.md`).
 - Their results are in `archive/results/`.
+- Linting and the test run skip this folder.
+
+The current work, grouped sampling, is described in the top-level `README.md`.
 
 `archive/src/`, `archive/docs/`, `archive/results/` and `archive/configs/`
 hold the modules, write-ups, results and example configs of that earlier
