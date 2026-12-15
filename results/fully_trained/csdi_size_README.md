@@ -404,7 +404,7 @@ PriSTI and the 18 SSSD models at this size, the 18 zero-fill models, the 3
 CSDI/PriSTI/SSSD models of `metr_la_block`, the 9 of `pems_bay_block`, and
 the 18 SSSD models of the
 suite (`grouped_suite/<dataset>/sssd/`). The suite's CSDI
-and PriSTI checkpoints are in `outputs/grouped_suite/` on
+and PriSTI checkpoints are in `results/suite_2000_steps/` on
 `claude/optimal-masking`. The draws (`seed<k>_draws.npz`) are not here; they
 are on the Modal volume `densiffusion-grouped-suite` and can be drawn again
 from the checkpoints.
@@ -416,8 +416,8 @@ drop `--device cuda` to run on a CPU. For example:
 
 ```bash
 uv run python scripts/run_mask_design_lab.py --data data/gluonts_traffic.npz \
-    <arguments of densiffusion_results/traffic_csdi_size/run.json> \
-    --seed 0 --load-model densiffusion_results/traffic_csdi_size/seed0.pt \
+    <arguments of results/fully_trained/traffic_csdi_size/run.json> \
+    --seed 0 --load-model results/fully_trained/traffic_csdi_size/seed0.pt \
     --out outputs/traffic_loaded.json
 ```
 

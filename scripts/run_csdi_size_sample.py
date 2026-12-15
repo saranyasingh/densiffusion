@@ -26,7 +26,7 @@ variant; nothing else changes a result:
 The checkpoints are ``seed<k>.pt`` in ``<checkpoints>/<run folder>/``, where
 the run folder is ``<dataset>_csdi_size`` for CSDI and
 ``<dataset>_<model>_csdi_size`` for the others. ``--checkpoints`` defaults to
-``densiffusion_results`` (the trained models kept in the repository) and falls
+``results/fully_trained`` (the trained models kept in the repository) and falls
 back to ``--out-dir`` (the runs of ``scripts/run_csdi_size.py``). The lab
 arguments are those recorded in the run folder's ``run.json``, with the
 variant's values put in; without that file they are rebuilt from
@@ -124,7 +124,7 @@ def main() -> None:
     parser.add_argument("--data-dir", type=Path, default=REPO / "data")
     parser.add_argument("--out-dir", type=Path, default=REPO / "outputs")
     parser.add_argument(
-        "--checkpoints", type=Path, default=REPO / "densiffusion_results"
+        "--checkpoints", type=Path, default=REPO / "results" / "fully_trained"
     )
     parser.add_argument("--smoke", action="store_true")
     args = parser.parse_args()

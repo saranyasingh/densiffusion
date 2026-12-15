@@ -31,7 +31,7 @@
 #   done
 #
 # The job is an array of three tasks, one per seed (0, 1, 2), each on one GPU.
-# Each task loads densiffusion_results/<run folder>/seed<k>.pt (or the same
+# Each task loads results/fully_trained/<run folder>/seed<k>.pt (or the same
 # file under outputs/), samples one-shot and grouped (4 draws), and rebuilds
 #   outputs/<DATASET>_csdi_size_<VARIANT>/summary.md           (MODEL=csdi)
 #   outputs/<DATASET>_<MODEL>_csdi_size_<VARIANT>/summary.md   (pristi, sssd)
@@ -40,9 +40,7 @@
 # One-time setup on a login node (the compute nodes have no internet):
 #   uv sync --extra research
 #   mkdir -p logs
-#   # The trained models are on the branch jeffrey/grouped-suite-results:
-#   git fetch origin jeffrey/grouped-suite-results
-#   git restore --source=FETCH_HEAD --worktree densiffusion_results
+#   # The trained models come with the repository, in results/fully_trained/.
 #   # The data files, once per data set:
 #   uv run python scripts/run_csdi_size.py --dataset electricity --model csdi \
 #       --prepare-only

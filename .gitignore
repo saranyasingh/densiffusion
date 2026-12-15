@@ -16,3 +16,5 @@ dist/
 .env.*
 !.env.example
 .DS_Store
+# Trained models kept with the results
+!/results/**/*.pt

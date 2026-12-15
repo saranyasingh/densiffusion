@@ -1,13 +1,13 @@
 """Figures for the runs at the CSDI paper's model size and training length.
 
     uv run --with matplotlib python scripts/report_csdi_size.py \
-        --results densiffusion_results
+        --results results/fully_trained
 
 Reads ``<results>/<dataset>_csdi_size/``, ``<dataset>_csdi_size_s2000/``,
 ``<dataset>_pristi_csdi_size/`` and ``<dataset>_sssd_csdi_size/`` (the folders
 written by ``scripts/modal_csdi_size.py``; they are on the branch
 ``jeffrey/grouped-suite-results``) and the suite's own CSDI results in
-``outputs/grouped_suite/``. Writes ``outputs/csdi_size/figures/*.png``.
+``results/suite_2000_steps/``. Writes ``results/figures/*.png``.
 Nothing is recomputed from draws.
 """
 
@@ -1550,11 +1550,13 @@ def figure_three_ways(spans: dict, third: dict, equal: dict, path: Path, plt) ->
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    parser.add_argument("--results", type=Path, default=REPO / "densiffusion_results")
     parser.add_argument(
-        "--suite", type=Path, default=REPO / "outputs" / "grouped_suite"
+        "--results", type=Path, default=REPO / "results" / "fully_trained"
     )
-    parser.add_argument("--out", type=Path, default=REPO / "outputs" / "csdi_size")
+    parser.add_argument(
+        "--suite", type=Path, default=REPO / "results" / "suite_2000_steps"
+    )
+    parser.add_argument("--out", type=Path, default=REPO / "results")
     args = parser.parse_args()
     import matplotlib
 

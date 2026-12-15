@@ -2,8 +2,8 @@
 
     uv run --with matplotlib python scripts/report_grouped_suite.py
 
-Reads ``outputs/grouped_suite/<dataset>/<model>/summary.json`` (and the
-``seed<k>.json`` next to it) and writes, in ``outputs/grouped_suite/``:
+Reads ``results/suite_2000_steps/<dataset>/<model>/summary.json`` (and the
+``seed<k>.json`` next to it) and writes, in ``results/suite_2000_steps/``:
 
 - ``SUMMARY.md``: all tables in one file, with the figures linked;
 - ``all_results.csv``: one row per data set, model, seed and sampler;
@@ -1496,7 +1496,9 @@ def figure_gap_bars(runs: dict, path: Path, plt) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--root", type=Path, default=REPO / "outputs/grouped_suite")
+    parser.add_argument(
+        "--root", type=Path, default=REPO / "results" / "suite_2000_steps"
+    )
     parser.add_argument("--no-figures", action="store_true")
     args = parser.parse_args()
     runs = load(args.root)
