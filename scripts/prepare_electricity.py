@@ -19,7 +19,11 @@ from pathlib import Path
 
 import numpy as np
 
-from densiffusion.fx import ELECTRICITY_N_CLIENTS, ELECTRICITY_START, ELECTRICITY_URL
+from densiffusion.datasets import (
+    ELECTRICITY_N_CLIENTS,
+    ELECTRICITY_START,
+    ELECTRICITY_URL,
+)
 
 
 def download_electricity(url: str = ELECTRICITY_URL) -> np.ndarray:

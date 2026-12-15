@@ -28,79 +28,23 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-# Distance buckets: 1, 2, 3-4, 5-8, 9-16, 17-32, 33+ (also "no anchor in window").
-DISTANCE_EDGES = (2, 3, 5, 9, 17, 33)
-N_DISTANCE = len(DISTANCE_EDGES) + 1
-N_CROSS = 3
-# Share of same-channel cells within DENSITY_RADIUS steps that are conditioning.
-DENSITY_RADIUS = 12
-DENSITY_EDGES = (0.3, 0.6)
-N_DENSITY = len(DENSITY_EDGES) + 1
+from densiffusion.observation_masks import (  # noqa: F401
+    DENSITY_EDGES,
+    DENSITY_RADIUS,
+    DISTANCE_EDGES,
+    N_CROSS,
+    N_DENSITY,
+    N_DISTANCE,
+    anchor_distances,
+    local_density,
+    positivity_audit,
+    slot_coverage,
+    task_codes,
+)
+
 N_CODES = N_DISTANCE * N_DISTANCE * N_CROSS * N_DENSITY
 
 type ArmSampler = Callable[[int, np.ndarray, np.random.Generator], np.ndarray]
-
-
-def anchor_distances(conditioning: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Steps to the nearest conditioning cell on each side, same channel.
-
-    ``conditioning`` is ``(windows, time, channels)``, True where the model is
-    given a value. A side with no conditioning cell in the window gets ``time``.
-    Conditioning cells get zero on both sides.
-    """
-    conditioning = np.asarray(conditioning, dtype=bool)
-    if conditioning.ndim != 3:
-        raise ValueError("conditioning must be (windows, time, channels)")
-    length = conditioning.shape[1]
-    time = np.arange(length)[None, :, None]
-    last = np.maximum.accumulate(np.where(conditioning, time, -1), axis=1)
-    left = np.where(last >= 0, time - last, length)
-    nxt = np.where(conditioning, time, 2 * length)
-    nxt = np.minimum.accumulate(nxt[:, ::-1], axis=1)[:, ::-1]
-    right = np.where(nxt < 2 * length, nxt - time, length)
-    return left, right
-
-
-def task_codes(conditioning: np.ndarray) -> np.ndarray:
-    """Integer geometry code of every cell seen as an imputation target.
-
-    The code combines the distance to the nearer anchor, the distance to the
-    farther anchor (same channel, bucketed by ``DISTANCE_EDGES``), how many
-    other channels are conditioning at the same time step (none, at most half,
-    more than half), and the share of same-channel cells within
-    ``DENSITY_RADIUS`` steps that are conditioning (bucketed by
-    ``DENSITY_EDGES``). Codes of conditioning cells are meaningless.
-    """
-    conditioning = np.asarray(conditioning, dtype=bool)
-    left, right = anchor_distances(conditioning)
-    near = np.digitize(np.minimum(left, right), DISTANCE_EDGES)
-    far = np.digitize(np.maximum(left, right), DISTANCE_EDGES)
-    channels = conditioning.shape[2]
-    if channels == 1:
-        cross = np.zeros(conditioning.shape, dtype=np.int64)
-    else:
-        others = conditioning.sum(axis=2, keepdims=True) - conditioning
-        share = others / (channels - 1)
-        cross = (share > 0).astype(np.int64) + (share > 0.5)
-    density = np.digitize(local_density(conditioning), DENSITY_EDGES)
-    return ((near * N_DISTANCE + far) * N_CROSS + cross) * N_DENSITY + density
-
-
-def local_density(conditioning: np.ndarray, radius: int = DENSITY_RADIUS) -> np.ndarray:
-    """Share of same-channel cells within ``radius`` steps that are conditioning."""
-    conditioning = np.asarray(conditioning, dtype=bool)
-    length = conditioning.shape[1]
-    total = np.concatenate(
-        (
-            np.zeros_like(conditioning[:, :1], dtype=np.int64),
-            conditioning.cumsum(axis=1),
-        ),
-        axis=1,
-    )
-    low = np.maximum(np.arange(length) - radius, 0)
-    high = np.minimum(np.arange(length) + radius + 1, length)
-    inside = total[:, high] - total[:, low] - conditioning
-    return inside / np.maximum(high - low - 1, 1)[None, :, None]
 
 
 def describe_code(code: int) -> str:
@@ -422,60 +366,6 @@ def telescoping_tasks(
     visible = np.stack(visible)
     targets = np.concatenate((visible[:-1] & hides, visible[-1:]))
     return targets, visible
-
-
-def slot_coverage(observed: np.ndarray, period: int) -> np.ndarray:
-    """Observed fraction of each (phase, channel) slot of a (time, channels) mask."""
-    observed = np.asarray(observed, dtype=bool)
-    if observed.ndim != 2:
-        raise ValueError("observed must be (time, channels)")
-    if type(period) is not int or period < 1:
-        raise ValueError("period must be a positive integer")
-    phase = np.arange(len(observed)) % period
-    return np.stack([observed[phase == p].mean(axis=0) for p in range(period)])
-
-
-def positivity_audit(
-    observed: np.ndarray,
-    *,
-    period: int,
-    min_fraction: float = 0.01,
-) -> dict:
-    """Split the missing cells into learnable ones and ones no SSL mask can reach.
-
-    A slot is one phase of ``period`` in one channel (for hourly data and
-    ``period=24``: one hour of the day for one client). If a slot is observed
-    less than ``min_fraction`` of the time, no self-supervised target ever
-    falls in it, so nothing in the sparse data says what the series does there.
-    Returns the unlearnable slots, their share of all missing cells, and a
-    boolean array marking the missing cells that are learnable.
-
-    Use the period at which windows repeat in the series (a model with a
-    position embedding and a window stride of 48 hours sees hour-of-day as a
-    fixed position) and any known seasonality.
-    """
-    observed = np.asarray(observed, dtype=bool)
-    coverage = slot_coverage(observed, period)
-    dead = coverage < min_fraction
-    phase = np.arange(len(observed)) % period
-    missing = ~observed
-    unlearnable = missing & dead[phase]
-    n_missing = int(missing.sum())
-    return {
-        "period": period,
-        "min_fraction": min_fraction,
-        "observed_fraction": float(observed.mean()),
-        "dead_slots": int(dead.sum()),
-        "total_slots": int(dead.size),
-        "dead_phases_all_channels": np.flatnonzero(dead.all(axis=1)).tolist(),
-        "missing_cells": n_missing,
-        "unlearnable_missing_cells": int(unlearnable.sum()),
-        "unlearnable_share_of_missing": (
-            float(unlearnable.sum() / n_missing) if n_missing else 0.0
-        ),
-        "coverage_by_phase": coverage.mean(axis=1).tolist(),
-        "learnable": missing & ~dead[phase],
-    }
 
 
 def lag_covariance(

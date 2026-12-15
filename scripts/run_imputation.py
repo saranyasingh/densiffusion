@@ -31,13 +31,7 @@ from densiffusion.architectures.timeautodiff import (
     TimeAutoDiffDenoiser,
     TimeAutoDiffEncoder,
 )
-from densiffusion.bandit_masking import (
-    DEFAULT_FAMILY_ARMS,
-    MaskSampler,
-    sample_with_arm,
-)
-from densiffusion.fx import (
-    artificial_observation_mask,
+from densiffusion.datasets import (
     fit_normalizer,
     linear_fill,
     load_multivariate_dataset,
@@ -54,16 +48,21 @@ from densiffusion.joint_scores import (
     score_draws,
     shuffle_groups,
 )
-from densiffusion.mask_design import (
-    fit_mask_design,
-    positivity_audit,
-    task_codes,
-    telescoping_tasks,
-)
+from densiffusion.mask_design import fit_mask_design, telescoping_tasks
 from densiffusion.metrics import crps
 from densiffusion.models import ImputationModel
+from densiffusion.observation_masks import (
+    artificial_observation_mask,
+    positivity_audit,
+    task_codes,
+)
 from densiffusion.samplers import DDPMSampler
 from densiffusion.training import TrainingConfig
+from densiffusion.training_masks import (
+    DEFAULT_FAMILY_ARMS,
+    MaskSampler,
+    sample_with_arm,
+)
 
 EXTRA_ARMS = ("dilate", "carve")
 ARCHITECTURES = ("csdi", "pristi", "sssd", "timeautodiff")
