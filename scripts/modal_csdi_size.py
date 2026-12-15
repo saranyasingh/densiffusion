@@ -219,7 +219,7 @@ def run_seed(job: dict, seed: int) -> dict:
         trained = weights.exists()
         try:
             _python(
-                f"{REMOTE_ROOT}/scripts/run_mask_design_lab.py",
+                f"{REMOTE_ROOT}/scripts/run_imputation.py",
                 "--data",
                 str(data),
                 *job["arguments"],

@@ -11,7 +11,7 @@ ranks of the one-shot draws, and scores all three on the same cells. It then
 writes ``summary.md`` and ``summary.json``. Instructions:
 ``docs/grouped_suite.md``.
 
-The work is done by ``scripts/run_mask_design_lab.py``; this file only fixes
+The work is done by ``scripts/run_imputation.py``; this file only fixes
 its arguments. It runs on CPU with four threads, on a laptop, under Slurm
 (``scripts/cluster/grouped_suite.sbatch``) and on Modal
 (``scripts/modal_grouped_suite.py``) alike.
@@ -30,7 +30,7 @@ from pathlib import Path
 import numpy as np
 
 REPO = Path(__file__).resolve().parents[1]
-LAB = REPO / "scripts" / "run_mask_design_lab.py"
+LAB = REPO / "scripts" / "run_imputation.py"
 SEEDS = (0, 1, 2)
 THREADS = 4
 

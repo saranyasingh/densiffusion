@@ -5,7 +5,7 @@ the truly missing cells. The dense values are used for scoring only: the mask
 policy, the importance weights and the proxy scores read the observation mask
 and observed values and nothing else.
 
-    uv run python scripts/run_mask_design_lab.py --data data/electricity.npz \
+    uv run python scripts/run_imputation.py --data data/electricity.npz \
         --policy design --iw --fill noise --out outputs/lab/design_seed0.json
 
 ``--design-only`` prints the mask-space report and exits without training.

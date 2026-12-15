@@ -41,7 +41,7 @@ uv run --with modal modal run --env Densiffusion scripts/modal_grouped_suite.py 
   call runs and where files go.
 - `--smoke` is a few-minute test that the setup works. Its numbers mean
   nothing and go to a separate `smoke/` folder.
-- Do not call `scripts/run_mask_design_lab.py` yourself for table results. A
+- Do not call `scripts/run_imputation.py` yourself for table results. A
   setting changed there makes the run a different experiment.
 - If a setting has to change, change it in `scripts/run_grouped_suite.py`,
   commit it, and tell everyone. The settings id (section 7) changes with it.

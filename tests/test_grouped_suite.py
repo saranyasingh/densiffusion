@@ -23,7 +23,7 @@ def load(name):
     return module
 
 
-lab = load("run_mask_design_lab")
+lab = load("run_imputation")
 suite = load("run_grouped_suite")
 
 

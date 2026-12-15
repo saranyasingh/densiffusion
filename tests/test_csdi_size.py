@@ -14,7 +14,7 @@ sys.path.insert(0, str(SCRIPTS))
 
 import run_csdi_size as runner  # noqa: E402
 import run_grouped_suite as suite  # noqa: E402
-import run_mask_design_lab as lab  # noqa: E402
+import run_imputation as lab  # noqa: E402
 
 
 def modal_script():

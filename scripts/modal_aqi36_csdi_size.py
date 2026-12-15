@@ -124,7 +124,7 @@ def run_seed(seed: int, draws: int, smoke: bool, commit: str) -> dict:
         steps = SMOKE if smoke else ("--steps", str(STEPS))
         try:
             _python(
-                f"{REMOTE_ROOT}/scripts/run_mask_design_lab.py",
+                f"{REMOTE_ROOT}/scripts/run_imputation.py",
                 "--data",
                 str(data),
                 *ARGUMENTS,
