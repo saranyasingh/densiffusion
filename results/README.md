@@ -9,6 +9,7 @@ here. Each run folder holds `seed0.json`, `seed1.json`, `seed2.json` and a
 | `fully_trained/` | Models at CSDI's size trained for 200 epochs, with their trained models (`.pt`) where they were saved. All paper tables. |
 | `suite_2000_steps/` | The earlier suite: small models trained for 2,000 steps. |
 | `suite_2000_steps_modal/` | A second run of that suite on Modal. |
+| `section4_statistic/` | The small-correlation statistic of Section 4, per model, data set and seed. |
 | `figures/` | Figures written by `scripts/report_csdi_size.py`. |
 
 ## Folder names in `fully_trained/`
@@ -37,6 +38,7 @@ PriSTI and `<dataset>_sssd_csdi_size` for SSSD.
 | Budget table | `<run>_spans`; checked against `<run>_draws12` |
 | Coherence, span grouping | `<run>_spans` |
 | Coherence, run grouping | `<run>` |
+| Appendix, the Section 4 statistic | `section4_statistic/`, from the trained models in `<run>` |
 
 `fully_trained/csdi_size_README.md` is the original write-up of these runs.
 The older results are in `archive/results/`.

@@ -1,0 +1,16 @@
+model,dataset,stat,se,seeds_pos,crps_change
+csdi,electricity_mixed,2.024,0.612,3,-1.5
+csdi,electricity,5.822,1.155,3,-5.1
+csdi,traffic,2.742,0.841,3,-0.8
+csdi,beijing_air,2.117,4.004,2,-1.2
+csdi,aqi36,0.278,0.508,1,-3.9
+pristi,electricity_mixed,3.969,0.713,3,-12.3
+pristi,electricity,5.042,0.803,3,-17.0
+pristi,traffic,0.94,0.291,3,-2.8
+pristi,beijing_air,-0.194,0.515,1,-1.3
+pristi,aqi36,-0.308,0.228,0,-0.8
+sssd,electricity_mixed,4.016,1.092,3,-11.2
+sssd,electricity,-6.102,1.359,0,0.7
+sssd,traffic,0.609,0.57,2,1.1
+sssd,beijing_air,2.015,1.972,2,-3.8
+sssd,aqi36,0.361,0.491,2,-0.6

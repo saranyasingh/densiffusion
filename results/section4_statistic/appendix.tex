@@ -1,0 +1,41 @@
+\paragraph{The statistic on our data sets.}
+\cref{tab:statistic} gives this statistic for each trained model. We average
+over all pairs of a scored cell $A$ and a missing cell $B$ that span grouping
+puts in different groups. For each pair, $\rho$ is the correlation of the two
+cells across the four one-shot draws, $m_B$ is the mean of the draws at $B$,
+and $F_A(Y_A)$ is the share of the draws at $A$ that lie below the true value,
+all on standardised values. PhysioNet is left out because span grouping leaves
+it no such pairs.
+
+The statistic is positive on 11 of the 13 pairs of model and data set where
+grouped sampling lowers CRPS, including all 7 where it lowers CRPS by at least
+2\%. It is clearly negative only for SSSD on Electricity, where grouping does
+not help. On Beijing Air and AQI-36 it is within two standard errors of zero
+for every model. With four draws, each estimate of $\rho$ and $F_A$ is coarse,
+so the table supports the sign of the statistic and not its exact size.
+
+\begin{table}[!ht]
+  \caption{The statistic $\mathbb E[\rho\, m_B(\tfrac12-F_A(Y_A))]$ in units of
+    $10^{-3}$, mean of three seeds $\pm$ standard error over scored windows,
+    next to the change in CRPS at equal draws from \cref{tab:main} (negative:
+    grouped is better). The theory predicts that grouping helps where the
+    statistic is positive. Bold: more than two standard errors from zero.}
+  \label{tab:statistic}
+  \begin{center}
+    \begin{small}
+      \begin{tabular}{l rr rr rr}
+        \toprule
+        & \multicolumn{2}{c}{CSDI} & \multicolumn{2}{c}{PriSTI} & \multicolumn{2}{c}{SSSD} \\
+        \cmidrule(lr){2-3} \cmidrule(lr){4-5} \cmidrule(lr){6-7}
+        Data set & Statistic & CRPS (\%) & Statistic & CRPS (\%) & Statistic & CRPS (\%) \\
+        \midrule
+        Electricity (mixed) & $\mathbf{+2.0 \pm 0.6}$ & $-1.5$ & $\mathbf{+4.0 \pm 0.7}$ & $-12.3$ & $\mathbf{+4.0 \pm 1.1}$ & $-11.2$ \\
+        Electricity         & $\mathbf{+5.8 \pm 1.2}$ & $-5.1$ & $\mathbf{+5.0 \pm 0.8}$ & $-17.0$ & $\mathbf{-6.1 \pm 1.4}$ & $+0.7$ \\
+        Traffic             & $\mathbf{+2.7 \pm 0.8}$ & $-0.8$ & $\mathbf{+0.9 \pm 0.3}$ & $-2.8$  & $+0.6 \pm 0.6$ & $+1.1$ \\
+        Beijing Air         & $+2.1 \pm 4.0$ & $-1.2$ & $-0.2 \pm 0.5$ & $-1.3$ & $+2.0 \pm 2.0$ & $-3.8$ \\
+        AQI-36              & $+0.3 \pm 0.5$ & $-3.9$ & $-0.3 \pm 0.2$ & $-0.8$ & $+0.4 \pm 0.5$ & $-0.6$ \\
+        \bottomrule
+      \end{tabular}
+    \end{small}
+  \end{center}
+\end{table}
