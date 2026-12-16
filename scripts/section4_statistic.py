@@ -7,12 +7,16 @@ rho, m_B and F_A are estimated from the one-shot draws. Trains nothing.
 
 Run from the repository root:
   PYTHONPATH=src python scripts/section4_statistic.py --device cuda
-  PYTHONPATH=src python scripts/section4_statistic.py --device cpu --datasets electricity_mixed --models csdi
+  PYTHONPATH=src python scripts/section4_statistic.py --device cpu \\
+      --datasets electricity_mixed --models csdi
 A finished run is skipped, so it can be stopped and started again.
 PhysioNet is left out: span grouping leaves it no pairs in different groups.
 """
 
-import argparse, json, sys, time
+import argparse
+import json
+import sys
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -47,6 +51,16 @@ DEFAULTS = {
 }
 
 
+def unit(v):
+    """Each column centred and scaled to length one (zero if it is constant)."""
+    return np.divide(
+        v - v.mean(0),
+        np.sqrt(((v - v.mean(0)) ** 2).sum(0)),
+        out=np.zeros_like(v),
+        where=v.std(0) > 0,
+    )
+
+
 def statistic(one, truth, cells, hidden, labels):
     """Per window: the sum over cross-group pairs, and the number of pairs."""
     rows = []
@@ -55,12 +69,6 @@ def statistic(one, truth, cells, hidden, labels):
         if not a.any():
             continue
         x, y = one[w][:, b], one[w][:, a]
-        unit = lambda v: np.divide(
-            v - v.mean(0),
-            np.sqrt(((v - v.mean(0)) ** 2).sum(0)),
-            out=np.zeros_like(v),
-            where=v.std(0) > 0,
-        )
         rho = unit(y).T @ unit(x)
         cross = labels[w][a][:, None] != labels[w][b][None, :]
         half_minus_f = 0.5 - (y < truth[w][a]).mean(0)
@@ -84,6 +92,7 @@ def main():
     sys.path[:0] = [str(root / "src"), str(root / "scripts")]
     import run_grouped_suite as suite
     import run_imputation as lab_module
+
     from divide_and_impute.grouped_sampling import group_labels
     from divide_and_impute.training import TrainingConfig
 
@@ -170,8 +179,10 @@ def main():
                     )
                 )
                 print(
-                    f"{dataset} {model_name} seed {seed}: {1e3 * value:+.2f} +- {1e3 * error:.2f} (x1e-3); "
-                    f"CRPS {score:.5f}, stored {stored[split]['crps']:.5f}; {time.time() - began:.0f} s",
+                    f"{dataset} {model_name} seed {seed}: "
+                    f"{1e3 * value:+.2f} +- {1e3 * error:.2f} (x1e-3); "
+                    f"CRPS {score:.5f}, stored {stored[split]['crps']:.5f}; "
+                    f"{time.time() - began:.0f} s",
                     flush=True,
                 )
     print("\ndata set, model, statistic x1e-3 (mean of seeds), each seed")
